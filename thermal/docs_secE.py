@@ -106,8 +106,10 @@ def sec_heater_leads(doc, ctx):
         'Element: a graphite tube sized so the supply voltage drives that power through it (thermal/heater.py). It '
         'sets the heater current I = P / V.',
         'Current leads: two per heater (supply + return) carry I from the top of the element up through the top '
-        'Thermax (thickness t_top) to the deck. Each is graphite / tungsten / copper in series, the copper '
-        'water-cooled (thermal/heater_leads.py). Their geometry is optimized for the lowest lifetime cost per lead.',
+        'Thermax (thickness t_top) to the deck. Each is graphite / tungsten / copper in series, the copper passive '
+        'with a water-cooled terminal clamp at the top face (thermal/heater_leads.py; a copper zone water-cooled '
+        'along its length is an option, costed at cooling_cost_per_heater). Their geometry is optimized for the '
+        'lowest lifetime cost per lead.',
         'Plant: a lead table of optimal leads (built once per optimizer session with that session\'s costs) gives '
         'every design its leads\' cost, Joule heat, heat drawn from the storage and heat rejected, interpolated at '
         'its current, t_top and block T_max. These enter the capex, the energy ledger, the RTE and the objective.',
@@ -178,6 +180,15 @@ def sec_heater_leads(doc, ctx):
     doc.p("The heater current matters for the leads: lead cost and losses scale roughly with I, so for a given "
           "power a higher supply voltage means proportionally cheaper, lower-loss leads (and a thinner, longer-"
           "resistance element). The lead table is built per ampere for this reason (below).")
+    doc.p("Against that, the minimum heater gap grows with the voltage (the arcing clearance above, "
+          f"{g.get('heater_arc_V_per_in', 7.5):g} V/in: 60 V -> 0.20 m, 120 V -> 0.41 m, 180 V -> 0.61 m), so every "
+          "heater cavity, the stick-heater spacing, the graphite, the hot zone and the tank grow. The notebook cell "
+          "heater_voltage re-runs a design at several voltages (element re-sized, leads re-optimized, plant "
+          "re-costed) and reports RTE, capex and the heater and lead sizes. For the pilot $87/MWh optimum "
+          "(2026-11-25) 120 V beat 60 V by $174k in the objective (RTE 27.32 % against 27.04 %), and 180 V was "
+          "$66k worse than 60 V: past about 120 V the larger cavities cost more than the cheaper leads save.")
+    doc.review("The arcing clearance of 7.5 V/in drives the voltage result and is a single assumed value; "
+               "confirm it for argon at the heater temperature and pressure.")
 
     # ------------------------------------------------------------------ lead geometry
     doc.h3('Current leads: geometry')
@@ -195,10 +206,27 @@ def sec_heater_leads(doc, ctx):
         "from the axis) to its body diameter (heater_leads.lead_profile). Without this the optimizer chose very "
         "different diameters on the two sides of a joint, which is not buildable.",
         f"Each lead sits in a bore in the Thermax with a radial argon gap of {li['gap'] * 1e3:.0f} mm.",
+        "Minimum bar diameter per material (d_min): tungsten "
+        f"{HL.MATERIALS['tungsten'].get('d_min', 0) * 1e3:.0f} mm. A zone next to a minimum-diameter bar is at "
+        "least that diameter too (it holds the socket), and the joint keeps it.",
+        "Joints: the thinner bar is inserted into the other (threaded, clamped or a louver-band plug-in) over "
+        "depth_D x its diameter, so the contact area is A_c = pi D_j x depth_D D_j. Each joint has a specific "
+        "contact resistance r_c per material pair (contacts): R_c = r_c / A_c, with its Joule heat I^2 R_c "
+        "deposited at the joint. " + '; '.join(
+            f"{k}: {v.get('r_fixed', 0):g} micro-ohm cm2 fixed, {v.get('r_actuated', 0):g} actuated, depth "
+            f"{v.get('depth_D', 1.5):g} D" for k, v in li['contacts'].items())
+        + ". Graphite / tungsten forms a WC bond (r_c ~ 0). The thermal contact resistance is neglected "
+        "(Wiedemann-Franz: > 10 W/K for these contacts against ~0.1 W/K for a metre of bar).",
         "Optional idle disconnect (idle_break_after = a material): the joint on the cold side of that zone is "
         "opened while the heater is off (hold and discharge) and closed for charging. The lead table uses the "
-        f"graphite joint ({HL.TABLE_DEFAULTS['idle_break_after']!r}).",
+        f"{HL.TABLE_DEFAULTS['idle_break_after']} / copper joint, a louver-band plug-in with the actuated "
+        f"contact resistance, kept below break_T_max = {li['break_T_max'] - C2K:.0f} C: at the joint while "
+        "closed and on the cold socket face while open. The withdrawn pin heats up while open and meets the "
+        "louvers hot on closing (transient not modelled).",
     ])
+    doc.review("Heater leads: with the W-Cu joint held at 150 C the withdrawn tungsten pin reaches well over "
+               "1000 C while the joint is open (idle), and plugs back into the 150 C louver band at the start of "
+               "each charge. Check the louver band survives that, or add a cool-down / a different disconnect.")
 
     # ------------------------------------------------------------------ lead thermal model
     doc.h3('Current leads: 1-D thermal model')
@@ -229,9 +257,9 @@ def sec_heater_leads(doc, ctx):
         ['charging', 'rated I = P / V', 'heater max_temperature', 'T_max (bottom) / T_ins_cold (top)', 'charge_hr'],
         ['heater off (hold + discharge)', '0', 'block mean (T_min + T_max) / 2', 'same', 'cycle - charge_hr'],
     ], widths=[1.6, 1.1, 1.6, 1.8, 1.0])
-    doc.p("Cold end: with the last zone uncooled ('passive') the 1-D solve runs to the top face, where a water-"
-          f"cooled terminal clamp holds T_term = {li['T_term'] - C2K:.0f} C. With the last zone water-cooled along "
-          f"its length ('cooled', the system choice) the solve ends at the start of that zone, held at T_cool = "
+    doc.p("Cold end: with the last zone uncooled ('passive', the system choice since 2026-11-30) the 1-D solve runs "
+          f"to the top face, where a water-cooled terminal clamp holds T_term = {li['T_term'] - C2K:.0f} C. With the "
+          f"last zone water-cooled along its length ('cooled') the solve ends at the start of that zone, held at T_cool = "
           f"{li['T_cool'] - C2K:.0f} C; the cooled zone's own Joule heat and the heat it absorbs from the insulation "
           "are added to the heat rejected. An open joint (idle disconnect) is a conductance in series in its "
           f"segment: argon conduction across break_gap = {li['break_gap'] * 1e3:.0f} mm plus radiation between "
@@ -262,9 +290,11 @@ def sec_heater_leads(doc, ctx):
                  'Q_rej: heat to the cooling water / terminal. The balance is checked in the tests.')
     doc.p("Lifetime cost of one lead, priced as the system optimizer prices energy (no discounting, "
           "cycles_per_year x lifetime_yr cycles at elec_price):")
-    doc.eq(r'C_{lead} = (1+f_{soft})\left[\sum_i V_i c_i + C_{joints} + c_{rej}\,\max(Q_{rej}) + c_{sup}\,Q_{J,ch}\right]'
+    doc.eq(r'C_{lead} = (1+f_{soft})\left[\sum_i V_i c_i + C_{joints} + C_{cool} + c_{rej}\,\max(Q_{rej}) + c_{sup}\,Q_{J,ch}\right]'
            r' + p_e N_{cyc}\left[E_J + \frac{E_{drain}}{\eta_{in}} + k_{rej}\,E_{rej}\right]',
-           where='V_i c_i: zone volume (integral of the profile area) x $/m3; c_rej: heat_rejection_per_kWth on the '
+           where='V_i c_i: zone volume (integral of the profile area) x $/m3; C_cool: a water-cooled last zone\'s '
+                 f"machining, pumping and leak risk, cooling_cost_per_heater / n_leads = "
+                 f"${li.get('cooling_cost_per_heater', 0):,.0f} / {li['n_leads']} (0 when passive); c_rej: heat_rejection_per_kWth on the "
                  'peak rejected heat; c_sup: charge_electrics_per_kW on the lead Joule power; E per cycle: Joule '
                  'while charging, storage drain (put back by the heaters through eta_in), rejected heat x '
                  'heat_rejection_kWe_per_kWth (fans and pumps).')

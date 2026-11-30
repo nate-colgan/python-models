@@ -794,7 +794,8 @@ def evaluate_design(d, base_cfg, opt):
         # heater leads (lead table): per lead at this design's current, t_top and block T_max. Joule heat
         # while charging is electricity bought; the heat they drain from the storage (charging: net, < 0
         # when Joule heat flows down into the block; idle = hold + discharge, graphite joint open) is put
-        # back by the heaters; the heat they reject (cooled copper) loads the heat rejection
+        # back by the heaters; the heat they reject (terminal clamp, or a water-cooled last zone) loads the
+        # heat rejection
         ld = None
         E_lead_joule = E_lead_drain = E_lead_rej = 0.0
         if lt:
@@ -857,8 +858,9 @@ def evaluate_design(d, base_cfg, opt):
             'heat rejection': cost['heat_rejection_per_kWth'] * Q_rej_plant / 1e3,
         }
         if ld:
-            lines['heater leads (graphite / W / water-cooled Cu)'] = (
-                N_h * int(opt['leads'].get('n_per_heater', 2)) * (ld['material'] + ld['joints']))
+            # material + joints (per ampere, interpolated) + a water-cooled last zone's fixed cost per lead
+            lines['heater leads'] = (N_h * int(opt['leads'].get('n_per_heater', 2))
+                                     * (ld['material'] + ld['joints'] + float(lt.data.get('cooling_per_lead') or 0.0)))
         soft = 1 + eco['soft_cost_frac']
         capex0 = soft * sum(lines.values())
         rep_cost = soft * N * cell_cost
@@ -957,7 +959,7 @@ def lead_energies(lt, opt, P_heater, V, t_top, T_max_C, t_charge_s, t_idle_s, N)
     (current P / V), top insulation t_top [m] and block T_max_C. Joule heat while charging is
     electricity bought; the heat drained from the storage (charging: net, < 0 when Joule heat flows
     down into the block; idle = hold + discharge) is put back by the heaters; the heat rejected
-    (cooled copper) loads the heat rejection.
+    (terminal clamp, or a water-cooled last zone) loads the heat rejection.
     -> dict(ld = per-lead table values, n (leads, plant), n_per_heater, I [A], P_J [W lead Joule per
     heater at full power], E_joule, E_drain, E_rej [J per cycle, plant])."""
     n_ph = int(opt['leads'].get('n_per_heater', 2))
@@ -1136,12 +1138,62 @@ def write_warm_seed(opt, log_dir, seed_rows):
     return n
 
 
+def population_diversity(pop, opt):
+    """Spread of a DE population in normalised design variables (each variable scaled to its
+    bounds): mean over the variables of the population's standard deviation. A uniform random
+    population is ~0.29; a collapsed one -> 0."""
+    lo, hi = np.array(var_bounds(opt), float).T
+    z = (np.asarray(pop, float) - lo) / np.where(hi > lo, hi - lo, 1.0)
+    return float(np.mean(np.std(z, axis=0)))
+
+
+class StallStop:
+    """Generation bookkeeping for run_de: best objective and population diversity per generation,
+    and the stagnation stop: after min_gen generations, stop when the best objective has improved
+    by less than stall_tol (relative) over the last stall_gens generations."""
+
+    def __init__(self, opt, stall_gens=12, stall_tol=0.0025, min_gen=20):
+        self.opt, self.stall_gens, self.stall_tol, self.min_gen = opt, stall_gens, stall_tol, min_gen
+        self.best, self.diversity, self.reason = [], [], None
+
+    def update(self, res):
+        """-> info dict(gen, best, diversity, gain (relative improvement over the window or None),
+        stop (bool), reason)"""
+        self.best.append(float(res.fun))
+        self.diversity.append(population_diversity(res.population, self.opt))
+        g = len(self.best)
+        gain = None
+        if g > self.stall_gens:
+            old = self.best[-1 - self.stall_gens]
+            gain = (old - self.best[-1]) / max(abs(old), 1e-12)
+        stop = bool(self.stall_gens and g >= self.min_gen and gain is not None and gain < self.stall_tol)
+        if stop:
+            self.reason = (f"stalled: best improved {gain * 100:.2f} % over the last {self.stall_gens} generations "
+                           f"(< {self.stall_tol * 100:g} %)")
+        return dict(gen=g, best=self.best[-1], diversity=self.diversity[-1], gain=gain, stop=stop, reason=self.reason)
+
+
+def _accepts_info(cb):
+    import inspect
+    try:
+        ps = [p for p in inspect.signature(cb).parameters.values()
+              if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+        return len(ps) >= 3 or 'info' in inspect.signature(cb).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 def run_de(base_cfg, opt, log_dir, maxiter=30, popsize=10, workers=20, seed=0, x0=None, tol=1e-3,
-           callback=None, seed_rows=None, seed_frac=0.3):
+           callback=None, seed_rows=None, seed_frac=0.3, stall_gens=12, stall_tol=0.0025, min_gen=20):
     """differential_evolution over the run's design_vars (opt['design_vars'], else DESIGN_VARS)
     in a process pool (one thread per worker). seed_rows: log records of earlier runs: their best
     feasible designs seed up to seed_frac of the initial population (seed_population) and all their
-    sized designs the sizing warm start (write_warm_seed)."""
+    sized designs the sizing warm start (write_warm_seed).
+    Stopping: maxiter generations, scipy's population-spread test (tol), or the stagnation stop
+    (StallStop: after min_gen generations, best improved < stall_tol over stall_gens generations;
+    stall_gens 0 / None = off). callback(xk, convergence) or callback(xk, convergence, info) once per
+    generation (info: StallStop.update dict incl. the population diversity); returning True stops.
+    The result gets .stall (the StallStop: best / diversity per generation, reason)."""
     import multiprocessing as mp
     from scipy.optimize import differential_evolution
     env = {k: os.environ.get(k) for k in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS')}
@@ -1155,12 +1207,25 @@ def run_de(base_cfg, opt, log_dir, maxiter=30, popsize=10, workers=20, seed=0, x
         x0 = None                                   # already in the population
         if opt['sizing'].get('warm_start', True):
             write_warm_seed(opt, log_dir, seed_rows)
+    stall = StallStop(opt, stall_gens or 0, stall_tol, min_gen)
+    with_info = callback is not None and _accepts_info(callback)
+
+    def _gen(intermediate_result):                 # scipy >= 1.12: the whole population each generation
+        info = stall.update(intermediate_result)
+        user_stop = False
+        if callback is not None:
+            args = (np.copy(intermediate_result.x), intermediate_result.convergence)
+            user_stop = bool(callback(*args, info) if with_info else callback(*args))
+        return info['stop'] or user_stop
     try:
         with mp.get_context('spawn').Pool(workers) as pool:
             res = differential_evolution(obj, var_bounds(opt), integrality=var_integrality(opt), maxiter=maxiter,
                                          popsize=popsize,
                                          seed=seed, x0=x0, tol=tol, polish=False, updating='deferred',
-                                         workers=pool.map, init=init, callback=callback)
+                                         workers=pool.map, init=init, callback=_gen)
+        res.stall = stall
+        if stall.reason:
+            res.message = stall.reason
     finally:
         for k, v in env.items():
             if v is None:

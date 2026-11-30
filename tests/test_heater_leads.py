@@ -4,6 +4,7 @@ import os
 import warnings
 
 import numpy as np
+import pytest
 from scipy.integrate import quad
 
 from thermal.build import load_config
@@ -43,6 +44,75 @@ def test_energy_balance_closes_both_modes():
         for st in ('charge', 'idle'):
             s = r[st]
             assert abs(s['balance']) < 1e-3 * max(1.0, abs(s['Q_J']) + abs(s['Q_hot']))
+
+
+def test_contact_resistance_on_insertion_area():
+    """R_c = r_c / (pi D_j x 1.5 D_j); W-Cu fixed 10, actuated 20 micro-ohm cm^2; graphite-W (WC) 0.
+    The contact Joule heat is in the lead's Joule heat and the energy balance still closes."""
+    ctx = _ctx(zones=['graphite', 'tungsten', 'copper'], P_heater=120e3)          # 2 kA at 60 V
+    lead = HL.make_lead(ctx, [0.20, 0.03, 0.06], [0.5, 0.5], False)
+    cts = {c['between']: c for c in HL.joint_contacts(ctx, lead)}
+    D = cts[('tungsten', 'copper')]['D_j']
+    assert abs(D - 0.03) < 1e-12
+    assert abs(cts[('tungsten', 'copper')]['R_c'] - 10e-10 / (math.pi * 1.5 * D * D)) < 1e-15
+    assert cts[('graphite', 'tungsten')]['R_c'] == 0.0
+    r = HL.evaluate(ctx, lead)
+    s = r['charge']
+    assert r['ok']
+    assert abs(s['Q_contact'] - ctx['I'] ** 2 * cts[('tungsten', 'copper')]['R_c']) < 1e-9 * max(1, s['Q_contact'])
+    assert abs(s['balance']) < 1e-3 * max(1.0, abs(s['Q_J']) + abs(s['Q_hot']))
+    act = HL.joint_contacts(_ctx(zones=['graphite', 'tungsten', 'copper'], P_heater=120e3,
+                                 idle_break_after='tungsten'), lead)
+    assert [c['R_c'] for c in act if c['actuated']][0] == pytest.approx(2 * cts[('tungsten', 'copper')]['R_c'])
+
+
+def test_tungsten_minimum_diameter_and_socket():
+    """Tungsten bars >= 25 mm (bounds and make_lead); a thinner neighbour is widened to hold it."""
+    ctx = _ctx(zones=['graphite', 'tungsten', 'copper'])
+    lead = HL.make_lead(ctx, [0.20, 0.010, 0.020], [0.5, 0.5], False)
+    assert lead['d'][1] == pytest.approx(0.025) and lead['d'][2] >= 0.025 - 1e-12
+    assert all(dj >= 0.025 - 1e-12 for dj in lead['d_joint'])
+
+
+def test_actuated_joint_limited_to_150C_on_both_faces():
+    """The idle-disconnect joint (W-Cu): limit break_T_max closed (charge) and on the socket face open
+    (idle); a joint low in the insulation is over it, one near the cold top is not. The withdrawn pin's
+    temperature is reported, not limited."""
+    out = {}
+    for name, fr in (('high', [0.5, 0.97]), ('low', [0.05, 0.05])):   # W-Cu joint near the top / low
+        ctx = _ctx(zones=['graphite', 'tungsten', 'copper'], P_heater=120e3, idle_break_after='tungsten')
+        lead = HL.make_lead(ctx, [0.30, 0.04, 0.08], fr, False)
+        r = HL.evaluate(ctx, lead)
+        assert r['ok']
+        js = {st: [j for j in r[st]['T_joint'] if j['actuated']][0] for st in ('charge', 'idle')}
+        assert all(j['limit'] <= 150 + 273.15 + 1e-9 for j in js.values())
+        assert js['idle']['T_pin'] is not None and js['charge']['T_pin'] is None
+        out[name] = (max(j['T'] for j in js.values()), r['viol_K'])
+    assert out['low'][0] > 150 + 273.15 and out['low'][1] > out['low'][0] - 150 - 273.15 - 1e-6
+    assert out['high'][0] < out['low'][0]
+
+
+def test_water_cooling_cost_only_on_cooled_leads():
+    """cooling_cost_per_heater / n_leads (x soft costs) on a water-cooled last zone, nothing passive;
+    the lead table carries it per lead for the optimizer only when the table is water-cooled."""
+    ctx = _ctx(cooling_cost_per_heater=5000.0, n_leads=2)
+    soft = 1 + ctx['soft']
+    x = ([0.45, 0.12, 0.15], [0.3, 0.4])
+    rc = HL.evaluate(ctx, HL.make_lead(ctx, *x, True))
+    rp = HL.evaluate(ctx, HL.make_lead(ctx, *x, False))
+    assert abs(rc['capex_parts']['cooling'] - 2500.0 * soft) < 1e-6
+    assert rp['capex_parts']['cooling'] == 0.0
+    assert HL.TABLE_DEFAULTS['cooled'] is False
+
+
+def test_comparison_chart_segments_sum_to_lifetime_cost():
+    """lead_compare's cost bars: the segments (net Joule + storage drain merged) end at the total."""
+    from thermal.lead_compare import cost_segments
+    ctx = _ctx(idle_break_after='graphite')
+    r = HL.evaluate(ctx, HL.make_lead(ctx, [0.45, 0.12, 0.15], [0.3, 0.4], False))
+    seg = cost_segments(r)
+    assert abs(sum(seg.values()) - r['total']) < 1e-6 * r['total']
+    assert 'storage_heat' not in seg and seg['joule_net'] > 0
 
 
 def test_element_section_graphite_lead_runs_away():
@@ -101,7 +171,8 @@ def test_idle_open_joint_cuts_idle_heat_and_balances():
     assert b['idle']['open_joint'] is not None and c['idle']['open_joint'] is None
     assert abs(b['idle']['balance']) < 1e-3 * max(1.0, abs(b['idle']['Q_hot']))
     assert b['idle']['Q_rej'] < 0.5 * c['idle']['Q_rej']
-    assert abs(b['charge']['Q_rej'] - c['charge']['Q_rej']) < 1e-9
+    # charging differs only by the actuated joint's contact resistance (closed, r_actuated)
+    assert abs(b['charge']['Q_rej'] - c['charge']['Q_rej']) < 1e-3 * c['charge']['Q_rej']
 
 
 def test_lead_table_interpolation_per_ampere():

@@ -52,7 +52,20 @@ penalty_per_K $ per K. Every zone is at least min_zone_len long; optimize_with_s
 optimization without any zone an optimum leaves at that minimum (graphite -> copper, tungsten ->
 copper, graphite only, ...) and keeps the cheapest.
 
-Not modelled: contact resistance at the joints, the lead above the insulation top face, the
+Joints (2026-11-30): the thinner bar is inserted into the other (threaded, clamped or a louver-band
+plug-in) over depth_D x its diameter, so the contact area is A_c = pi D_j x depth_D D_j (D_j: the
+joint diameter = the smaller body diameter). Each joint has a specific contact resistance r_c
+(LEAD_DEFAULTS 'contacts', per material pair, micro-ohm cm^2): R_c = r_c / A_c, Joule heat I^2 R_c
+deposited at the joint. Graphite / tungsten: a WC bond forms, r_c ~ 0. The actuated joint (the one
+opened when idle, idle_break_after) uses r_actuated and must stay below break_T_max (louver bands):
+closed (charging) at the joint, open (idle) on the cold socket face; the withdrawn pin heats up while
+open (reported, T_pin) and meets the louvers hot on closing (transient, not modelled). Fixed joints
+use r_fixed. The thermal contact resistance is neglected
+(Wiedemann-Franz gives > 10 W/K for these contacts, against ~0.1 W/K for a metre of the bar).
+Materials can have a minimum bar diameter d_min (tungsten 25 mm); a zone next to one is at least
+that diameter too (it holds the socket).
+
+Not modelled: the lead above the insulation top face, the
 current falling once the heater holds max_temperature (the charge state uses the rated current
 throughout: conservative for Joule heat), insulation disturbed by the lead, axial variation of
 the heater current, W-C reaction at a graphite / tungsten joint (W2C / WC form above ~1400 C).
@@ -93,7 +106,8 @@ MATERIALS = {
                  [174, 159, 137, 125, 118, 113, 108, 100, 95, 95]),
         rho_e=_table([300, 400, 500, 600, 800, 1000, 1200, 1500, 2000, 2500, 3000, 3500],
                      [5.44, 7.83, 10.3, 12.9, 18.3, 24.9, 31.0, 40.4, 56.7, 73.4, 90.9, 108.6], UOHM_CM),
-        density=19300.0, T_max=2773.15, emissivity=0.25, cost_per_m3=2.5e6),
+        density=19300.0, T_max=2773.15, emissivity=0.25, cost_per_m3=2.5e6,
+        d_min=0.025),                  # m minimum bar diameter (machining / handling; Nate 2026-11-30)
     'molybdenum': dict(
         k=_table([300, 400, 600, 800, 1000, 1200, 1500, 2000, 2500],
                  [138, 134, 126, 118, 112, 105, 98, 90, 86]),
@@ -171,6 +185,18 @@ LEAD_DEFAULTS = {
     'idle_break_after': None,
     'break_gap': 0.01,             # m open gap
     'break_cost': 0.0,             # $ per lead for the disconnect mechanism (PLACEHOLDER)
+    'break_T_max': 150.0 + C2K,    # K actuated joint (louver bands): both faces, charging and idle
+    # joint contacts, per material pair 'hot/cold' (or 'default'): specific contact resistance
+    # [micro-ohm cm^2] fixed / actuated (the idle-disconnect joint), on the insertion area
+    # pi D_j x depth_D D_j. Nate 2026-11-30: W-C bond (WC) ~0; W-Cu louver-band plug-in 20, fixed 10
+    'contacts': {
+        'graphite/tungsten': {'r_fixed': 0.0, 'r_actuated': 20.0, 'depth_D': 1.5},
+        'tungsten/copper': {'r_fixed': 10.0, 'r_actuated': 20.0, 'depth_D': 1.5},
+        'default': {'r_fixed': 10.0, 'r_actuated': 20.0, 'depth_D': 1.5},
+    },
+    # water-cooled last zone: machining of the cooling passages, pumping and the leak risk, per heater
+    # (split over its n_leads leads; x (1 + soft costs) like every capex part). PLACEHOLDER, Nate 2026-11-30
+    'cooling_cost_per_heater': 5000.0,
     'nodes': 80,                   # 1-D grid (lead cost converged to <0.1% at 60)
     'de': {'popsize': 12, 'maxiter': 150, 'tol': 1e-7, 'seed': 0},   # ~2-3 min per cooling mode
 }
@@ -262,11 +288,48 @@ def make_lead(ctx, d, fracs, cooled, zones=None, fj=None):
         lens.append(mz + float(f) * rem)
         rem -= float(f) * rem
     lens.append(mz + rem)
-    d = [float(v) for v in d]
+    d = [max(float(v), _d_min(ctx, m)) for v, m in zip(d, zones)]
     fj = [1.0] * (n - 1) if fj is None else [float(v) for v in fj]
     d_joint = [fj[j] * min(d[j], d[j + 1]) for j in range(n - 1)]
+    for j in range(n - 1):                 # a minimum-diameter bar keeps it through the joint: the
+        dm = max(_d_min(ctx, zones[j]), _d_min(ctx, zones[j + 1]))   # neighbour holds the socket
+        if d_joint[j] < dm:
+            d_joint[j] = dm
+            d[j], d[j + 1] = max(d[j], dm), max(d[j + 1], dm)
     return dict(mats=zones, lens=lens, d=d, d_joint=d_joint, cooled=bool(cooled),
                 taper_deg=ctx['li'].get('taper_deg'))
+
+
+def _d_min(ctx, m):
+    return float(ctx['mats'][m].get('d_min') or 0.0)
+
+
+def contact(ctx, a, b, actuated):
+    """Contact of the joint between materials a (hot side) and b: dict(r [ohm m2], depth_D)."""
+    cs = ctx['li'].get('contacts') or {}
+    c = cs.get(f"{a}/{b}") or cs.get(f"{b}/{a}") or cs.get('default') or {}
+    r = c.get('r_actuated' if actuated else 'r_fixed', 0.0) or 0.0
+    return dict(r=float(r) * 1e-10, depth_D=float(c.get('depth_D', 1.5)))     # micro-ohm cm^2 -> ohm m^2
+
+
+def joint_contacts(ctx, lead):
+    """Every present joint: dict(j (zone boundary index), between, x, D_j, A_c [m2], R_c [ohm],
+    actuated)."""
+    names, lens = lead['mats'], lead['lens']
+    edges = np.concatenate([[0.0], np.cumsum(lens)])
+    brk = ctx['li'].get('idle_break_after')
+    dj = lead.get('d_joint') or [min(lead['d'][j], lead['d'][j + 1]) for j in range(len(names) - 1)]
+    out = []
+    for j in range(1, len(names)):
+        if lens[j - 1] <= 0 or lens[j] <= 0:
+            continue
+        act = brk == names[j - 1]
+        c = contact(ctx, names[j - 1], names[j], act)
+        D = float(dj[j - 1])
+        A = math.pi * D * c['depth_D'] * D
+        out.append(dict(j=j, between=(names[j - 1], names[j]), x=float(edges[j]), D_j=D, A_c=A,
+                        R_c=c['r'] / A if A > 0 else 0.0, actuated=act))
+    return out
 
 
 def lead_from_x(ctx, x, cooled, zones):
@@ -408,6 +471,18 @@ def solve_state(ctx, lead, state, max_iter=300, tol=1e-3):
             kseg = int(min(max(np.searchsorted(x, edges[i + 1], 'right') - 1, 0), N - 1))
             dj = (lead.get('d_joint') or [None] * (nz - 1))[i] or min(lead['d'][i], lead['d'][i + 1])
             brk = (kseg, math.pi * dj ** 2 / 4, 1.0 / (1.0 / eps[i] + 1.0 / eps[i + 1] - 1.0), float(edges[i + 1]))
+    # joint contact resistances: Joule I^2 R_c at the joint node (open joint: no current); a joint at the
+    # start of a water-cooled last zone goes to that zone's rejected heat
+    cts = joint_contacts(ctx, lead)
+    Sc, Q_c_cool = np.zeros(N + 1), 0.0
+    for c in cts:
+        c['Q_c'] = I * I * c['R_c'] if I else 0.0
+        if not c['Q_c']:
+            continue
+        if cooled and c['x'] >= x_end - 1e-9:
+            Q_c_cool += c['Q_c']
+        else:
+            Sc[int(min(max(round(c['x'] / dx), 1), N - 1))] += c['Q_c']
 
     def seg_G(T):
         """Segment conductances [W/K] at node temperatures T (an open joint in series where set)."""
@@ -432,6 +507,7 @@ def solve_state(ctx, lead, state, max_iter=300, tol=1e-3):
             r0 = prop('rho_e', zc, TT, mc)
             S = I * I * (wc * r0 / Ac).sum(1)
             dS = I * I * (wc * (prop('rho_e', zc, TT + 1.0, mc) - r0) / Ac).sum(1)
+            S = S + Sc
         else:
             S = dS = np.zeros_like(T)
         q_s, dq_s, Tb = exch(cfc, TT, Twc, Tb)
@@ -467,7 +543,7 @@ def solve_state(ctx, lead, state, max_iter=300, tol=1e-3):
     # converged: exact sources and boundary flows (bore wall Tb from the last iteration)
     G = seg_G(T)
     TT = np.repeat(T[:, None], M, 1)
-    S = I * I * (wc * prop('rho_e', zc, TT, mc) / Ac).sum(1) if I else np.zeros_like(T)
+    S = I * I * (wc * prop('rho_e', zc, TT, mc) / Ac).sum(1) + Sc if I else np.zeros_like(T)
     q_s, _, Tb = exch(cfc, TT, Twc, Tb)
     q = (wc * q_s).sum(1)
     q_up = float((wc * q_s * wcf).sum())                         # deck share of the heat into the insulation
@@ -496,6 +572,8 @@ def solve_state(ctx, lead, state, max_iter=300, tol=1e-3):
         Q_J_cool = float(_trapz(jk, xk))
         Q_rej = Q_end + Q_J_cool + absorb
         cool = dict(x=xk, q_ex_per_m=-qa, joule_per_m=jk, Tw=Twk)
+    Q_J_cool += Q_c_cool                   # contact at the cooled zone's start: rejected with it
+    Q_rej += Q_c_cool
     Q_J_tot = Q_J + Q_J_cool
     q_tot = float(q.sum())
     drain = Q_hot - (q_tot - q_up) + (absorb - absorb_w)
@@ -511,13 +589,24 @@ def solve_state(ctx, lead, state, max_iter=300, tol=1e-3):
             T_zone.append(float(T[m].max()) if m.any() else float(np.interp(edges[i], x, T)))
     viol = sum(max(0.0, Tz - ctx['mats'][names[i]]['T_max']) for i, Tz in enumerate(T_zone) if Tz is not None)
     # joints: temperature at each zone boundary vs the lower T_max of the two materials (the colder side)
+    # the actuated joint (opened when idle) also below break_T_max: closed, at the joint; open, the cold
+    # (socket, louver-band) face. The withdrawn pin on the hot side heats up while open (reported as
+    # T_pin); it meets the louvers hot when the joint closes again (transient, not modelled)
     T_joint = []
+    act_name = li.get('idle_break_after')
     for j in range(1, nz):
         if lens[j - 1] <= 0 or lens[j] <= 0:
             continue
         Tj = float(np.interp(edges[j], x, T)) if edges[j] <= x_end + 1e-12 else li['T_cool']
         lim = min(ctx['mats'][names[j - 1]]['T_max'], ctx['mats'][names[j]]['T_max'])
-        T_joint.append(dict(between=(names[j - 1], names[j]), x=float(edges[j]), T=Tj, limit=lim))
+        act = act_name == names[j - 1]
+        T_pin = None
+        if act:
+            lim = min(lim, float(li.get('break_T_max') or 1e9))
+            if brk and abs(brk[3] - edges[j]) < 1e-9:              # open now: socket face counts
+                Tj, T_pin = float(T[brk[0] + 1]), float(T[brk[0]])
+        T_joint.append(dict(between=(names[j - 1], names[j]), x=float(edges[j]), T=Tj, limit=lim, actuated=act,
+                            T_pin=T_pin))
         viol += max(0.0, Tj - lim)
     cv = b - a                             # control-volume lengths: per-metre profiles = S / cv, q / cv
     out.update(ok=True, iters=it + 1, x=x, T=T, Tw=Tw, w=w, q_ex=q, S=S, cv=cv, joule_per_m=S / cv,
@@ -525,6 +614,7 @@ def solve_state(ctx, lead, state, max_iter=300, tol=1e-3):
                Q_J=Q_J_tot, Q_rej=Q_rej, Q_cool_absorb=absorb, drain=drain, loss=loss,
                balance=Q_J_tot + drain - loss, Q_ins_up=q_up - absorb_w,
                T_zone_max=T_zone, T_joint=T_joint, viol_K=viol, open_joint=brk[3] if brk else None,
+               contacts=cts, Q_contact=float(sum(c['Q_c'] for c in cts)),
                R_lead=Q_J_tot / I ** 2 if I else None)
     return out
 
@@ -532,6 +622,13 @@ def solve_state(ctx, lead, state, max_iter=300, tol=1e-3):
 # --------------------------------------------------------------------------
 # cost
 # --------------------------------------------------------------------------
+def cooling_cost(ctx, lead):
+    """$ per lead (before soft costs) for a water-cooled last zone: cooling_cost_per_heater / n_leads."""
+    if not (lead.get('cooled') and lead['lens'][-1] > 0):
+        return 0.0
+    return float(ctx['li'].get('cooling_cost_per_heater') or 0.0) / max(int(ctx['li'].get('n_leads') or 1), 1)
+
+
 def evaluate(ctx, lead):
     """Lifetime cost of one lead (charge + idle states). -> dict (cost per lead, $)."""
     ch = solve_state(ctx, lead, ctx['charge'])
@@ -550,6 +647,7 @@ def evaluate(ctx, lead):
     P_rej_peak = max(ch['Q_rej'], idle['Q_rej'], 0.0)
     brk_cost = ctx['li']['break_cost'] if idle.get('open_joint') is not None else 0.0
     capex_parts = dict(material=sum(mat_cost) * soft, joints=(joints + brk_cost) * soft,
+                       cooling=cooling_cost(ctx, lead) * soft,
                        heat_rejection=ctx['hr_per_kWth'] * P_rej_peak / 1e3 * soft,
                        supply=ctx['elec_per_kW'] * ch['Q_J'] / 1e3 * soft)
     t_ch, t_id = ctx['charge']['hours'] * 3600, ctx['idle']['hours'] * 3600
@@ -591,7 +689,11 @@ def optimize_leads(ctx, cooled, zones=None, verbose=True, **de_kw):
     zones = list(zones or ctx['li']['zones'])
     nz = len(zones)
     dlo, dhi = ctx['li']['d_bounds']
-    bounds = [(dlo, dhi)] * nz + [(0.0, 1.0)] * (nz - 1)
+    bounds = []                            # per zone: at least the material's d_min (e.g. tungsten 25 mm)
+    for m in zones:
+        lo = max(dlo, _d_min(ctx, m))
+        bounds.append((lo, max(dhi, 2.0 * lo)))
+    bounds += [(0.0, 1.0)] * (nz - 1)
 
     def f(x):
         return evaluate(ctx, lead_from_x(ctx, x, cooled, zones))['objective']
@@ -683,9 +785,17 @@ def describe(ctx, res, label=''):
         L.append("  joints (charge): " + ", ".join(
             f"{j['between'][0]}/{j['between'][1]} at {j['x']:.2f} m {j['T'] - C2K:.0f} C (limit {j['limit'] - C2K:.0f})"
             for j in ch['T_joint']))
+    if ch.get('contacts'):
+        L.append("  contacts (charge): " + ", ".join(
+            f"{c['between'][0]}/{c['between'][1]} {'actuated' if c['actuated'] else 'fixed'} "
+            f"D {c['D_j'] * 1e3:.0f} mm x {c['A_c'] / (math.pi * c['D_j']) * 1e3:.0f} mm deep: "
+            f"R_c {c['R_c'] * 1e6:.2f} uOhm, {c['Q_c']:.1f} W" for c in ch['contacts']))
     if idle.get('open_joint') is not None:
+        oj = [j for j in idle.get('T_joint', []) if j.get('actuated')]
         L.append(f"  idle: joint at {idle['open_joint']:.2f} m OPEN ({ctx['li']['break_gap'] * 1e3:.0f} mm gap: "
-                 f"radiation + argon); closed while charging")
+                 f"radiation + argon); closed while charging"
+                 + (f"; socket face {oj[0]['T'] - C2K:.0f} C (limit {oj[0]['limit'] - C2K:.0f}), withdrawn pin "
+                    f"{oj[0]['T_pin'] - C2K:.0f} C" if oj and oj[0].get('T_pin') is not None else ''))
     for nm, s in (('charge', ch), ('idle', idle)):
         L.append(f"  {nm:<6s}: Joule {s['Q_J']/1e3:6.2f} kW, from storage at hot end {s['Q_hot']/1e3:6.2f} kW, "
                  f"rejected (cold end{' + cooling' if lead['cooled'] else ''}) {s['Q_rej']/1e3:6.2f} kW, "
@@ -992,8 +1102,12 @@ TABLE_DEFAULTS = {
     'T_max_C': [1800.0, 2033.3, 2266.7, 2500.0],    # C block T_max (design variable bounds 1800-2500)
     'I_kA': [4.0, 10.0],
     'zones': ['graphite', 'tungsten', 'copper'],
-    'cooled': True,                                  # water-cooled copper
-    'idle_break_after': 'graphite',                  # graphite joint open when idle (option 2)
+    # passive copper (terminal clamp water-cooled at the top face only): Nate 2026-11-30. A water-cooled
+    # last zone carries cooling_cost_per_heater and risk / machining not otherwise modelled
+    'cooled': False,
+    # idle disconnect: the tungsten / copper joint (louver-band plug-in, actuated; <= break_T_max)
+    # opened when idle. Nate 2026-11-30 (was the graphite / tungsten joint, now a fixed WC bond)
+    'idle_break_after': 'tungsten',
     'swing': None,                                   # K block swing for the idle temperature T_max - swing/2;
                                                      #   None -> opt sizing.swing_guess
     'I_ref_kA': 9.0,                                 # d_bounds of the lead inputs apply at this current;
@@ -1028,6 +1142,7 @@ def _table_point(args):
         brk = ctx['li']['break_cost'] if best['idle'].get('open_joint') is not None else 0.0
         row.update(total=best['total'], capex=best['capex'], energy_cost=best['energy_cost'],
                    material=float(sum(best['mat_cost'])), joints=best['joints'] + brk,
+                   cooling=cooling_cost(ctx, best['lead']),
                    Q_J_charge=best['charge']['Q_J'], drain_charge=best['charge']['drain'],
                    drain_idle=best['idle']['drain'], Q_rej_charge=best['charge']['Q_rej'],
                    Q_rej_idle=best['idle']['Q_rej'], P_rej_peak=best['P_rej_peak'], E_cycle_kWh=lo['E_cycle_kWh'])
@@ -1083,7 +1198,11 @@ def build_lead_table(cfg, opt, lead_inputs=None, table=None, workers=None, cache
     t0 = time.perf_counter()
     with ProcessPoolExecutor(workers) as ex:
         rows = list(ex.map(_table_point, pts))
+    n_l = max(int(li.get('n_leads') or 1), 1)
     data = dict(key=key, grid=dict(I_kA=tab['I_kA'], t_top=tab['t_top'], T_max_C=tab['T_max_C']), table=tab,
+                # fixed $ per lead (before soft costs) of a water-cooled last zone: not per ampere, so kept
+                # out of the interpolated keys and added per lead by the optimizer
+                cooling_per_lead=(float(li.get('cooling_cost_per_heater') or 0.0) / n_l if tab['cooled'] else 0.0),
                 scenario=O.scenario_name(opt), elec_price=opt['economics']['elec_price'], rows=rows,
                 wall_min=(time.perf_counter() - t0) / 60)
     if path:

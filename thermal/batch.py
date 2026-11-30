@@ -31,7 +31,10 @@ import traceback
 C2K = 273.15
 
 SETTINGS_DEFAULTS = dict(
-    workers=20, popsize=10, maxiter=25, seed=0,
+    workers=20, popsize=10, maxiter=40, seed=0,
+    # stagnation stop (O.run_de / StallStop): after min_gen generations, stop when the best improved by
+    # less than stall_tol over the last stall_gens generations; stall_gens 0 = run to maxiter
+    stall_gens=12, stall_tol=0.0025, min_gen=20,
     seed_runs=[],                 # run folders whose best designs seed every case (and the sizing warm start)
     seed_previous=True,           # also seed each case from the batch's earlier cases of the same scenario
     use_lead_table=True,          # heater leads modelled (lead table per case); False: not modelled
@@ -190,23 +193,37 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
     gen = [0]
     t_run = time.perf_counter()
 
-    def cb(xk, convergence):
+    def cb(xk, convergence, info):
         gen[0] += 1
         rows = O.load_log(log_dir)
         feas = [r for r in rows if r.get('feasible')]
         b = min(feas, key=lambda r: r['lifetime_cost']) if feas else None
+        g = info.get('gain')
         _say(log, f"[{name}] gen {gen[0]:3d} {(time.perf_counter() - t_run) / 60:6.1f} min {len(rows)} designs  best "
              + (f"${b['lifetime_cost'] / 1e6:,.2f}M (RTE {b['RTE'] * 100:.1f}%, {b.get('layout')})" if b else 'none feasible')
+             + f"  diversity {info['diversity']:.3f}"
+             + (f"  gain/{st['stall_gens']} gen {g * 100:.2f}%" if g is not None else '')
              + f"  convergence {convergence:.3f}")
+        if info.get('stop'):
+            _say(log, f"[{name}] optimizer {info['reason']}: stopping at generation {gen[0]}")
 
     x0 = O.encode(O.design_from_cfg(base_cfg), opt)
     de = step('optimizer', lambda: O.run_de(base_cfg, opt, log_dir, maxiter=st['maxiter'], popsize=st['popsize'],
                                              workers=st['workers'], seed=st['seed'], x0=x0, callback=cb,
-                                             seed_rows=seed_rows or None))
+                                             seed_rows=seed_rows or None, stall_gens=st['stall_gens'],
+                                             stall_tol=st['stall_tol'], min_gen=st['min_gen']))
     with open(os.path.join(log_dir, 'inputs.json'), 'w') as fh:
         json.dump(dict(opt=opt, base_yaml=st['yaml_path'], batch_case=name,
                        de=dict(fun=None if de is None else float(de.fun),
-                               x=[] if de is None else [float(v) for v in de.x])), fh, indent=1, default=str)
+                               x=[] if de is None else [float(v) for v in de.x],
+                               nit=None if de is None else int(de.nit),
+                               message=None if de is None else str(de.message),
+                               best=[] if de is None or not hasattr(de, 'stall') else de.stall.best,
+                               diversity=[] if de is None or not hasattr(de, 'stall') else de.stall.diversity)),
+                  fh, indent=1, default=str)
+
+    if de is not None:
+        _say(log, f"[{name}] optimizer ended after {de.nit} generations: {de.message}")
 
     # 4. results and figures
     rows = O.load_log(log_dir)
@@ -300,6 +317,30 @@ def run_cases(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings=Non
     base_seed = [r for run in st['seed_runs'] for r in O.load_log(run)]
     results = []
     t0 = time.perf_counter()
+    _keep_awake(True)
+    try:
+        _run_all(cases, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log)
+    finally:
+        _keep_awake(False)
+    _summary(results, t0, log)
+    return results
+
+
+def _keep_awake(on):
+    """Windows: stop the PC from going to sleep on idle while the batch runs (a closed lid or a manual
+    sleep still pauses it)."""
+    if os.name != 'nt':
+        return
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+    except Exception:                                # noqa: BLE001
+        pass
+
+
+def _run_all(cases, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log):
+    from . import optimize as O
     for k, (scenario, price) in enumerate(cases, 1):
         _say(log, f"=== case {k}/{len(cases)}: {case_name(scenario, price)} ===")
         seed_rows = list(base_seed)
@@ -313,6 +354,9 @@ def run_cases(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings=Non
         except Exception as e:                       # noqa: BLE001
             _say(log, f"case {case_name(scenario, price)} FAILED: {type(e).__name__}: {e}\n{traceback.format_exc()}")
             results.append(dict(case=case_name(scenario, price), errors={'case': repr(e)}))
+
+
+def _summary(results, t0, log):
     _say(log, f"\nbatch done in {(time.perf_counter() - t0) / 3600:.1f} h")
     _say(log, f"{'case':22s} {'objective':>11s} {'capex':>9s} {'RTE':>7s} {'cycle RTE':>10s}  plant / run folder")
     for r in results:
@@ -324,7 +368,6 @@ def run_cases(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings=Non
                       + (f"  (failed steps: {', '.join(r['errors'])})" if r.get('errors') else ''))
         else:
             _say(log, f"{r['case']:22s} no result ({r.get('errors')})")
-    return results
 
 
 def launch(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings=None, path=None):
@@ -341,11 +384,31 @@ def launch(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings=None, 
                   fh, indent=1, default=str)
     flags = 0
     if os.name == 'nt':
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP | 0x00000008          # DETACHED_PROCESS
+        # a hidden console that the pool's worker processes inherit. (DETACHED_PROCESS gave every worker
+        # its own console window; closing one killed that worker and hung the pool's map for good.)
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     out = open(log.replace('.log', '_console.txt'), 'w')
     p = subprocess.Popen([sys.executable, '-u', '-m', 'thermal.batch', path], stdout=out, stderr=subprocess.STDOUT,
                          cwd=os.getcwd(), creationflags=flags)
+    with open(log.replace('.log', '.pid'), 'w') as fh:            # for stop() after a kernel restart
+        fh.write(str(p.pid))
     return p, log
+
+
+def stop_command(pid):
+    """Terminal command that stops a detached batch and all its worker processes."""
+    return f"taskkill /PID {int(pid)} /T /F" if os.name == 'nt' else f"pkill -TERM -P {int(pid)}; kill {int(pid)}"
+
+
+def stop(pid_or_log):
+    """Stop a detached batch: its process id, or its log path (reads batch_<time>.pid). -> output text."""
+    import subprocess
+    pid = pid_or_log
+    if isinstance(pid_or_log, str) and not pid_or_log.isdigit():
+        with open(pid_or_log.replace('.log', '.pid')) as fh:
+            pid = fh.read().strip()
+    r = subprocess.run(stop_command(pid), shell=True, capture_output=True, text=True)
+    return (r.stdout + r.stderr).strip()
 
 
 if __name__ == '__main__':

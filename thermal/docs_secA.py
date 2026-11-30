@@ -279,8 +279,8 @@ def sec_inputs_geometry(doc, ctx):
     ], widths=[1.5, 1.7, 1.8, 2.1], size=8.5)
     doc.p("Cross-sections are not preserved: a circle with the perimeter of a square has 4/pi = 1.27 times its "
           "area. The block volume is set directly from the energy requirement (3.4), so the graphite mass is "
-          "right. The radial conduction path, however, is a cylindrical annulus, not a square bore inside a "
-          "square checkerboard cell.")
+          "right. The radial conduction path, however, is a cylindrical annulus, not a square bore inside the "
+          "layout's square or hexagonal lattice cell.")
     doc.review(f"Equivalent-perimeter circles keep areas but not the conduction geometry. The cavity of side "
                f"{np.pi * m.r_in / 2:.2f} m becomes r_in = {m.r_in:.3f} m inside a {m.r_out - m.r_in:.2f} m-thick "
                "annulus with an adiabatic circular boundary. The real cell has a square bore and square symmetry "
@@ -415,18 +415,21 @@ def sec_inputs_geometry(doc, ctx):
              ['block mesh', 'node position', 'ring mid-radius r_lo + dr/2; ring mid-height', ref('components.py', 'ln_out = np.log')]]
 
     doc.h2('3.7 Heater cell')
-    doc.p(f"Each stick has one heater (checkerboard, N_heaters = N_sticks). The charge is modelled in a separate "
-          f"cell ({ref('build.py', 'def build_heater')}). It has the same graphite volume, height, axial edges and "
-          "radial ring count as the stick cell, around a round heater cavity:")
+    doc.p(f"The plant has N_h heaters for N_ps sticks, set by the layout (section 5.1): the bulk ratio "
+          f"N_h / N_ps is 1 (checkerboard, honeycomb), 2 (hex6) or 0.5 (hex3), plus the perimeter heaters, which "
+          f"make N_h / N_ps well above the bulk ratio in small plants. The charge is modelled in a separate cell "
+          f"({ref('build.py', 'def build_heater')}). It has the same height, axial edges and radial ring count as the "
+          "stick cell, around a round heater cavity, and holds N_ps / N_h of a stick cell's graphite "
+          "(heater.cell_graphite_ratio, 1 when absent), because the heaters charge the stick cells' graphite:")
     doc.eq(r'r_h = \frac{2\,s_h}{\pi},\qquad r_{hc} = AR_h\,r_h,\qquad r_{out,h} = '
-           r'\sqrt{\frac{V_{block}}{\pi H} + r_{hc}^2},\qquad P_{max} = p^\prime_{max}\,H',
+           r'\sqrt{\frac{V_{block}\,N_{ps}/N_h}{\pi H} + r_{hc}^2},\qquad P_{max} = p^\prime_{max}\,H',
            where='AR_h = heater.area_ratio (D_cavity / D_heater); p\'_max = heater.max_power_per_m, unless an absolute '
                  'heater.max_power is given (the optimizer sizes it).')
     doc.table(['quantity', 'value', 'where'], [
         ['heater radiating radius r_h', f"{hm.r_heater * 1e3:.1f} mm", ref('heater.py', 'def element')],
         ['cavity radius r_hc', f"{hm.r_in * 1e3:.1f} mm (AR {hm.area_ratio:g})", ref('build.py', 'r_in = ar * r_h')],
         ['outer radius r_out,h', f"{hm.r_out * 1e3:.1f} mm", ref('build.py', 'r_out = float(np.sqrt(V / (np.pi * H)')],
-        ['graphite volume', f"{hm.V:.3f} m3 (same as stick cell)", ref('build.py', 'V = np.pi * (st.block.rad_out')],
+        ['graphite volume', f"{hm.V:.3f} m3 (stick cell x {float(h.get('cell_graphite_ratio') or 1.0):.2f})", ref('build.py', 'V = np.pi * (st.block.rad_out')],
         ['heater power cap', f"{hm.heater.max_power / 1e6:.3f} MW", ref('heater.py', 'def heater_max_power')],
         ['heater max surface T / emissivity', f"{h['max_temperature']} K / {h['emissivity']}", ref('build.py', 'heater = HeatingElement(')],
         ['initial block T', f"uniform T_min = {hm.T_min:.0f} K", ref('build.py', 'initial_temp_distribution=np.full((nA, nR), float(m.T_min))')],
@@ -439,7 +442,7 @@ def sec_inputs_geometry(doc, ctx):
     doc.review(f"The charge and the discharge are modelled in two different adiabatic cells, each starting from a "
                f"uniform temperature: T_min for the heater cell ({ref('build.py', 'initial_temp_distribution=np.full((nA, nR), float(m.T_min))')}) "
                f"and T_max for the stick cell ({ref('build.py', 'initial_temp_distribution=np.full((n_ax_tot')}). In "
-               "the real checkerboard, heat from a heater must cross the pitch to reach a stick cavity, and the "
+               "the real layout, heat from a heater must cross the spacing d to reach a stick cavity, and the "
                "discharge starts from the field the charge left. Neither is represented. Medium confidence that "
                "this affects cycle efficiency and peak graphite temperature at the few-% / tens-of-K level.")
     rows += [['initial conditions', 'discharge block T', 'uniform T_max', ref('build.py', 'initial_temp_distribution=np.full((n_ax_tot')],
@@ -872,6 +875,12 @@ def sec_stick(doc, ctx):
           "Q_cell includes the out-of-band light absorbed by active cells (eps_active = "
           f"{tab[-1][1]:g} beyond lambda_g). The efficiency multiplies that whole absorbed power. All of the stick's "
           "absorbed heat other than P_el is waste heat to the cooling water.")
+    doc.p(('Fixed efficiency by cost scenario. ', {'bold': True}),
+          "properties.cell_efficiency uses the fit above unless a fixed value is given (YAML "
+          "powerstick.cell_efficiency, set per design by the optimizer's cells.efficiency). The cost scenarios set "
+          "it: Pilot and FOAK use the quadratic fit (cells.efficiency = None); NOAK uses a flat 55 % with no "
+          "emitter-temperature or flux dependence, a projected future cell rather than a measured one. Wear "
+          "(1 - D_c) applies in both cases. The run report states which applies.")
     doc.review(f"panel_efficiency: the docstrings ({ref('properties.py', 'η = η_0(T) · 0.998^(2 · flux · η_0)')}, "
                f"{ref('components.py', 'η = η_0 · 0.998^(2 · flux · η_0)')}) say 0.998^(2 flux eta_0), but the code "
                f"uses (1 - eta_0) ({ref('properties.py', 'return eta_0 * (0.998')}). Confirm which is intended. The "
@@ -1251,7 +1260,7 @@ def alternatives(doc, ctx):
     ])
     doc.h3('Outer-wall heat loss (block_heat_loss_bool: true)')
     doc.p("Radial loss from the outer node through th_ins of carbon insulation (ins_tcx) and h = 100 W/m2K to T_sur "
-          "(section 4.1). It is off because the cell's outer radius is a symmetry line in the checkerboard; plant "
+          "(section 4.1). It is off because the cell's outer radius is a symmetry line of the layout; plant "
           "side losses are handled by the tank model (section 5).")
     doc.h3('Temperature-dependent block properties')
     doc.p("storage_cp and storage_tcx contain (unused) tables. Re-enabling them would need the conservative face "

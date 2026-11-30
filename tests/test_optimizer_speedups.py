@@ -62,6 +62,46 @@ def test_layout_bests_from_multi_pattern_records():
     assert b['hex6']['lifetime_cost'] == 4.0 and b['checkerboard']['lifetime_cost'] == 4.5
 
 
+def test_population_diversity_scales_with_spread():
+    opt = O.build_opt({})
+    lo, hi = np.array(O.var_bounds(opt)).T
+    rng = np.random.default_rng(0)
+    wide = lo + rng.random((200, len(lo))) * (hi - lo)
+    tight = lo + (0.5 + 0.01 * rng.standard_normal((200, len(lo)))) * (hi - lo)
+    assert 0.25 < O.population_diversity(wide, opt) < 0.32           # uniform: 1 / sqrt(12) = 0.289
+    assert O.population_diversity(tight, opt) < 0.02
+
+
+def test_stall_stop_waits_for_min_gen_and_window():
+    from types import SimpleNamespace
+    opt = O.build_opt({})
+    lo, hi = np.array(O.var_bounds(opt)).T
+    pop = np.vstack([lo, hi])
+    s = O.StallStop(opt, stall_gens=3, stall_tol=0.01, min_gen=5)
+    bests = [10.0, 9.0, 9.0, 9.0, 9.0, 9.0]        # flat from generation 2
+    info = [s.update(SimpleNamespace(fun=b, population=pop)) for b in bests]
+    assert [i['stop'] for i in info] == [False, False, False, False, True, True]   # not before min_gen 5
+    s2 = O.StallStop(opt, stall_gens=3, stall_tol=0.01, min_gen=1)
+    info2 = [s2.update(SimpleNamespace(fun=b, population=pop)) for b in (10.0, 9.5, 9.0, 8.5, 8.0)]
+    assert not any(i['stop'] for i in info2)       # still improving > 1 % per 3 generations
+    off = O.StallStop(opt, stall_gens=0)
+    assert not any(off.update(SimpleNamespace(fun=1.0, population=pop))['stop'] for _ in range(30))
+
+
+def test_de_callback_gets_population_and_can_stop():
+    """scipy passes the whole population to a callback(intermediate_result); returning True stops."""
+    from scipy.optimize import differential_evolution
+    seen = []
+
+    def cb(intermediate_result):
+        seen.append(intermediate_result.population.shape)
+        return len(seen) >= 3
+    r = differential_evolution(lambda x: float(np.sum(x ** 2)), [(-1, 1)] * 2, maxiter=50, popsize=5, seed=0,
+                               polish=False, callback=cb)
+    assert len(seen) == 3 and r.nit == 3 and seen[0] == (10, 2)
+    assert O._accepts_info(lambda xk, convergence, info: None) and not O._accepts_info(lambda xk, convergence: None)
+
+
 def test_layout_patterns_option():
     assert O.layout_patterns({'layout': {'pattern': 'all'}}) == ['checkerboard', 'hex6', 'honeycomb', 'hex3']
     assert O.layout_patterns({'layout': {'pattern': ['hex6', 'HEX3']}}) == ['hex6', 'hex3']

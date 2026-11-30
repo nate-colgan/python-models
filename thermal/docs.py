@@ -233,9 +233,25 @@ def sec_optimizer(doc, opt):
           "dithered in [0.5, 1.0) each generation, crossover probability 0.7, Sobol initial population, deferred "
           "updating (the whole generation is evaluated in parallel, then the population is updated), integer handling "
           "for the shade thickness (integrality), no polishing, the YAML design as one initial member (x0). Population "
-          "= popsize x " + str(len(O.design_vars(opt))) + " variables; stop after maxiter generations or when the population's objective spread "
-          "std(f) <= tol x |mean(f)| (tol = 1e-3). Designs are evaluated in a process pool (one thread per worker).")
-    doc.p("Typical settings in the notebook: WORKERS 20, POPSIZE 10 (100 designs per generation), MAXITER 25, SEED 0.")
+          "= popsize x " + str(len(O.design_vars(opt))) + " variables; stop after maxiter generations, when the population's objective spread "
+          "std(f) <= tol x |mean(f)| (tol = 1e-3), or at the stagnation stop (optimize.StallStop): after min_gen "
+          "generations, when the best objective improved by less than stall_tol over the last stall_gens "
+          "generations. Designs are evaluated in a process pool (one thread per worker). Each generation also logs "
+          "the population diversity: the mean over the design variables of the population's standard deviation in "
+          "variables scaled to their bounds (0.29 for a uniform random population, falling toward 0 as it "
+          "collapses).")
+    doc.p("Typical settings in the notebook: WORKERS 20, POPSIZE 10 (100 designs per generation), MAXITER 40, "
+          "stall_gens 12, stall_tol 0.25 %, min_gen 20, SEED 0. The scipy spread test is rarely reached: 1e-3 is "
+          "finer than the screening noise (~0.5 %), so the stagnation stop or MAXITER ends a run. Runs to 25 "
+          "generations (2026-11-25 batch) were still improving 0.4-0.6 % in their last generation after long flat "
+          "stretches (the stick count changes in steps), hence the long stall window.")
+    doc.p("Batch runs (thermal/batch.py, notebook cell opt_batch): a list of cases (cost scenario x electricity "
+          "price), each taken through the heater lead table (reused when one is saved for the same inputs), the "
+          "optimizer, the results figures, a detailed re-check of the top designs, a one-week cycle of the optimum, "
+          "the lead design of the optimum and the run report. Each step is guarded (a failure is logged and the "
+          "batch goes on); each case is seeded from the batch's earlier cases of the same cost scenario. The batch "
+          "runs as a separate background process with a log file (opt_runs/batch_<time>.log); its worker "
+          "processes have no console window, and it keeps Windows from sleeping on idle.")
     doc.p("Run time (2026-11-25 speed-ups; one screening evaluation of the p87 pilot optimum on one core: 54 s before, "
           "19 s after with one layout pattern, 21-29 s with all four):")
     doc.bl([
@@ -293,15 +309,16 @@ def sec_cycle(doc, cy, top, opt):
         ('Shade', f"{d['shade_thickness'] / INCH:.3f} in"),
         ('Flux target', f"{d['avg_flux']:.2f} W/cm2"),
         ('Heater', f"{cy.hm.heater.max_power / 1e3:,.0f} kW, cavity {2 * cy.hm.r_in * 1e3:.0f} mm"),
-        ('Plant', f"{cy.N} sticks + {cy.N} heaters, tank {cy.tank.geo.D_tank:.1f} x {cy.tank.geo.H_tank:.1f} m"),
+        ('Plant', f"{cy.N} sticks + {getattr(cy, 'N_h', cy.N)} heaters ({getattr(cy, 'layout', 'checkerboard')}), tank {cy.tank.geo.D_tank:.1f} x {cy.tank.geo.H_tank:.1f} m"),
         ('Cycle', f"charge {cy.t_charge_hr:.1f} h, hold {cy.t_hold_hr:.1f} h, discharge {cy.t_discharge_hr:.1f} h"),
         ('Net round trip (clean cells)', f"{cy.RTE * 100:.1f}%"),
     ])
     fig, _ = plot_layout(cy)
-    doc.fig(fig, 'Example design to scale. Plan: sticks (blue) in square cavities turned 45 deg with liner and '
-                 'octagonal shade vanes (solid closed, dashed open), heaters (red) in round cavities, on a '
-                 'checkerboard in one graphite matrix; dashed circles are the annular cells the model analyses. '
-                 'Profile: vertical section through a stick and a heater.', name='Figure 8.1')
+    doc.fig(fig, 'Example design to scale. Plan: sticks (blue) in square cavities with liner and octagonal RGF '
+                 'shade vanes (solid closed, dashed open), heaters (red) in round cavities, in the run\'s layout '
+                 f"pattern ({getattr(cy, 'layout', 'checkerboard')}) in one graphite matrix; dashed circles are the "
+                 'annular cells the model analyses. Profile: vertical section through a stick and its nearest heater.',
+            name='Figure 8.1')
     fig, _ = plot_timeseries(cy)
     doc.fig(fig, 'One-week cycle of the example design: temperatures, power per stick / heater and, during the '
                  'discharge, cell flux and shade position.', name='Figure 8.2')
@@ -347,13 +364,15 @@ def sec_overview(doc, ctx):
           "in PV cells, lowered into square cavities in the block only while discharging. Each stick hangs inside "
           "a thin graphite liner (which keeps graphite vapour off the cells) and is surrounded by eight rotating "
           "vanes (the shades) that throttle radiation from the hot cavity wall so the cells see a constant flux as "
-          "the block cools. Heaters sit in their own round cavities. Sticks and heaters alternate on a checkerboard "
-          "in one continuous graphite matrix (the hot zone), inside a gas-tight, insulated steel tank standing on "
+          "the block cools. The vanes are rigid graphite felt (RGF). Heaters sit in their own round cavities. Sticks "
+          "and heaters form a regular layout (checkerboard, hex6, honeycomb or hex3, section 5.1) with heaters all "
+          "round the perimeter, in one continuous graphite matrix (the hot zone), inside a gas-tight, insulated steel tank standing on "
           "graphite / oxide columns over an air-cooled floor.")
     doc.h2('1.2 How the model is organised')
     doc.p("The plant is built up from one repeating cell. One stick and one heater are each analysed as an annulus "
-          "of graphite with an adiabatic outer radius holding one stick + heater pair's worth of graphite (the "
-          "checkerboard's symmetry lines replaced by a circle). The stick cell gives the discharge; the heater cell "
+          "of graphite with an adiabatic outer radius (the layout's symmetry lines replaced by a circle). The stick "
+          "cell holds one stick's share of the matrix; the heater cell holds N_ps / N_h of that (the layout's sticks "
+          "per heater), since the heaters charge the stick cells' graphite. The stick cell gives the discharge; the heater cell "
           "the charge. The tank model multiplies the cells into a plant and adds the plant-scale losses, structure "
           "and costs; the cycle accounting turns it into a round-trip efficiency; the optimizer wraps it all.")
     fig = flowchart({

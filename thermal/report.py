@@ -13,6 +13,7 @@ import json
 import math
 import os
 import subprocess
+import sys
 
 import numpy as np
 from .heater import describe as _heater_describe
@@ -445,7 +446,7 @@ def _design(doc, b):
         ('Liner', f"{d['liner_side'] * 1e3:.0f} mm square"),
         ('Powerstick', f"{d['ps_side'] * 1e3:.0f} mm square x {d['L']:.2f} m"),
         ('Stick cavity (equiv. radius) / analysis outer radius', f"{b['r_in']:.3f} m / {b['r_out']:.3f} m"),
-        ('Shade', f"{d['shade_thickness'] / INCH:.3f} in thick, octagonal vanes, full block height"),
+        ('Shade', f"RGF, {d['shade_thickness'] / INCH:.3f} in thick, octagonal vanes, full block height"),
         ('Block height', f"{d['H_block']:.2f} m"),
         ('Heater cavity', f"{b['heater_cavity_D'] * 1e3:.0f} mm dia"),
         ('Layout', _layout_text(b)),
@@ -520,6 +521,23 @@ def _cycle(doc, cy):
         last = g
     doc.table(['group', 'where the electricity goes', 'MWh / cycle', 'kWh / stick', '% of AC in'], rows,
               widths=[1.5, 2.6, 1.0, 1.0, 1.0])
+
+
+def lead_table_settings(opt):
+    """The run's lead table settings (zones, cooled, idle_break_after) or None."""
+    try:
+        from .optimize import lead_table
+        lt = lead_table(opt)
+        return lt.data.get('table') if lt else None
+    except Exception:                                # noqa: BLE001
+        return None
+
+
+def lead_capex_line(r):
+    """The heater-leads capex line of a design record (named 'heater leads (graphite / W / water-cooled
+    Cu)' before 2026-11-30)."""
+    cl = r.get('capex_lines') or {}
+    return float(cl.get('heater leads', cl.get('heater leads (graphite / W / water-cooled Cu)', 0.0)))
 
 
 def _lead_rte(b, opt):
@@ -601,9 +619,12 @@ def _heaters(doc, b, ctx, out_dir):
         pass
     tab = (lt.data.get('table') if lt else None) or {}
     zones = ' / '.join(tab.get('zones') or ['graphite', 'tungsten', 'copper'])
+    cooled = bool(tab.get('cooled', True))             # tables before 2026-11-30 were all water-cooled
+    cool_txt = ('the last zone water-cooled along its length' if cooled else
+                'the last zone passive (only the terminal clamp at the top face is water-cooled)')
     doc.h2('Current leads in the optimizer (lead table)')
     doc.para(f"Each lead runs from the element at the bottom face of the top Thermax up through it ({b['design']['t_top']:.2f} m, "
-             f"the design's t_top) to the deck: {zones} in series, hot to cold, the last zone water-cooled"
+             f"the design's t_top) to the deck: {zones} in series, hot to cold, {cool_txt}"
              + (f", the joint after the {tab['idle_break_after']} opened while the heater is off (hold and discharge)"
                 if tab.get('idle_break_after') else '') + ". "
              "Before the run, the optimal lead (lowest lifetime cost per lead with the run's costs and electricity "
@@ -611,11 +632,14 @@ def _heaters(doc, b, ctx, out_dir):
              "and losses interpolated from that table at its own heater current, t_top and T_max. They are in the "
              "objective, the capex and the round-trip efficiency:")
     doc.bullets([
-        "capex: a heater-leads line (lead material + joints), the lead Joule power on the heater supply and grid "
-        "interconnect, and the heat the copper rejects on the heat-rejection capacity;",
+        "capex: a heater-leads line (lead material + joints"
+        + (f" + ${float(lt.data.get('cooling_per_lead') or 0.0):,.0f} per lead for the water cooling"
+           if cooled and lt and lt.data.get('cooling_per_lead') else '')
+        + "), the lead Joule power on the heater supply and grid interconnect, and the heat the leads reject at their "
+        "cold end on the heat-rejection capacity;",
         "energy: lead Joule heat while charging is bought; the heat the leads draw from the storage (net over the "
         "cycle; negative while charging when Joule heat flows down into the block) is put back by the heaters; "
-        "dry-cooler fans on the heat the copper rejects.",
+        "dry-cooler fans on the heat the leads reject.",
     ])
     t_ch = b['t_charge_hr']
     t_id = 8760.0 / eco['cycles_per_year'] - t_ch
@@ -631,7 +655,7 @@ def _heaters(doc, b, ctx, out_dir):
                                f"rejected {ld['Q_rej_charge'] / 1e3:.2f} kW ({t_ch:.1f} h per cycle)"),
         ('Per lead, heater off', f"from the storage {ld['drain_idle'] / 1e3:+.2f} kW, rejected {ld['Q_rej_idle'] / 1e3:.2f} kW "
                                  f"({t_id:.0f} h per cycle)"),
-        ('Plant capex line (before soft costs)', f"${b['capex_lines'].get('heater leads (graphite / W / water-cooled Cu)', 0.0):,.0f}"
+        ('Plant capex line (before soft costs)', f"${lead_capex_line(b):,.0f}"
          if b.get('capex_lines') else '-'),
         ('Plant energy per cycle', f"Joule {b['E_lead_joule_MWh']:,.1f} MWh + from the storage {b['E_lead_drain_MWh']:+,.1f} MWh "
                                    f"= {b['E_lead_lost_MWh']:,.1f} MWh lost ({b['E_lead_lost_MWh'] / eco['eta_in'] / b['E_in_MWh'] * 100:.1f}% "
@@ -681,9 +705,18 @@ def _heaters(doc, b, ctx, out_dir):
         notes.append("Joint temperatures while charging: " + ", ".join(
             f"{j['between'][0]}/{j['between'][1]} at {j['x']:.2f} m: {j['T'] - C2K:.0f} C (limit {j['limit'] - C2K:.0f} C)"
             for j in ch['T_joint']) + ".")
+    if ch.get('contacts'):
+        notes.append("Contacts (inserted over depth x diameter): " + ", ".join(
+            f"{k['between'][0]}/{k['between'][1]} {'actuated' if k['actuated'] else 'fixed'}, "
+            f"{k['D_j'] * 1e3:.0f} mm x {k['A_c'] / (math.pi * k['D_j']) * 1e3:.0f} mm: {k['R_c'] * 1e6:.2f} uOhm, "
+            f"{k['Q_c']:.1f} W" for k in ch['contacts']) + ".")
     if idle.get('open_joint') is not None:
+        oj = [j for j in idle.get('T_joint', []) if j.get('actuated') and j.get('T_pin') is not None]
         notes.append(f"Heater off: the joint at {idle['open_joint']:.2f} m is open ({c['li']['break_gap'] * 1e3:.0f} mm gap, "
-                     "radiation + argon conduction across it); closed for charging.")
+                     "radiation + argon conduction across it); closed for charging."
+                     + (f" Open, its socket face is at {oj[0]['T'] - C2K:.0f} C (limit {oj[0]['limit'] - C2K:.0f} C) and "
+                        f"the withdrawn pin at {oj[0]['T_pin'] - C2K:.0f} C, which meets the louvers hot when the joint "
+                        "closes (transient not modelled)." if oj else ''))
     if ch.get('R_lead'):
         notes.append(f"Lead resistance {ch['R_lead'] * 1e6:.1f} uOhm: {c['I'] * ch['R_lead']:.2f} V drop "
                      f"({c['I'] * ch['R_lead'] / c['V'] * 100:.1f}% of the supply voltage) while charging.")
@@ -813,11 +846,97 @@ def _voltage_study(doc, vs, opt):
         rows.append([lab] + vals)
     w = max(1.0, 4.6 / len(vs))
     doc.table(['heater supply voltage'] + [f"{c['V']:.0f} V DC" for c in vs], rows, widths=[2.2] + [w] * len(vs))
-    notes = ["Zones: gr graphite, tu tungsten, co water-cooled copper (length x body diameter)."]
+    notes = ["Zones: gr graphite, tu tungsten, co copper (length x body diameter)."]
     if any((c['res'].get('leads') or {}).get('clamped') for c in vs):
         notes.append("* current outside the lead table's grid: the table's per-ampere values at its edge (the full "
                      "optimization above gives the error).")
     doc.para(' '.join(notes), size=9)
+
+
+STUDY_DIR = 'docs'      # one-off study reports (voltage study, lead comparison) go here
+
+
+def study_path(kind, run_dir, ext='.docx'):
+    """docs/<kind>_<run folder name><ext>, e.g. docs/voltage_study_20261125_001641_p87_pilot.docx."""
+    run = os.path.basename(os.path.normpath(str(run_dir or 'run')))
+    os.makedirs(STUDY_DIR, exist_ok=True)
+    return os.path.join(STUDY_DIR, f"{kind}_{run}{ext}")
+
+
+def write_voltage_report(vs, opt, run_dir, rank=0, lead_inputs=None, lead_table=None, path=None):
+    """Standalone report of a heater supply voltage study (notebook cell heater_voltage; vs = its
+    volt_study list of heater_leads.voltage_case results) -> path (default docs/voltage_study_<run>.docx).
+    With lead_inputs / lead_table (the notebook's LEAD_INPUTS / LEAD_TABLE) also each voltage's full lead
+    design (text + section / temperature figure)."""
+    import matplotlib
+    import matplotlib.pyplot as plt
+    if 'ipykernel' not in sys.modules:
+        matplotlib.use('Agg', force=False)
+    from . import heater_leads as HL
+    path = path or study_path('voltage_study', run_dir)
+    eco = apply_scenario_safe(opt)['economics']
+    doc = _Doc()
+    doc.title('Heater supply voltage study',
+              f"{os.path.basename(os.path.normpath(str(run_dir)))}: design #{rank + 1}, "
+              f"{eco.get('cost_scenario') or 'no'} cost scenario, ${eco['elec_price']:g}/MWh. Generated "
+              f"{_dt.datetime.now():%Y-%m-%d %H:%M}.")
+    _voltage_study(doc, vs, opt)
+    ok = [c for c in vs if c.get('res') and c['res'].get('feasible')]
+    if len(ok) > 1:
+        V = [c['V'] for c in ok]
+        fig, axs = plt.subplots(1, 4, figsize=(14, 3.0))
+        for ax, (lab, f) in zip(axs, [('net RTE, life average [%]', lambda r: r['RTE'] * 100),
+                                      ('initial capex [$M]', lambda r: r['capex0'] / 1e6),
+                                      ('objective [$M]', lambda r: r['lifetime_cost'] / 1e6),
+                                      ('lead energy lost / cycle [MWh]', lambda r: r['E_lead_lost_MWh'])]):
+            ax.plot(V, [f(c['res']) for c in ok], 'o-', color='#1f4e9e', lw=2, ms=8)
+            ax.set_xlabel('heater supply voltage [V DC]')
+            ax.set_title(lab, fontsize=9)
+            ax.set_xticks(V)
+            ax.grid(alpha=0.3)
+        fig.tight_layout()
+        buf = io.BytesIO()
+        fig.savefig(buf, format='png', dpi=150, bbox_inches='tight')
+        plt.close(fig)
+        doc.figure(buf.getvalue(), 'RTE, capex, objective and lead losses against the heater supply voltage, '
+                   'design variables fixed.', 'Figure 1')
+        lines = [n for n in ok[0]['res']['capex_lines']
+                 if max(c['res']['capex_lines'].get(n, 0.0) for c in ok)
+                 - min(c['res']['capex_lines'].get(n, 0.0) for c in ok) > 500]
+        if lines:
+            doc.h2('Capex lines that change with the voltage (before soft costs)')
+            doc.table(['capex line'] + [f"{c['V']:.0f} V" for c in ok],
+                      [[n] + [f"${c['res']['capex_lines'].get(n, 0.0):,.0f}" for c in ok] for n in lines],
+                      widths=[2.8] + [max(1.0, 4.2 / len(ok))] * len(ok), size=8)
+    if lead_inputs is not None:
+        k = 1
+        for c in vs:
+            if not c.get('lead'):
+                continue
+            ctx, _ = HL.design_lead_context(c['cfg'], opt, c['res'], lead_inputs, lead_table)
+            doc.h2(f"Lead design at {c['V']:.0f} V ({ctx['I'] / 1e3:.2f} kA)")
+            for ln in HL.describe(ctx, c['lead'], ' / '.join(c['lead']['lead']['mats'])).splitlines():
+                p = doc.d.add_paragraph()
+                p.paragraph_format.space_after = doc.Pt(0)
+                run = p.add_run(ln)
+                run.font.name, run.font.size = 'Consolas', doc.Pt(6.3)
+            fig = HL.plot_lead_section(ctx, c['lead'])
+            buf = io.BytesIO()
+            fig.savefig(buf, format='png', dpi=150, bbox_inches='tight')
+            plt.close(fig)
+            k += 1
+            doc.figure(buf.getvalue(), 'One lead to scale, its temperatures (charging and idle) and heat per metre.',
+                       f"Figure {k}")
+    doc.save(path)
+    return path
+
+
+def apply_scenario_safe(opt):
+    try:
+        from .optimize import apply_scenario, merge, OPT_DEFAULTS
+        return apply_scenario(merge(OPT_DEFAULTS, opt))
+    except Exception:                                # noqa: BLE001
+        return opt
 
 
 def _png(fig, out_dir, fname):
@@ -1207,7 +1326,7 @@ def write_report(out_dir, ctx):
 
     doc.h1(f"{next(sec)}. What was optimized")
     doc.para(f"A {opt['P_rated'] / 1e6:.0f} MW, {opt['duration_hr']:.0f} h thermal battery: a graphite block heated by "
-             f"resistive heaters and discharged through thermophotovoltaic powersticks behind rotating graphite "
+             f"resistive heaters and discharged through thermophotovoltaic powersticks behind rotating RGF "
              f"shades, in an insulated steel tank. The optimizer picks the design with the lowest lifetime capex plus "
              f"value of the electricity lost, which pushes toward high round-trip efficiency.")
     doc.h2('Method and assumptions')
@@ -1215,10 +1334,12 @@ def write_report(out_dir, ctx):
         doc.bullets([a.replace('roof penetrations (sticks, heaters, shade axles)',
                                'roof penetrations (sticks, shade axles; the heater leads are modelled)')
                      for a in ASSUMPTIONS] + [
-            "Heater current leads: every design's leads (graphite / tungsten / water-cooled copper through the top "
-            "insulation, graphite joint opened when the heater is off) are costed from a lead table of optimal "
+            "Heater current leads: every design's leads (graphite / tungsten / copper through the top insulation, "
+            + ('copper water-cooled' if ((lead_table_settings(opt) or {}).get('cooled', True)) else
+               'copper passive with a water-cooled terminal clamp')
+            + ", graphite joint opened when the heater is off) are costed from a lead table of optimal "
             "leads built with the run's costs before the run; their Joule heat, the heat they draw from the storage "
-            "and the heat the copper rejects are in the energy ledger, the RTE and the objective (Heaters and "
+            "and the heat they reject are in the energy ledger, the RTE and the objective (Heaters and "
             "current leads section)."])
     else:
         doc.bullets(ASSUMPTIONS)

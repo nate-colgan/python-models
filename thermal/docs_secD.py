@@ -586,7 +586,8 @@ def sec_tank(doc, ctx):
 
     doc.h1('5. Tank and plant')
     doc.p("The per-stick results of the cell model are scaled to a whole plant by thermal/tank.py. The plant is a "
-          "single hot zone: stick cells and heater cells on a checkerboard in one continuous graphite matrix. It sits "
+          "single hot zone: stick cells and heater cells in one of four layout patterns (section 5.1), with heaters all "
+          "round the perimeter, in one continuous graphite matrix. It sits "
           "inside an insulated, gas-tight API 650-type steel tank, on graded graphite-to-oxide support columns. The "
           "columns stand through bottom insulation on a forced-air-cooled, finned steel floor, which rests on a "
           "high-temperature slab, cellular glass and a concrete mat. The side and roof insulation are Thermax. "

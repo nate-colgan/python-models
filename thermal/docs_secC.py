@@ -120,9 +120,10 @@ def _sec_heater(doc, cfg, opt, cy):
     _FIG['n'] = 0
     doc.h2('4.6 Heater and the charge cell')
     doc.p("Charging is modelled on a separate cell: one resistive heater in its own round cavity in the "
-          "graphite. On the checkerboard every stick has one heater (N_h = N_ps). The heater cell holds the same "
-          "graphite volume as the stick cell, so the charge and the discharge describe the same material from the "
-          "point of view of the two kinds of cavity. The cell is built by ",
+          "graphite. The layout (section 5.1) has N_h heaters for N_ps sticks, and the heaters charge the stick "
+          "cells' graphite, so the heater cell holds N_ps / N_h of a stick cell's graphite "
+          "(heater.cell_graphite_ratio): the charge and the discharge describe the same material from the point of "
+          "view of the two kinds of cavity. The cell is built by ",
           ('build.build_heater', {'mono': True}), f" ({_ref('build.py', 'def build_heater')}) from a built stick "
           "model, and is run by ", ('TinlessSimulation.run_heating_simulation', {'mono': True}),
           f" ({_ref('tinless.py', 'def run_heating_simulation')}). The time loop is in section 6.6.")
@@ -1220,7 +1221,7 @@ def alternatives(doc, ctx):
           "controller response. Its time-step limits follow the same rules (6.3).")
     doc.p(('Outer-wall insulation loss (block_heat_loss_bool: true). ', {'bold': True}),
           "A conduction + convection loss from the outer node through th_ins of insulation to T_sur, in place of "
-          "the adiabatic outer radius. Not used: the outer radius is a symmetry line in the checkerboard.")
+          "the adiabatic outer radius. Not used: the outer radius is a symmetry line of the layout.")
     doc.p(('Discharge run options. ', {'bold': True}),
           "stop_at_cutoff (no conduction-only tail) and dt_at_shade_limit (longer steps while the vanes are closed) "
           "are used only in optimizer screening. dt_scale coarsens all three steps. Deposition can be switched off.")
