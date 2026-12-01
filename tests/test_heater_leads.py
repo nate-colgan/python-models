@@ -258,3 +258,23 @@ def test_lead_energies_plant_totals():
     except ValueError:
         pass
     assert O.heater_voltage({'V': 80.0}, {'heater': {'voltage': 60.0}}) == 80.0
+
+
+def test_scenario_sets_heater_voltage_everywhere():
+    """Pilot 60 / FOAK 80 / NOAK 100 V reaches the design config, the lead context (current) and the
+    table key; the voltage-study override wins over the scenario."""
+    from thermal import optimize as O
+    d = {'L': 4.0, 'H_block': 6.0, 'avg_flux': 10.0, 'T_max_C': 2200.0, 'liner_side': 0.3, 'ps_side': 0.2,
+         'shade_thickness': 0.05, 't_side': 1.0, 't_top': 1.0}
+    keys = set()
+    for sc, V in (('Pilot', 60.0), ('FOAK', 80.0), ('NOAK', 100.0)):
+        opt = O.build_opt({'economics': {'cost_scenario': sc}})
+        assert O.design_cfg(CFG, d, opt)['heater']['voltage'] == V
+        ctx = HL.lead_context(CFG, opt, {'design': None, 'P_heater': 600e3})
+        assert ctx['I'] == pytest.approx(600e3 / V)
+        keys.add(HL.table_key(CFG, opt))
+        o2 = O.merge(opt, {'heater': {'voltage_override': 150.0}})
+        assert O.design_cfg(CFG, d, o2)['heater']['voltage'] == 150.0
+    assert len(keys) == 3
+    no_sc = O.build_opt({})
+    assert O.supply_voltage(CFG, no_sc) == float(CFG['heater']['voltage'])

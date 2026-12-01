@@ -21,7 +21,7 @@ from thermal.build import load_config  # noqa: E402
 CFG = load_config(os.path.join(ROOT, 'tinless_model_input.yaml'))
 FIX = {'storage.L': 3.0, 'radiation.vf_rays': 65536, 'liner_bottom.enabled': False,
        'shade.shade_bool': True, 'liner_bool': True, 'powerstick.tungsten_foil': False,
-       'shade.outer_foil': False, 'shade.model': 'porous'}
+       'shade.model': 'porous'}
 
 
 def _build(H=None, nax=10, shaded=True, axial=True):

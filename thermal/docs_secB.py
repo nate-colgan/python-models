@@ -743,7 +743,7 @@ def sec_radiation(doc, ctx):
            where=f"I(T) is tabulated by cumulative trapezoid from {kir.T[0]:.0f} to {kir.T[-1]:.0f} K in "
                  f"{kir.T[1] - kir.T[0]:g} K steps and linearly interpolated, clamped outside "
                  f"({_ref(AX, obj=AX.Kirchhoff)}). This is the n → ∞ limit of a layered model, so "
-                 "shade.num_conduction_layers is not used.")
+                 "no layer discretisation is needed.")
     doc.bl([
         f"Vane surfaces are gray with ε_s = shade.surface_emissivity = {eps_s:g} on both faces. End faces "
         "are reradiating.",
@@ -912,7 +912,7 @@ def sec_radiation(doc, ctx):
     # ---------------------------------------------------------------- remaining review items
     doc.review('Stale code and comments that may confuse readers. In correlations.py, the ψ machinery '
                '(VANE_PSI_GRID = None) claims to be "used by the vane hybrid" but is not. The YAML comments '
-               '"f_shade is found by bisection", shade.num_conduction_layers and the dt_long note do not apply '
+               '"f_shade is found by bisection" and the dt_long note do not apply '
                'to the vane model. Q_through_openings is meaningless for vane surface names. '
                f"{_ref(CO, 'VANE_PSI_GRID = None')}.")
     print(f"[docs secB] model probes {R.get('t_total', 0):.0f} s")
@@ -956,11 +956,11 @@ def alternatives(doc, ctx):
           'graphite, k = gr_tcx. zrc: inner ε = clip(0.70 − 1e-4 T + 0.02(λ − 0.665), 0, 1), outer graphite. '
           'grafoil: gray ε = 0.5 on both faces, k = 4 W/m·K, intended for 0.5 mm walls. graphite (in use): gray '
           f"gr_emis on both faces, k = gr_tcx ({_ref(AX, obj=AX.LinerTable.eps_in)}; properties.LINER_GRAY).")
-    doc.h3('Tungsten foils')
-    doc.p('powerstick.tungsten_foil (W foil between a TaC liner and the stick, spectral w_emis) and '
-          'shade.outer_foil (W foil on the shade outer face, total emissivity, brentq on foil T) exist only in the '
-          'local model. The axial model raises NotImplementedError for both '
-          f"({_ref(AX, 'tungsten_foil not supported')}, {_ref(AX, 'outer_foil not supported')}).")
+    doc.h3('Tungsten foil')
+    doc.p('powerstick.tungsten_foil (W foil between a TaC liner and the stick, spectral w_emis) exists only in the '
+          'local model. The axial model raises NotImplementedError for it '
+          f"({_ref(AX, 'tungsten_foil not supported')}). (The W foil on the shade outer face was removed "
+          "on 2026-12-01.)")
     doc.h3('Vane heat-fraction study')
     doc.p('This is an offline ray-traced study: S = 1.2 m; L = 3 m; H = 3, 6 and 10 m; 5 vane thicknesses '
           '(3-50.8 mm); 13 angles; 2^15 rays. It is stored as VANE_GRID (PCHIP in θ, linear in ln R\'\' and H/L) '

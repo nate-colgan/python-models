@@ -187,7 +187,7 @@ def test_heater_cell_matches_stick_and_closes_energy():
 
 
 def test_tube_heater_element_sizing():
-    """Tube element: V^2 / R = P, R = rho_e legs^2 H / A, A = pi D^2 w (1 - w); rod unchanged."""
+    """Tube element: V^2 / R = P, R = rho_e legs^2 H / A, A = pi D^2 w (1 - w); only the tube is modelled."""
     from thermal.heater import element
     from thermal.properties import heater_graphite_resistivity
     h = dict(type='tube', voltage=60.0, wall_ratio=0.1, legs=2, density=1850.0, max_temperature=2873.0,
@@ -204,8 +204,9 @@ def test_tube_heater_element_sizing():
     assert abs(el['t'] / el['D'] - 0.1) < 1e-12 and abs(el['I'] - P / 60.0) < 1e-9
     assert element(h, H, 2000.0)['P'] == 150e3 * H                       # default: the power cap
     assert element(h, H, 2000.0, P=P / 4)['D'] < el['D']                 # element follows the power
-    rod = element(dict(type='rod', side_len=0.15), H, 2000.0, P=P)
-    assert abs(rod['r_h'] - 2 * 0.15 / math.pi) < 1e-12 and abs(rod['A_cross'] - 0.0225) < 1e-12
+    assert element(dict(h, type=None), H, 2000.0, P=P)['D'] == el['D']   # no type: the tube
+    with pytest.raises(ValueError):                                       # the rod was removed
+        element(dict(type='rod', side_len=0.15), H, 2000.0, P=P)
 
 
 def test_optimizer_decode_valid_and_roundtrip():

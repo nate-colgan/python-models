@@ -97,6 +97,9 @@ DESC = {
     'costs.shade_motor': ('$', 1, 'per motor incl. driver (placeholder)'),
     'costs.shade_linkage': ('$', 1, 'per stick, linkage drive (placeholder)'),
     'parasitics.heat_rejection_kWe_per_kWth': ('kWe/kWth', 1, 'dry-cooler fans + pumps per kW rejected'),
+    'heater.voltage': ('V', 1, 'heater DC supply voltage at full power (element, current I = P / V, arc gap); '
+                               'None = YAML heater.voltage; scenarios: Pilot 60, FOAK 80, NOAK 100 V'),
+    'heater.voltage_override': ('V', 1, 'voltage study only: wins over heater.voltage'),
     'cells.efficiency': ('-', 1, 'TPV cell efficiency: None = quadratic fit in the emitter (liner) temperature with '
                                  'the flux derate; a number = that flat efficiency (NOAK scenario: 0.55)'),
     'deposition.d_dead_nm': ('nm', 1, 'deposit at which cells are dead (D = deposit / d_dead)'),
@@ -808,9 +811,11 @@ def _voltage_study(doc, vs, opt):
     def el(r):
         return r['heater']['element']
 
+    from . import heater_leads as HL
+
     def zones(c):
         L = c['lead']['lead']
-        return ' / '.join(f"{m[:2]} {ln:.2f} m x {d * 1e3:.0f} mm" for m, ln, d in zip(L['mats'], L['lens'], L['d'])
+        return ' / '.join(f"{HL.symbol(m)} {ln:.2f} m x {d * 1e3:.0f} mm" for m, ln, d in zip(L['mats'], L['lens'], L['d'])
                           if ln > 0)
 
     spec = [
@@ -873,6 +878,7 @@ def write_voltage_report(vs, opt, run_dir, rank=0, lead_inputs=None, lead_table=
     if 'ipykernel' not in sys.modules:
         matplotlib.use('Agg', force=False)
     from . import heater_leads as HL
+    from . import optimize as O
     path = path or study_path('voltage_study', run_dir)
     eco = apply_scenario_safe(opt)['economics']
     doc = _Doc()
@@ -913,7 +919,8 @@ def write_voltage_report(vs, opt, run_dir, rank=0, lead_inputs=None, lead_table=
         for c in vs:
             if not c.get('lead'):
                 continue
-            ctx, _ = HL.design_lead_context(c['cfg'], opt, c['res'], lead_inputs, lead_table)
+            ctx, _ = HL.design_lead_context(c['cfg'], O.merge(opt, {'heater': {'voltage_override': c['V']}}),
+                                            c['res'], lead_inputs, lead_table)
             doc.h2(f"Lead design at {c['V']:.0f} V ({ctx['I'] / 1e3:.2f} kA)")
             for ln in HL.describe(ctx, c['lead'], ' / '.join(c['lead']['lead']['mats'])).splitlines():
                 p = doc.d.add_paragraph()
@@ -1085,7 +1092,7 @@ def _cell_efficiency(doc, b, cy, rows, cfg, out_dir, fixed=None):
         return
     bg = float(cfg['emissivity_tables'][0]['value'][0][0][1])
     _ce = _PANEL_EFF_COEFFS[bg]
-    flux_t = float((b or {}).get('design', {}).get('avg_flux', cfg['storage']['avg_flux']))
+    flux_t = float((b or {}).get('design', {}).get('avg_flux') or cfg['storage']['avg_flux'])
     T = np.array([])
     if cy is not None:
         T, eff, E, th = _liner_trajectory(cy)

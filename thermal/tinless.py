@@ -2,7 +2,7 @@ import numpy as np
 from scipy.optimize import brentq
 import warnings
 from .properties import (gr_emis, gr_tcx, ins_tcx, panel_efficiency, cell_efficiency,
-                          w_emis_total, w_emis_spectral_vec,
+                          w_emis_spectral_vec,
                           zrc_emis_wavelength_temp, liner_eps_out, liner_k)
 
 
@@ -24,18 +24,18 @@ class TinlessSimulation:
     the block temperature distribution via StorageModule.update_temps.
     """
 
-    def __init__(self, storage, powerstick, T_sur=300, block_heat_loss=False,
+    def __init__(self, storage, powerstick,
                  shade_bool=False, shade_side_len=None,
                  shade_thickness=0.05,
                  shade_surface_emissivity=0.8,
-                 shade_num_conduction_layers=5,
                  f_shade_min=0.0, f_shade_max=0.9, nominal_cell_flux=None,
-                 liner_material='tac', shade_outer_foil=False,
+                 liner_material='tac',
                  liner_thickness=0.0, liner_tungsten_foil=False):
+        # The block's outer radius is a symmetry line of the plant layout: no outer-wall loss here (plant
+        # losses are in the tank model). The shared StorageModule.update_temps keeps its loss option for the
+        # legacy tin-loop model only, so it is called with block_heat_loss=False.
         self.storage         = storage
         self.powerstick      = powerstick
-        self.T_sur           = T_sur
-        self.block_heat_loss = block_heat_loss
         self.liner_material  = liner_material.lower()
 
         r_ps_eff      = 2 * powerstick.width / np.pi
@@ -58,12 +58,10 @@ class TinlessSimulation:
         self.shade_bool                  = shade_bool
         self.shade_thickness             = shade_thickness
         self.shade_surface_emissivity    = shade_surface_emissivity
-        self.shade_num_conduction_layers = shade_num_conduction_layers
         self.f_shade_min                 = f_shade_min
         self.f_shade_max                 = f_shade_max
         self.nominal_cell_flux            = nominal_cell_flux
-        self.shade_outer_foil            = shade_outer_foil
-        self.liner_thickness              = liner_thickness
+        self.liner_thickness             = liner_thickness
         self.liner_tungsten_foil          = liner_tungsten_foil
         self.A_gr_seg = 2 * np.pi * r_in * powerstick.height_step
         if shade_bool:
@@ -246,11 +244,10 @@ class TinlessSimulation:
         _f_direct      = 1.0 - f_shade if _shade_active else 1.0
         if _shade_active:
             eps_sh           = self.shade_surface_emissivity
-            w_foil_bool      = self.shade_outer_foil
-            A_shade_sh      = f_shade * A_shade_seg
+            A_shade_sh     = f_shade * A_shade_seg
             A_liner_sh       = f_shade * A_liner_seg
             eps_gr_liner_out = float(liner_eps_out(liner_material, T_hot))  # liner outer face
-            # R_rad_in: graphite wall → shade outer face (no-foil path; also used as _Q_max lower-bound)
+            # R_rad_in: graphite wall → shade outer face (also used for the _Q_max bound)
             R_rad_in  = (VF_gr_shade * (1 - eps_gr) / eps_gr + 1 + (1 - eps_sh) / eps_sh) / A_shade_sh
             R_rad_out = (VF_shade_lin * (1 - eps_sh) / eps_sh
                          + 1 + (1 - eps_gr_liner_out) / eps_gr_liner_out) / A_liner_sh
@@ -267,44 +264,20 @@ class TinlessSimulation:
             denom_in     = VF_gr_liner * (1 - eps_gr) / eps_gr + 1 + (1 - eps_L_out) / eps_L_out
             Q_in         = _f_direct * float(np.sum((B_hot - B_lin_out) * bw / denom_in)) * A_liner_seg
             if _shade_active:
-                if w_foil_bool:
-                    # Brentq on T_foil directly — eliminates nested solve.
-                    # Given T_foil, Q is explicit from the graphite→foil step,
-                    # then the rest of the chain (foil→RGF, conduction, RGF→liner)
-                    # is propagated forward. Residual = conduction balance.
-                    eps_RGF_outer = eps_sh
-                    def _foil_residual(T_foil):
-                        eps_W    = w_emis_total(T_foil)
-                        R_gf     = (VF_gr_shade * (1 - eps_gr) / eps_gr + 1 + (1 - eps_W) / eps_W) / A_shade_sh
-                        Q        = sigma * (T_hot**4 - T_foil**4) / R_gf
-                        R_fs     = ((1 - eps_W) / eps_W + 1 + (1 - eps_RGF_outer) / eps_RGF_outer) / A_shade_sh
-                        T_sh_in  = max(T_foil**4 - Q * R_fs / sigma, 0.0)**0.25
-                        T_sh_out = (T_liner_out**4 + Q * R_rad_out / sigma)**0.25
-                        k_sh     = ins_tcx((T_sh_in + T_sh_out) / 2)
-                        R_cond   = self.shade_thickness / (k_sh * A_shade_sh)
-                        return T_sh_in - T_sh_out - Q * R_cond
-                    try:
-                        _T_foil = brentq(_foil_residual, T_liner_out + 1.0, T_hot - 0.5, xtol=0.1, maxiter=50)
-                        eps_W   = w_emis_total(_T_foil)
-                        R_gf    = (VF_gr_shade * (1 - eps_gr) / eps_gr + 1 + (1 - eps_W) / eps_W) / A_shade_sh
-                        _Q_sh   = sigma * (T_hot**4 - _T_foil**4) / R_gf
-                    except ValueError:
-                        _Q_sh = 0.0
-                else:
-                    def _shade_residual(Q):
-                        T_sh_in  = max(T_hot**4 - Q * R_rad_in / sigma, 0.0)**0.25
-                        T_sh_out = (T_liner_out**4 + Q * R_rad_out / sigma)**0.25
-                        k_sh     = ins_tcx((T_sh_in + T_sh_out) / 2)
-                        R_cond   = self.shade_thickness / (k_sh * A_shade_sh)
-                        return T_sh_in - T_sh_out - Q * R_cond
-                    _Q_max = sigma * (T_hot**4 - T_liner_out**4) / R_rad_in * 0.9999
-                    try:
-                        _Q_sh    = brentq(_shade_residual, 0.0, _Q_max, xtol=0.1, maxiter=50)
-                        _T_sh[0] = max(T_hot**4 - _Q_sh * R_rad_in / sigma, 0.0)**0.25
-                        _T_sh[1] = (T_liner_out**4 + _Q_sh * R_rad_out / sigma)**0.25
-                    except ValueError:
-                        _Q_sh    = 0.0
-                        _T_sh[:] = [T_liner_out, T_liner_out]
+                def _shade_residual(Q):
+                    T_sh_in  = max(T_hot**4 - Q * R_rad_in / sigma, 0.0)**0.25
+                    T_sh_out = (T_liner_out**4 + Q * R_rad_out / sigma)**0.25
+                    k_sh     = ins_tcx((T_sh_in + T_sh_out) / 2)
+                    R_cond   = self.shade_thickness / (k_sh * A_shade_sh)
+                    return T_sh_in - T_sh_out - Q * R_cond
+                _Q_max = sigma * (T_hot**4 - T_liner_out**4) / R_rad_in * 0.9999
+                try:
+                    _Q_sh    = brentq(_shade_residual, 0.0, _Q_max, xtol=0.1, maxiter=50)
+                    _T_sh[0] = max(T_hot**4 - _Q_sh * R_rad_in / sigma, 0.0)**0.25
+                    _T_sh[1] = (T_liner_out**4 + _Q_sh * R_rad_out / sigma)**0.25
+                except ValueError:
+                    _Q_sh    = 0.0
+                    _T_sh[:] = [T_liner_out, T_liner_out]
                 Q_in += _Q_sh
             # Conduction through liner wall: graphite outer face → TaC inner face
             if liner_thickness > 0:
@@ -617,13 +590,13 @@ class TinlessSimulation:
             _Qs = None if Q_sink_fn is None else np.asarray(Q_sink_fn(T), float)
             if _ax_model is not None and _ps_active:
                 T_new, _, _ = storage.update_temps(
-                    T, -_Q_wall, dt, sub_steps, self.T_sur, self.block_heat_loss,
+                    T, -_Q_wall, dt, sub_steps, 300.0, False,
                     dQ_dTw=-_D_eff, Q_out=_Qs)
                 _Q_out_prev = -np.asarray(storage.last_Q_wall, float)    # applied wall heat, step mean
                 _T_wall_new = float((T_new[:, 0] - storage.wall_half_resistance(T_new[:, 0]) * _Q_out_prev) @ _wz)
             else:
                 T_new, _, _ = storage.update_temps(
-                    T, -Q_rad, dt, sub_steps, self.T_sur, self.block_heat_loss, Q_out=_Qs
+                    T, -Q_rad, dt, sub_steps, 300.0, False, Q_out=_Qs
                 )
                 _T_wall_new = float(T_new[:, 0] @ _wz)
             storage.block.temp_dist = T_new
@@ -851,7 +824,7 @@ class TinlessSimulation:
             T_h, Q_segs = _solve_T_heater(T[:, 0])
             _Qs = None if Q_sink_fn is None else np.asarray(Q_sink_fn(T), float)
             T_new, _, _ = storage.update_temps(
-                T, Q_segs, dt, sub_steps, self.T_sur, self.block_heat_loss, Q_out=_Qs,
+                T, Q_segs, dt, sub_steps, 300.0, False, Q_out=_Qs,
             )
             Q_sink_list.append(0.0 if _Qs is None else float(_Qs.sum()))
             storage.block.temp_dist = T_new

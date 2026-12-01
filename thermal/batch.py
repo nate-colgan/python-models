@@ -1,7 +1,8 @@
 """
 Batch of optimizer cases: the whole optimizer-notebook pipeline for each case, in a loop.
 
-For every case (cost scenario x electricity price, on top of the notebook's OPT_INPUTS):
+For every case (cost scenario x electricity price, on top of the notebook's OPT_INPUTS; the plant
+rating per scenario from settings['rated_MW'], else OPT_INPUTS['P_rated']):
   1. optimizer inputs (O.build_opt)
   2. heater lead table for the case's costs and price (heater_leads.build_lead_table; cached in
      opt_runs/_lead_tables by an input hash, copied into the run folder)
@@ -37,18 +38,29 @@ SETTINGS_DEFAULTS = dict(
     stall_gens=12, stall_tol=0.0025, min_gen=20,
     seed_runs=[],                 # run folders whose best designs seed every case (and the sizing warm start)
     seed_previous=True,           # also seed each case from the batch's earlier cases of the same scenario
-    use_lead_table=True,          # heater leads modelled (lead table per case); False: not modelled
+    # plant AC rating per cost scenario [MW], e.g. {'Pilot': 1, 'NOAK': 25}; a scenario not listed keeps
+    # opt_inputs['P_rated'] (the cost scenarios themselves only change costs and efficiencies)
+    rated_MW={},
+    use_lead_table=True,         # heater leads modelled (lead table per case); False: not modelled
     rebuild_lead_table=False,     # False: reuse a saved lead table built with exactly the case's inputs
     n_verify=3,                   # top designs re-checked at detailed settings
     cycle_hr=168.0,               # full-cycle check: cycle length [h]
     detailed_fidelity=None,       # fidelity of the verify and full-cycle steps; None = O.DETAILED
     run_cycle=True, run_lead_detail=True, run_verify=True,
-    yaml_path='tinless_model_input.yaml', notebook='tinless system optimizer.ipynb',
+    yaml_path='tinless_optim_input.yaml', notebook='tinless system optimizer.ipynb',
 )
 
 
-def case_name(scenario, price):
-    return f"{scenario or 'inputs'} ${price:g}/MWh"
+def case_name(scenario, price, P_rated=None):
+    return f"{scenario or 'inputs'} " + (f"{P_rated / 1e6:g} MW " if P_rated else '') + f"${price:g}/MWh"
+
+
+def case_P_rated(scenario, opt_inputs, settings=None):
+    """Plant AC rating [W] of a case: settings['rated_MW'][scenario] if listed, else opt_inputs['P_rated']."""
+    from . import optimize as O
+    by = {str(k).lower(): v for k, v in (dict(SETTINGS_DEFAULTS, **(settings or {}))['rated_MW'] or {}).items()}
+    mw = by.get(str(scenario or '').lower())
+    return float(mw) * 1e6 if mw is not None else float(opt_inputs.get('P_rated', O.OPT_DEFAULTS['P_rated']))
 
 
 def _say(log, *a):
@@ -64,6 +76,7 @@ def _run_dir(opt):
     p = opt['layout']['pattern']
     return os.path.join('opt_runs', time.strftime('%Y%m%d_%H%M%S') + f"_p{opt['economics']['elec_price']:.0f}"
                         + (f"_{O.scenario_name(opt)}" if O.scenario_name(opt) else '')
+                        + f"_{opt['P_rated'] / 1e6:g}MW"
                         + ('' if p == 'checkerboard' else '_' + (p if isinstance(p, str) else '-'.join(p))))
 
 
@@ -150,9 +163,11 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
     from . import heater_leads as HL
     from . import report as R
     st = dict(SETTINGS_DEFAULTS, **(settings or {}))
-    name = case_name(scenario, price)
+    P_rated = case_P_rated(scenario, opt_inputs, st)
+    name = case_name(scenario, price, P_rated)
     out = dict(case=name, errors={})
-    inputs = O.merge(opt_inputs, {'economics': {'cost_scenario': scenario, 'elec_price': float(price)}})
+    inputs = O.merge(opt_inputs, {'P_rated': P_rated,
+                                  'economics': {'cost_scenario': scenario, 'elec_price': float(price)}})
     t_case = time.perf_counter()
 
     def step(label, fn):
@@ -207,7 +222,8 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
         if info.get('stop'):
             _say(log, f"[{name}] optimizer {info['reason']}: stopping at generation {gen[0]}")
 
-    x0 = O.encode(O.design_from_cfg(base_cfg), opt)
+    d0 = O.design_from_cfg(base_cfg)                 # None: the optimizer YAML holds no design
+    x0 = O.encode(d0, opt) if d0 else None
     de = step('optimizer', lambda: O.run_de(base_cfg, opt, log_dir, maxiter=st['maxiter'], popsize=st['popsize'],
                                              workers=st['workers'], seed=st['seed'], x0=x0, callback=cb,
                                              seed_rows=seed_rows or None, stall_gens=st['stall_gens'],
@@ -313,7 +329,8 @@ def run_cases(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings=Non
     st = dict(SETTINGS_DEFAULTS, **(settings or {}))
     log = log or os.path.join('opt_runs', time.strftime('batch_%Y%m%d_%H%M%S.log'))
     os.makedirs(os.path.dirname(log) or '.', exist_ok=True)
-    _say(log, f"batch of {len(cases)} cases: " + ', '.join(case_name(s, p) for s, p in cases) + f"; log {log}")
+    _say(log, f"batch of {len(cases)} cases: "
+         + ', '.join(case_name(s, p, case_P_rated(s, opt_inputs, st)) for s, p in cases) + f"; log {log}")
     base_seed = [r for run in st['seed_runs'] for r in O.load_log(run)]
     results = []
     t0 = time.perf_counter()
@@ -342,32 +359,33 @@ def _keep_awake(on):
 def _run_all(cases, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log):
     from . import optimize as O
     for k, (scenario, price) in enumerate(cases, 1):
-        _say(log, f"=== case {k}/{len(cases)}: {case_name(scenario, price)} ===")
+        name = case_name(scenario, price, case_P_rated(scenario, opt_inputs, st))
+        _say(log, f"=== case {k}/{len(cases)}: {name} ===")
         seed_rows = list(base_seed)
-        if st['seed_previous']:
+        if st['seed_previous']:                      # same scenario (and so the same rating)
             for prev in results:
-                if prev.get('log_dir') and prev['case'].split(' ')[0] == str(scenario or 'inputs'):
+                if prev.get('log_dir') and prev['case'].rsplit(' $', 1)[0] == name.rsplit(' $', 1)[0]:
                     seed_rows += O.load_log(prev['log_dir'])
         try:
             results.append(run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, st,
                                     seed_rows=seed_rows, log=log))
         except Exception as e:                       # noqa: BLE001
-            _say(log, f"case {case_name(scenario, price)} FAILED: {type(e).__name__}: {e}\n{traceback.format_exc()}")
-            results.append(dict(case=case_name(scenario, price), errors={'case': repr(e)}))
+            _say(log, f"case {name} FAILED: {type(e).__name__}: {e}\n{traceback.format_exc()}")
+            results.append(dict(case=name, errors={'case': repr(e)}))
 
 
 def _summary(results, t0, log):
     _say(log, f"\nbatch done in {(time.perf_counter() - t0) / 3600:.1f} h")
-    _say(log, f"{'case':22s} {'objective':>11s} {'capex':>9s} {'RTE':>7s} {'cycle RTE':>10s}  plant / run folder")
+    _say(log, f"{'case':28s} {'objective':>11s} {'capex':>9s} {'RTE':>7s} {'cycle RTE':>10s}  plant / run folder")
     for r in results:
         b = r.get('best')
         if b:
-            _say(log, f"{r['case']:22s} ${b['lifetime_cost'] / 1e6:9.2f}M ${b['capex0'] / 1e6:7.2f}M {b['RTE'] * 100:6.2f}% "
+            _say(log, f"{r['case']:28s} ${b['lifetime_cost'] / 1e6:9.2f}M ${b['capex0'] / 1e6:7.2f}M {b['RTE'] * 100:6.2f}% "
                       + (f"{b['RTE_cycle'] * 100:9.2f}%" if b.get('RTE_cycle') else f"{'-':>10s}")
                       + f"  {b['N_ps']} + {b['N_h']} {b['layout']}  {r.get('log_dir')}"
                       + (f"  (failed steps: {', '.join(r['errors'])})" if r.get('errors') else ''))
         else:
-            _say(log, f"{r['case']:22s} no result ({r.get('errors')})")
+            _say(log, f"{r['case']:28s} no result ({r.get('errors')})")
 
 
 def launch(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings=None, path=None):
@@ -409,6 +427,91 @@ def stop(pid_or_log):
             pid = fh.read().strip()
     r = subprocess.run(stop_command(pid), shell=True, capture_output=True, text=True)
     return (r.stdout + r.stderr).strip()
+
+
+def latest_log(folder='opt_runs'):
+    """Path of the newest batch log (e.g. to re-attach watch() after a kernel restart)."""
+    import glob
+    logs = sorted(glob.glob(os.path.join(folder, 'batch_*.log')), key=os.path.getmtime)
+    return logs[-1] if logs else None
+
+
+def _alive(proc=None, log=None):
+    """True while the batch process runs (proc: its Popen; else the pid in batch_<time>.pid)."""
+    if proc is not None:
+        return proc.poll() is None
+    try:
+        with open(log.replace('.log', '.pid')) as fh:
+            pid = int(fh.read().strip())
+    except (OSError, ValueError):
+        return False
+    if os.name == 'nt':
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        k32.GetExitCodeProcess(h, ctypes.byref(code))
+        k32.CloseHandle(h)
+        return code.value == 259                         # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def status(log, proc=None):
+    """State of a detached batch from its log. -> dict(state 'running' | 'done' | 'stopped', text)
+    (stopped = the process ended without finishing: killed or crashed)."""
+    try:
+        with open(log, encoding='utf-8') as fh:
+            lines = [ln.rstrip('\n') for ln in fh]
+    except OSError:
+        lines = []
+    try:
+        t0 = os.path.getmtime(log.replace('.log', '.pid'))
+    except OSError:
+        t0 = None
+    el = f"{(time.time() - t0) / 3600:.1f} h since launch" if t0 else ''
+    done_i = next((i for i, ln in enumerate(lines) if 'batch done in' in ln), None)
+    if done_i is not None:
+        return dict(state='done', text=f"BATCH DONE ({time.strftime('%H:%M')} check)\n" + '\n'.join(lines[done_i:]))
+    cases = [ln for ln in lines if '=== case ' in ln]
+    finished = [ln for ln in lines if '] case done in' in ln or (' FAILED: ' in ln and ' case ' in ln and '[' not in ln)]
+    gens = [ln for ln in lines if '] gen ' in ln]
+    last = lines[-1] if lines else '(log empty)'
+    alive = _alive(proc, log)
+    head = ('RUNNING' if alive else 'STOPPED (process ended without finishing: killed or crashed)')
+    txt = [f"{head}  {el}  (checked {time.strftime('%H:%M:%S')})",
+           f"case: {cases[-1].split('=== ', 1)[-1].rstrip(' =') if cases else '-'}",
+           f"last generation: {gens[-1] if gens else '-'}",
+           f"last log line:   {last}"]
+    if finished:
+        txt += ['finished cases:'] + [f"  {ln}" for ln in finished]
+    return dict(state='running' if alive else 'stopped', text='\n'.join(txt))
+
+
+def watch(log, proc=None, every=30.0):
+    """Live status of a detached batch in the notebook cell that calls it: a background thread re-reads
+    the log every `every` s and updates one output block (the notebook stays usable; the batch process is
+    not touched). Stops itself when the batch is done or stopped. -> the thread"""
+    import threading
+    from IPython.display import display
+    h = display({'text/plain': status(log, proc)['text']}, raw=True, display_id=True)
+
+    def loop():
+        while True:
+            s = status(log, proc)
+            h.update({'text/plain': s['text']}, raw=True)
+            if s['state'] != 'running':
+                return
+            time.sleep(every)
+
+    th = threading.Thread(target=loop, daemon=True, name='batch-watch')
+    th.start()
+    return th
 
 
 if __name__ == '__main__':

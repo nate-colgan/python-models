@@ -49,7 +49,7 @@ def build_heater(m, area_ratio=None):
     a large checkerboard), same height, axial mesh and radial rings, around the heater cavity:
 
         r_hcav = heater.area_ratio * r_h,   r_h = the element's radiating radius
-                 (thermal.heater.element: tube sized from power and voltage, or rod 2 side_len / pi)
+                 (thermal.heater.element: graphite tube sized from power and voltage)
         r_out  = sqrt(ratio V_block / (pi H_block) + r_hcav^2)
 
     The heater spans the full block height. Block starts at T_min. Outer wall adiabatic
@@ -68,7 +68,7 @@ def build_heater(m, area_ratio=None):
     r_out = float(np.sqrt(V / (np.pi * H) + r_in ** 2))
     nA, nR = st.num_ax_segments, st.num_rad_segments
     block = GraphiteBlock(initial_temp_distribution=np.full((nA, nR), float(m.T_min)),
-                          inner_radius=r_in, outer_radius=r_out, length=H, th_ins=st.block.th_ins)
+                          inner_radius=r_in, outer_radius=r_out, length=H, th_ins=0.0)
     storage = StorageModule(N_pipes=1, Pipe=Pipe(OD=0.02, length=H, wall_thickness=0.001, roughness=1e-5,
                                                  th_ins=0.0),
                             Block=block, num_ax_segments=nA, num_rad_segments=nR, bypass_range=[0, 1])
@@ -78,7 +78,7 @@ def build_heater(m, area_ratio=None):
     ps = PowerStick(axial_steps=nA, width=m.powerstick.width, height=H, cooling_temp=m.powerstick.cooling_temp,
                     f_bare=m.powerstick.f_bare, f_active=m.powerstick.f_active, liner_bool=False,
                     liner_width=None, emissivity_table=m.emissivity_table)
-    sim = TinlessSimulation(storage, ps, T_sur=cfg['T_sur'], block_heat_loss=cfg['block_heat_loss_bool'])
+    sim = TinlessSimulation(storage, ps)
     heater = HeatingElement(diameter=2 * r_h, max_temperature=h['max_temperature'], max_power=el['P'],
                             emissivity=h['emissivity'])
     if r_h >= r_in:
@@ -114,7 +114,7 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
     s, p, sh = cfg['storage'], cfg['powerstick'], cfg.get('shade', {})
     avg_flux, duration_hr = s['avg_flux'], s['duration_hr']
     T_min, block_temp_range = s['T_min'], s['block_temp_range']
-    L, th_ins = s['L'], s['th_ins']
+    L = s['L']
     num_ax, num_rad = s['num_ax_segments'], s['num_rad_segments']
     H_block = s.get('block_height', None)
     H_block = L if H_block is None else float(H_block)
@@ -126,7 +126,7 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
     lb_enabled = bool(lb_cfg.get('enabled', False))
     ce_cfg = cfg.get('cavity_ends', {}) or {}
 
-    side_len, area_ratio = p['side_len'], p['area_ratio']
+    side_len, area_ratio = p['side_len'], p.get('area_ratio')    # area_ratio: only without a shade
     f_bare, f_active, T_ps = p['f_bare'], p['f_active'], p['cooling_temp']
     liner_side_len = p['liner_side_len']
     liner_thickness = p.get('liner_thickness', 0.0)
@@ -137,8 +137,6 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
     shade_side_len = ratio * liner_side_len if ratio else None
     shade_thickness = sh.get('thickness', 0.05)
     shade_eps = sh.get('surface_emissivity', 0.8)
-    shade_outer_foil = sh.get('outer_foil', False)
-    shade_nlayers = sh.get('num_conduction_layers', 5)
     corner_gap = sh.get('corner_gap', 0.003175)
     per = ratio * 4 * liner_side_len if ratio else None
     f_shade_min = 8 * shade_thickness / per if per else 0.03
@@ -170,6 +168,8 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
                 f"area_ratio input ignored")
         area_ratio = r_in / r_ps_eff
     else:
+        if area_ratio is None:
+            raise KeyError("powerstick.area_ratio is needed without a shade (cavity = area_ratio x stick radius)")
         r_in = r_ps_eff * area_ratio
 
     # ── Sizing: block volume from required discharge energy ──────────────────
@@ -270,7 +270,7 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
 
     # ── Components ───────────────────────────────────────────────────────────
     block = GraphiteBlock(initial_temp_distribution=np.full((n_ax_tot, num_rad), float(T_max)),
-                          inner_radius=r_in, outer_radius=r_out, length=H_block, th_ins=th_ins)
+                          inner_radius=r_in, outer_radius=r_out, length=H_block, th_ins=0.0)
     storage = StorageModule(N_pipes=1, Pipe=Pipe(OD=0.02, length=H_block, wall_thickness=0.001,
                                                  roughness=1e-5, th_ins=0.0),
                             Block=block, num_ax_segments=n_ax_tot, num_rad_segments=num_rad,
@@ -290,11 +290,9 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
                    eps_R=float(sh.get('surface_emissivity', 0.8) if eps_R is None else eps_R),
                    T_cap=float(T_ps if T_cap is None else T_cap),
                    include_cells=bool(lb_cfg.get('include_flux_to_cells_in_power', False)))
-    sim = TinlessSimulation(storage, powerstick, T_sur=cfg['T_sur'],
-                            block_heat_loss=cfg['block_heat_loss_bool'],
+    sim = TinlessSimulation(storage, powerstick,
                             shade_bool=shade_bool, shade_side_len=shade_side_len,
                             shade_thickness=shade_thickness, shade_surface_emissivity=shade_eps,
-                            shade_outer_foil=shade_outer_foil, shade_num_conduction_layers=shade_nlayers,
                             f_shade_min=f_shade_min, f_shade_max=f_shade_max,
                             nominal_cell_flux=avg_flux, liner_material=liner_material,
                             liner_thickness=liner_thickness, liner_tungsten_foil=liner_tungsten_foil)

@@ -339,8 +339,6 @@ class AxialRadiation:
     def __init__(self, sim, g, vfs, tol=1e-9, max_iter=40, pad=None):
         """pad: None (pad underside R reradiating = adiabatic liner bottom) or a dict
         t_rgf, t_lb, eps_R, T_cap, include_cells -> liner-bottom model (LinerBottom)."""
-        if sim.shade_bool and sim.shade_outer_foil:
-            raise NotImplementedError("axial radiation model: shade outer_foil not supported yet")
         self.sim, self.g = sim, g
         self.tol, self.max_iter = tol, max_iter
         self.n = n = len(g['edges']) - 1

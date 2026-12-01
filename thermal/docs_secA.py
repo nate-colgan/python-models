@@ -166,9 +166,6 @@ def sec_inputs_geometry(doc, ctx):
         ['shade.liner_to_shade_perimeter_ratio', 'overridden',
          'Sizes the legacy porous shade. For vanes, shade_side_len = l(1+sqrt2), the octagon perimeter / 4.',
          ref('build.py', "shade_side_len = vane_lay['l']")],
-        ['shade.num_conduction_layers', 'unused',
-         'Stored on the simulation object and never read. The vanes use the exact Kirchhoff integral (section 4.3).',
-         ref('tinless.py', 'self.shade_num_conduction_layers =')],
         ['cavity_ends.emissivity', 'unused', 'Copied into the build result only. The floor and ceiling are '
          'reradiating, so their emissivity does not enter.', ref('build.py', "ce_cfg = cfg.get('cavity_ends'")],
         ['cavity_ends.ceiling_gap', 'unused', 'Not read anywhere (the gap is treated as closed). Referenced in '
@@ -178,8 +175,6 @@ def sec_inputs_geometry(doc, ctx):
         ['emissivity_tables[0].range', 'ignored', "YAML reads 'end_time-1' as a string. Only the first table's "
          "value is used, so time-varying tables are not supported.", ref('build.py', "raw_emis = cfg['emissivity_tables']")],
         ['print_outputs_bool', 'unused', 'Read only by the legacy tin-loop model (simulation.py).', 'simulation.py'],
-        ['T_sur, storage.th_ins', 'inactive', 'Used only by the outer-wall loss, which is off '
-         '(block_heat_loss_bool: False).', ref('components.py', 'if block_heat_loss:')],
         ['powerstick.cooling_temp', 'partly used', 'Only sets the default bottom-cap temperature. It does not enter '
          'the cell efficiency or the stick emission (section 4.5).', ref('build.py', 'T_cap=float(T_ps if T_cap')],
         ['heater.charge_hr', 'notebook only', 'Read by the model notebook cycle cell. The optimizer has its own '
@@ -214,7 +209,6 @@ def sec_inputs_geometry(doc, ctx):
         ['shade_bool', 'False', ref('build.py', "shade_bool = sh.get('shade_bool'")],
         ['shade.thickness', '0.05 m', ref('build.py', "shade_thickness = sh.get('thickness'")],
         ['shade.surface_emissivity', '0.8', ref('build.py', "shade_eps = sh.get('surface_emissivity'")],
-        ['shade.num_conduction_layers', '5 (unused)', ref('build.py', "sh.get('num_conduction_layers'")],
         ['shade.corner_gap', '0.003175 m', ref('build.py', "corner_gap = sh.get('corner_gap'")],
         ['shade.model', "'vanes'", ref('build.py', "shade_model = str(sh.get('model'")],
         ['shade.vane_clearance', '0.005 m', ref('build.py', "vane_clear = float(sh.get('vane_clearance'")],
@@ -405,7 +399,7 @@ def sec_inputs_geometry(doc, ctx):
         doc.fig(fig, 'Vertical (r-z) sections with the conduction mesh, stick cell (left) and heater cell (right), '
                      'YAML base case, radial scale exaggerated. Grey lines: ring boundaries; dots: nodes. Blue: '
                      'stick; black: liner, liner-bottom plate; orange: RGF pad; green dashed: vane ring (octagon '
-                     'equivalent); red: heater rod.', name='Figure 3.3')
+                     'equivalent); red: heater element.', name='Figure 3.3')
     rows += [['block mesh', 'axial rings (total over H)', f"{s['num_ax_segments']} (YAML); optimizer max(10, round(H/dz))",
               ref('viewfactors.py', 'def axial_mesh')],
              ['block mesh', 'lower / active split', f"{me.n_low} / {me.n_act}, edge at z = H - L",
@@ -620,15 +614,8 @@ def _sec_block(doc, ctx, m, hm):
                "over-predicted while temperature-limited, and the peak graphite surface temperature is "
                "under-reported. Confidence high; first order in dr, so a num_rad_segments study would show it. "
                "A surface node or half-cell resistance would fix it.")
-    doc.p("Outer-wall loss when block_heat_loss_bool is true (off in this configuration), "
-          f"{ref('components.py', 'R_conv = 1 / (100 * np.pi')}:")
-    doc.eq(r'Q_{out,i} = \frac{T_{i,n_R-1} - T_{sur}}{R_{ins} + R_{conv}},\quad R_{ins} = \frac{\ln(D_{ins}/2r_{c,n_R-1})}'
-           r'{2\pi\,k_{ins}(\bar{T})\,\Delta z_i},\quad R_{conv} = \frac{1}{h\,\pi D_{ins}\,\Delta z_i}',
-           where='D_ins = 2 (r_out + th_ins), h = 100 W/m2K (hard-coded), k_ins = ins_tcx at the mean of T_sur and '
-                 'the node T. The resistance starts at the outer node centre.')
-    doc.review(f"The outer-wall loss option hard-codes h = 100 W/m2K and treats the outer graphite half-cell as "
-               f"insulation ({ref('components.py', 'r_c_last = r_lo[-1] + 0.5 * dr')}). It is inactive "
-               "(block_heat_loss_bool False); flagged only in case it is switched on. Low priority.")
+    doc.p("The outer radius is adiabatic: it is the symmetry line between a stick cell and its neighbours. Plant "
+          "side, roof and floor losses come from the tank model (section 5 and 6.8).")
     doc.review(f"After the stick is removed, run_simulation sets Q_rad = 0 for every ring "
                f"({ref('tinless.py', 'Q_rad   = np.zeros(n_ax)')}), which also switches off ring-to-ring radiation "
                "inside the cavity. That radiation is the main axial redistribution mechanism (axial conduction "
@@ -1258,10 +1245,6 @@ def alternatives(doc, ctx):
         "by the local model; the axial model raises NotImplementedError.",
         "liner_bool: false: no liner. The axial model requires a liner.",
     ])
-    doc.h3('Outer-wall heat loss (block_heat_loss_bool: true)')
-    doc.p("Radial loss from the outer node through th_ins of carbon insulation (ins_tcx) and h = 100 W/m2K to T_sur "
-          "(section 4.1). It is off because the cell's outer radius is a symmetry line of the layout; plant "
-          "side losses are handled by the tank model (section 5).")
     doc.h3('Temperature-dependent block properties')
     doc.p("storage_cp and storage_tcx contain (unused) tables. Re-enabling them would need the conservative face "
           "conductivity noted in 4.1, and an enthalpy formulation for consistent energy bookkeeping with c_p(T).")

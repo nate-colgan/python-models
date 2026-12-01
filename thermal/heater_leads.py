@@ -94,6 +94,15 @@ def _table(T_K, vals, scale=1.0):
 # density [kg/m3]; default T_max [K] (max service temperature), emissivity of the lead surface,
 # cost_per_m3 [$/m3] (PLACEHOLDERS; graphite None -> heater graphite $/kg x density);
 # coolable: may be the water-cooled last zone (others are only run passive as the last zone).
+# short labels in tables: element symbols (graphite C, stainless steel SS)
+SYMBOLS = {'graphite': 'C', 'tungsten': 'W', 'molybdenum': 'Mo', 'copper': 'Cu', 'aluminum': 'Al', 'stainless': 'SS'}
+
+
+def symbol(name):
+    """Short label of a lead material: its element symbol (SYMBOLS), else the name."""
+    return SYMBOLS.get(name, name)
+
+
 MATERIALS = {
     # heater-element graphite: Mersen 2020 resistivity (properties.heater_graphite_resistivity);
     # k from the properties.gr_tcx table read as C (its first column runs 20-2400)
@@ -212,8 +221,8 @@ def lead_context(cfg, opt, inputs=None):
     li = O.merge(LEAD_DEFAULTS, inputs or {})
     opt = O.apply_scenario(O.merge(O.OPT_DEFAULTS, opt or {}))
     eco, cost, par = opt['economics'], opt['costs'], opt['parasitics']
-    h = cfg['heater']
-    st = cfg['storage']
+    h = dict(cfg['heater'], voltage=O.supply_voltage(cfg, opt))     # the run's (scenario) supply voltage
+    st = cfg.get('storage') or {}
     row = li['design']
     if row:
         d = row['design']
@@ -223,18 +232,28 @@ def lead_context(cfg, opt, inputs=None):
         P = (row.get('heater') or {}).get('P_heater')
         N = row.get('N_h', row.get('N_ps'))           # heaters
         src = 'optimizer design row'
-    else:
+    elif st.get('T_min') is not None and st.get('L') is not None:
         T_min = float(st['T_min'])
         T_max = T_min + float(st['block_temp_range'])
         H = float(st.get('block_height') or st['L'])
         t_top = float(cfg['tank']['t_top'])
         P, N = None, None
         src = 'YAML'
+    elif li['P_heater'] and li['L'] and li['T_ins_hot']:
+        # no system design (the optimizer YAML holds none): a lead-table point, everything the lead needs given
+        # in li. The block temperatures only default the idle temperature; no element (baseline_lead only).
+        T_max = float(li['T_ins_hot'])
+        T_min = 2 * float(li['T_idle']) - T_max if li['T_idle'] else T_max - 500.0
+        H, t_top, P, N = None, float(li['L']), None, None
+        src = 'lead inputs (no system design)'
+    else:
+        raise ValueError("no system design for the lead: set LEAD_INPUTS['design'] to an optimizer row "
+                         "(e.g. best[0]), or give P_heater, L and T_ins_hot")
     P = float(li['P_heater'] or P or heater_max_power(h, H))
     V = float(li['voltage'] or h.get('voltage') or 0.0)
     if V <= 0:
         raise ValueError("give the heater voltage (heater.voltage or LEAD_INPUTS['voltage'])")
-    el = heater_element(dict(h, max_power=P, voltage=V), H, T_min, P) if h.get('type') == 'tube' else None
+    el = heater_element(dict(h, max_power=P, voltage=V), H, T_min, P) if H else None
 
     for name in li['zones']:
         if name not in MATERIALS:
@@ -1057,6 +1076,7 @@ def voltage_case(V, design, base_cfg, opt, fidelity=None, lead_inputs=None, tabl
     t0 = time.perf_counter()
     cfg = copy.deepcopy(base_cfg)
     cfg['heater']['voltage'] = float(V)
+    opt = O.merge(opt, {'heater': {'voltage_override': float(V)}})   # wins over the scenario's voltage
     res = O.evaluate(design, cfg, opt, fidelity=fidelity)
     out = dict(V=float(V), cfg=cfg, res=res, lead=None, lead_losses=None, lead_table=None, lead_err=None)
     lt = O.lead_table(opt)
@@ -1127,7 +1147,7 @@ def _table_point(args):
     s = math.sqrt(I_kA / tab['I_ref_kA'])
     dlo, dhi = li.get('d_bounds', LEAD_DEFAULTS['d_bounds'])
     swing = tab['swing'] or O.merge(O.OPT_DEFAULTS, opt)['sizing']['swing_guess']
-    V = float(li.get('voltage') or cfg['heater'].get('voltage') or 60.0)
+    V = float(li.get('voltage') or O.supply_voltage(cfg, opt) or 60.0)
     T_max = T_max_C + C2K
     pt = O.merge(li, {'design': None, 'P_heater': I_kA * 1e3 * V, 'voltage': V, 'L': t_top,
                       'T_ins_hot': T_max, 'T_idle': T_max - swing / 2, 'idle_break_after': tab['idle_break_after'],
@@ -1159,7 +1179,8 @@ def _table_key(cfg, opt, li, tab):
                                                             'zones', 'idle_break_after')},
                eco=o['economics'], costs=o['costs'], par=o['parasitics'], charge_hr=o.get('charge_hr'),
                duration_hr=o.get('duration_hr'), sizing=o['sizing'], tab=tab,
-               heater={k: cfg['heater'].get(k) for k in ('max_temperature', 'voltage', 'density')},
+               heater=dict({k: cfg['heater'].get(k) for k in ('max_temperature', 'density')},
+                           voltage=O.supply_voltage(cfg, o)),
                tank_graphite=cfg['tank'].get('costs', {}).get('column_graphite_per_kg'))
     return hashlib.sha1(json.dumps(dep, sort_keys=True, default=str).encode()).hexdigest()[:12]
 

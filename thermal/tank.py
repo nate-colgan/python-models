@@ -202,7 +202,7 @@ class StickInputs:
     T_avg: np.ndarray = None  # C, volume-weighted block average
     T_top: np.ndarray = None  # C, top ring average (roof face)
     T_bot: np.ndarray = None  # C, bottom ring average (floor face)
-    A_hcav_default: float = None  # m2 heater cavity, from heater.side_len and heater.area_ratio
+    A_hcav_default: float = None  # m2 heater cavity, from the heater element and heater.area_ratio
     E_sink: float = 0.0           # J removed by Q_sink_fn during the discharge (roof + floor losses)
     cell_losses_in_run: bool = False  # roof + floor losses already in the stick run (CellLossSink)
 
@@ -232,7 +232,7 @@ def _stick_geometry(m):
     E_th = rho * V * quad(lambda T: float(storage_cp(T)), T_lo, T_hi)[0]
     hc = m.cfg.get('heater', {}) if isinstance(m.cfg, dict) else {}
     A_h = None
-    if hc.get('area_ratio') and (hc.get('type', 'rod') == 'tube' or hc.get('side_len')):
+    if hc.get('area_ratio'):
         from .heater import element
         A_h = math.pi * (element(hc, H, T_lo)['r_h'] * hc['area_ratio']) ** 2
     return dict(r_in=rin, r_out=rout, H=H, V=V, T_lo=T_lo, T_hi=T_hi, rho=rho, E_th=E_th, A_h=A_h,
@@ -837,7 +837,7 @@ def tank_system(stick, cfg_tank=None):
     c = merge_defaults(cfg_tank)
     A_h = stick.A_hcav_default
     if A_h is None:
-        raise ValueError("heater cavity area unknown: set heater.side_len and heater.area_ratio")
+        raise ValueError("heater cavity area unknown: set heater.area_ratio (cavity / element diameter)")
     hz = size_hot_zone(stick, c['P_rated'], c['duration_hr'], A_h, layout=c.get('layout', 'checkerboard'))
     hist = (stick.t, stick.T_avg, stick.T_top, stick.T_bot)
     res = _system(hz, c, stick.T_max, hist, stick)
@@ -916,7 +916,7 @@ def cell_loss_sink(m, cfg_tank=None, eta_e=0.45):
     c = merge_defaults(cfg_tank)
     g = _stick_geometry(m)
     if g['A_h'] is None:
-        raise ValueError("heater cavity area unknown: set heater.side_len and heater.area_ratio")
+        raise ValueError("heater cavity area unknown: set heater.area_ratio (cavity / element diameter)")
     E_req = c['P_rated'] * c['duration_hr'] * 3600.0
     N = int(math.ceil(E_req / (eta_e * g['E_th'])))
     st = StickInputs(P_stick=c['P_rated'] / N, E_stick_e=eta_e * g['E_th'], E_stick_th=g['E_th'], V_block=g['V'],

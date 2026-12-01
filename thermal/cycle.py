@@ -319,8 +319,7 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
     liner = float(p_['liner_side_len']) if m.liner_bool else None
     t_l = float(p_.get('liner_thickness', 0.0) or 0.0)
     el = hm.element
-    tube = el['type'] == 'tube'
-    hs = float(el['D']) if tube else float(el['A_cross']) ** 0.5     # tube OD or rod side
+    hs = float(el['D'])                                       # tube OD
     S = np.pi * m.r_in / 2                                    # square stick cavity (r_in = 2 S / pi)
     r_hc = float(hm.r_in)
     lb = m.liner_bottom
@@ -399,8 +398,7 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
         ap.add_patch(Polygon(shapes['stick'] + xy, fc=col['stick'], ec='k', lw=.5, zorder=4))
     for xy in Ht:
         ap.add_patch(Circle(xy, r_hc, fc=col['cavity'], ec='k', lw=.6, zorder=1))
-        ap.add_patch(Circle(xy, hs / 2, fc=col['heater'], ec='k', lw=.5, zorder=4) if tube else
-                     Rectangle(xy - hs / 2, hs, hs, fc=col['heater'], ec='k', lw=.5, zorder=4))
+        ap.add_patch(Circle(xy, hs / 2, fc=col['heater'], ec='k', lw=.5, zorder=4))
     ap.add_patch(Circle((0, 0), m.r_out, fc='none', ec=col['cell_s'], ls='--', lw=1.6, zorder=5))
     ap.add_patch(Circle((d, 0), hm.r_out, fc='none', ec=col['cell_h'], ls='--', lw=1.6, zorder=5))
     ap.plot([lo_x, hi_x], [0, 0], c='k', lw=.6, ls=':', zorder=5)

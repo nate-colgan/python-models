@@ -250,6 +250,27 @@ The documentation predates these changes. Several of its "Items to review" are n
 - **Module reloads:** the setup cell reloads `thermal.*`; `opt_cycle` reloads `thermal.cycle`; `opt_report` reloads `thermal.report`. Changes elsewhere need the setup cell or a kernel restart.
 - **`report.docx` open in Word** locks the file. `write_report` then saves `report_<timestamp>.docx` instead.
 - **Cell efficiency:** the old hand-edited 55% override in `properties.panel_efficiency` is gone (2026-11-25). A flat efficiency now comes only from `cells.efficiency` (NOAK scenario, or set in the inputs cell); the model calls `properties.cell_efficiency`. Runs logged before 2026-11-25 have no `cells` key: the fit.
+- **Heater supply voltage per scenario (Nate, 2026-12-01).**
+  - The values are Pilot 60 V, FOAK 80 V and NOAK 100 V, set as `heater.voltage` in `cost_scenarios.py`. With no scenario, the YAML `heater.voltage` applies.
+  - `optimize.supply_voltage` / `case_cfg` apply it in `design_cfg`, the lead context, the lead-table points and the table cache key. It reaches the element sizing, the lead current I = P/V and the arc-clearance gap (100 V gives 13.3 in, 339 mm).
+  - The voltage study sets `heater.voltage_override`, which wins over the scenario value.
+  - Pilot runs are unchanged, since the YAML was already 60 V. Every NOAK/FOAK run before 2026-12-01 used 60 V.
+- **Removed features (Nate, 2026-12-01).**
+  - Removed: shade W foil (`shade.outer_foil`), `shade.num_conduction_layers`, the tinless block outer-wall loss (`block_heat_loss_bool`, `T_sur`, `storage.th_ins`), and the rod heater (`heater.type: rod`, `heater.side_len`).
+  - The tube element is the only heater, so `heater.type` can be omitted. `TinlessSimulation` no longer takes these arguments.
+  - The loss branch in `components.update_temps` stays for the legacy tin-loop `SystemSimulation`.
+  - The W-foil shade studies in the model notebook (`scratch_shield_01`, `scratch_nshield_sweep`) are marked retired.
+  - Kept for now: liner W foil, porous shade, local radiation, Monte Carlo view factors, TaC/ZrC liners.
+- **Optimizer YAML (2026-12-01).**
+  - The optimizer notebook has its own YAML cell, `opt_yaml`, placed before `opt_setup`. It writes `tinless_optim_input.yaml`, which `opt_setup` loads (`OPT_YAML`).
+  - It holds only the fixed physics the optimizer reads. The design variables, fidelity, $ rates and heater power/cavity are set elsewhere.
+  - With no design in that YAML:
+    - `design_from_cfg` returns None, so there is no x0 and no baseline;
+    - the lead-study cells take `LEAD_DESIGN` = `best[0]`;
+    - lead-table points need no design.
+  - Checked identical to the full YAML on the Pilot $250 optimum: same lifetime cost and the same lead-table keys.
+  - `tinless_model_input.yaml` (model notebook) is unchanged.
+- **Plant rating per scenario in the batch (2026-12-01).** Set by `BATCH_SETTINGS['rated_MW']` = {'Pilot': 1, 'NOAK': 25}, with `OPT_INPUTS['P_rated']` as the fallback. NOAK batch runs before 2026-12-01 were 1 MW by mistake. Run folders are now named `..._<MW>MW`.
 - **`print_outputs_bool`** only controls printing; it doesn't affect optimizer runtime.
 - **Screening vs detailed fidelity:** the optimizer ranks designs at screening fidelity. The verify and cycle cells re-run the top designs at `O.DETAILED` (1/3 m rings, 2^14 rays, full timestep), and the report tabulates the difference.
   - In a timestep study on one design, screening stick energy was within about 1% of detailed (see §9 for the known step-size errors).

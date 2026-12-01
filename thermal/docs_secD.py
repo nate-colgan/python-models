@@ -953,8 +953,8 @@ def sec_tank(doc, ctx):
           "cavity, and columns designed at T_max. Its sink is tabulated over [T_min, T_max]. The per-area fluxes "
           "barely depend on plant size (the floor-air temperature rise moves q_bot by ~1 %). The final plant's sink is "
           "kept as TankResult.cell_sink for comparison. Users: sizing.run_discharge (if block_axial_losses), "
-          "optimize._charge and cycle.py (always). There is no double counting because the cell model's own block "
-          "loss is off (block_heat_loss_bool: False).")
+          "optimize._charge and cycle.py (always). There is no double counting because the cell model has no "
+          "block loss of its own (its outer radius is adiabatic).")
     doc.fig(_fig_sink(ref.cell_sink, T_ref_max, 1900.0), "Per-area roof and floor fluxes of the reference plant "
                                                          "(CellLossSink table). Shaded: the reference swing.",
             width=5.6, name='Figure 5.7')

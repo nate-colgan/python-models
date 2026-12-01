@@ -1,0 +1,110 @@
+
+# Tinless system optimizer - fixed physics inputs (see the cell header for what is set elsewhere)
+
+# -- Timestep (base values; x fidelity dt_scale: 2 screening, 1 detailed) ------
+dt_short: 600              # s  first dt_short_duration of a run
+dt_medium: 900             # s  shade active, not clamped
+dt_long: 1800              # s  shade clamped at its limit
+dt_short_duration: 3600    # s  (not scaled)
+sub_steps: 5               # FD sub-steps per time step
+
+# -- Switches the optimizer assumes (vane shade, axial radiation, graphite liner) --
+liner_bool: true
+liner_material: graphite   # graphite | tac (TaC inner face) | grafoil (eps 0.5, k 4 W/mK: properties.LINER_GRAY)
+shade_bool: true
+radiation:
+  axial: true              # full-height ring-to-ring enclosure (the vane shade needs it)
+
+# -- Stick: cell emissivities per band [[wl_min, wl_max] um, active, bare, inactive] --
+emissivity_tables:
+  - value:
+      - [[0.1, 1.24], 0.9, 0.02, 0.02]    # below bandgap (1.24 um)
+      - [[1.24, 20.0], 0.015, 0.02, 0.02] # above bandgap
+
+powerstick:
+  cooling_temp: 323        # K  stick coolant
+  f_bare: 0.05             # bare fraction of the stick face
+  f_active: 0.9            # active fraction of the cell-covered face
+  liner_thickness: 0.005   # m  liner wall (also the liner-bottom plate)
+
+# -- Rotating-vane shade (RGF) ----------------------------------------------------
+shade:
+  model: vanes
+  surface_emissivity: 0.9  # RGF faces (also the liner-bottom pad underside)
+  corner_gap: 0.003175     # m  gap between vane edges when closed (1/8 in)
+  vane_clearance: 0.005    # m  min clearance to liner / wall when open
+
+liner_bottom:
+  enabled: true            # liner-bottom plate + RGF pad model
+  rgf_thickness: 0.05      # m  RGF pad under the liner
+
+# -- Heater (tube element; power and cavity sized per design by the heater search) --
+heater:
+  voltage: 60.0            # V  DC at full power: used only without a cost scenario (Pilot 60 / FOAK 80 / NOAK 100)
+  wall_ratio: 0.1          # tube wall / OD
+  legs: 1                  # strips in series
+  density: 1850.0          # kg/m3 element graphite
+  max_temperature: 2873    # K  heater surface limit (2600 C)
+  max_power_per_m: 53900   # W/m power cap per m of heater (= block height)
+  emissivity: 0.85
+  area_ratio: 2.81         # cavity / element diameter: fallback only if a cycle check's heater search fails
+
+# -- Steel tank, insulation, columns, floor (thermal/tank.py) ---------------------
+tank:
+  T_amb: 15.0               # C  annual mean (losses)
+  T_air_design: 40.0        # C  design-day floor-air inlet (floor check)
+  H_wd: null                # m  stick withdrawal headspace; null -> L + t_top
+  H_deck: 2.0               # m  deck / structure allowance
+  c_shell: 0.05             # m  shell clearance
+  soil_allowable: 225.0e+3  # Pa
+  foundation:
+    rho_concrete: 2400.0     # kg/m3 structural mat + HT slab
+    slab_t: 0.30             # m  HT concrete slab (PLACEHOLDER)
+    cellular_glass_t: 0.20   # m  (PLACEHOLDER)
+    rho_cellular_glass: 120.0
+    hung_kg_per_pair: 1500.0 # kg per stick + heater pair hung from the deck (PLACEHOLDER)
+  thermax: {rho: 640.0}     # kg/m3; k(T) in properties.thermax_tcx
+  columns:
+    thickness: 0.23         # m  graphite column thickness
+    w_max: 0.513            # m  width at the hot face
+    w_min: 0.135            # m  width at the foot
+    sigma_ref: 2.81e+6      # Pa creep allowable at T_ref (1% strain / 30 yr)
+    T_ref: 2400.0           # C
+    n: 3.8                  # creep stress exponent
+    Q_kcal: 50.0            # kcal/mol creep activation energy
+    sigma_cap: 20.0e+6      # Pa allowable cap
+    T1: 1200.0              # C  graphite -> oxide joint
+    L_graphite: null        # m  fixed graphite length (joint T an output); null -> joint at T1
+    sigma_ox: 3.0e+6        # Pa oxide post allowable
+    rho_graphite: 1850.0    # kg/m3
+    rho_oxide: 3000.0       # kg/m3
+    f_3D: 0.85              # 3-D correction on the 1-D column heat (v3 FEA calibration)
+    plate_area: 0.36        # m2 bearing plate per column
+    f_foot: 1.21            # column-foot heat / 1-D column heat (floor hot spot)
+  floor:
+    plate_t: 0.020          # m  steel floor plate
+    k_steel: 45.0           # W/m-K
+    fin_h: 0.14             # m
+    fin_t: 0.010            # m
+    fin_pitch: 0.14         # m
+    channel_clearance: 0.05 # m  channel height = fin_h + this
+    v_air: 10.0             # m/s single pass across the tank
+    K_minor: 3.0
+    eta_fan: 0.6
+    T_limit_normal: 93.0    # C  API 650 base
+    T_limit_annexM: 200.0   # C  API 650 Annex M
+    T_limit_design: 120.0   # C  design limit (optimizer constraint)
+  shell:
+    h_out: 10.0             # W/m2K shell / deck to ambient (plus radiation)
+    emissivity: 0.9
+    h_headspace: 3.0        # W/m2K argon, roof insulation -> deck
+    emis_insulation: 0.9    # Thermax top face
+  costs:                    # quantities only: every $ rate comes from opt_inputs tank_costs / the scenario
+    t_shell: 0.011          # m  average shell
+    t_bottom: 0.008         # m
+    bottom_annular_frac: 0.10
+    roof_kg_m2: 88.0        # roof plate, ring girder, wind girders
+    deck_kg_m2: [80, 120, 160]   # deck trusses [low, central, high]
+    bearing_plate_t: 0.05   # m  (area = columns.plate_area)
+    mat_thickness: 1.0      # m  structural mat
+    column_graphite_per_kg: [5, 10, 15]   # $/kg, used only if costs.iso_graphite_per_kg is None (part of the lead-table key)

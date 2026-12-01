@@ -62,7 +62,7 @@ def _example_lead(ctx):
         if not row.get('ok'):
             return None
         cfg, opt = ctx['base_cfg'], ctx['opt']
-        V = float(cfg['heater'].get('voltage') or 60.0)
+        V = float(O.supply_voltage(cfg, O.apply_scenario(O.merge(O.OPT_DEFAULTS, opt))) or 60.0)
         swing = tab['swing'] or O.merge(O.OPT_DEFAULTS, opt)['sizing']['swing_guess']
         li = dict(design=None, P_heater=I_kA * 1e3 * V, voltage=V, L=t, T_ins_hot=T + C2K,
                   T_idle=T + C2K - swing / 2, idle_break_after=tab['idle_break_after'])
@@ -140,7 +140,8 @@ def sec_heater_leads(doc, ctx):
         f"Charge at P_cap with the cavity at its minimum: radius = element radius + the minimum heater gap "
         + (f"(geometry.heater_min_gap, fixed at {g['heater_min_gap']} m)" if g.get('heater_min_gap') is not None else
            f"(the arcing clearance of the heater supply voltage: gap = V / {g.get('heater_arc_V_per_in', 7.5):g} V/in, "
-           f"{O.heater_gap(opt, cfg) * 1e3:.0f} mm at the YAML {cfg['heater']['voltage']:g} V)")
+           f"{O.heater_gap(opt, O.case_cfg(cfg, opt)) * 1e3:.0f} mm at the run's {O.supply_voltage(cfg, opt):g} V; "
+           "the cost scenarios set it: Pilot 60, FOAK 80, NOAK 100 V)")
         + f". If that meets charge_hr, bisect the power (geometrically) between E_block / "
         f"charge_hr and P_cap to the smallest that still meets it, to a ratio of 1 + heater_ar_tol "
         f"({fid['heater_ar_tol']} screening, {O.DETAILED['heater_ar_tol']} detailed). The element and the minimum "
@@ -155,7 +156,7 @@ def sec_heater_leads(doc, ctx):
 
     # ------------------------------------------------------------------ element
     doc.h3('Heater element')
-    doc.p(f"heater.type = {h.get('type', 'rod')!r} ({_ref('heater.py', 'def element')}). A tube element of outer "
+    doc.p(f"The element is a graphite tube ({_ref('heater.py', 'def element')}). A tube element of outer "
           "diameter D and wall t = w D is sized so the DC supply voltage V drives the heater power P through it at "
           "the highest resistivity over its operating range (so the supply can always deliver P; where the "
           "graphite conducts better the supply turns the voltage down):")

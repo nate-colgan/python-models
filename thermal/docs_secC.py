@@ -128,10 +128,10 @@ def _sec_heater(doc, cfg, opt, cy):
           "model, and is run by ", ('TinlessSimulation.run_heating_simulation', {'mono': True}),
           f" ({_ref('tinless.py', 'def run_heating_simulation')}). The time loop is in section 6.6.")
     doc.h3('Geometry')
-    doc.eq(r'r_h = \frac{2\,s_h}{\pi},\qquad r_{in,h} = a_h\,r_h,\qquad '
+    doc.eq(r'r_h = \frac{D}{2},\qquad r_{in,h} = a_h\,r_h,\qquad '
            r'r_{out,h} = \sqrt{\frac{V_{block}}{\pi H} + r_{in,h}^2},\qquad '
            r'V_{block} = \pi\,(r_{out}^2 - r_{in}^2)_{stick}\,H',
-           where='s_h: heater side length (square rod; r_h is the radius of the circle with the same perimeter); '
+           where='D: outer diameter of the tube element (section 4.8, sized from power and voltage); '
                  'a_h: heater.area_ratio (cavity radius / heater radius); H: block height.')
     doc.bl([
         'The heater cell uses the same axial ring edges and the same number of radial rings as the stick cell '
@@ -144,7 +144,7 @@ def _sec_heater(doc, cfg, opt, cy):
         "not the field left by a discharge.",
     ])
     doc.table(['YAML heater input', 'value', 'use'], [
-        ['heater.type', f"{h.get('type', 'rod')}", f"element at the power cap: {describe(el)}; r_h = {r_h:.4f} m "
+        ['element', 'graphite tube', f"element at the power cap: {describe(el)}; r_h = {r_h:.4f} m "
                                                     f"({_ref('heater.py', 'def element')}). Tube: D = sqrt(rho_e legs^2 H P "
                                                     "/ (V^2 pi w (1 - w))), rho_e = the highest of "
                                                     "properties.heater_graphite_resistivity (Mersen 2020 data to 2002 C, extrapolated above) over "
@@ -1219,9 +1219,6 @@ def alternatives(doc, ctx):
           "The shade is a thin porous sheet with an open fraction, solved inside one AxialRadiation enclosure by "
           "Newton's method with the flux constraint. The Jacobian it gives the conduction step includes the "
           "controller response. Its time-step limits follow the same rules (6.3).")
-    doc.p(('Outer-wall insulation loss (block_heat_loss_bool: true). ', {'bold': True}),
-          "A conduction + convection loss from the outer node through th_ins of insulation to T_sur, in place of "
-          "the adiabatic outer radius. Not used: the outer radius is a symmetry line of the layout.")
     doc.p(('Discharge run options. ', {'bold': True}),
           "stop_at_cutoff (no conduction-only tail) and dt_at_shade_limit (longer steps while the vanes are closed) "
           "are used only in optimizer screening. dt_scale coarsens all three steps. Deposition can be switched off.")

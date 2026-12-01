@@ -9,8 +9,6 @@ dt_medium: 900             # timestep [s] — used when shade is active and not 
 dt_long: 1800               # timestep [s] — used when shade is clamped at f_shade_max
 dt_short_duration: 3600    # seconds of real time to use dt_short at the start
 sub_steps: 5              # FD sub-steps per time step (stability)
-T_sur: 300                # surroundings temperature [K]
-block_heat_loss_bool: False
 liner_bool: True         # True = liner (liner_material), False = no liner
 liner_material: graphite      # tac = TaC-coated inner face; graphite = uncoated graphite;
                               #   grafoil = graphite-foil walls (+ CFC floor): emissivity 0.5 both faces,
@@ -35,7 +33,6 @@ storage:
   block_temp_range: 500    # operating temperature swing [K]
   L: 3                   # axial length [m]
   block_height: 10       # block + heater + shade height [m]; null -> L. Stick + liner (length L) hang top-aligned
-  th_ins: 0.0              # outer-wall insulation thickness [m]
   num_ax_segments: 20      # TOTAL block rings over block_height (split lower/active zone by height)
   num_rad_segments: 5
 
@@ -60,9 +57,7 @@ shade:
   liner_to_shade_perimeter_ratio: 1.707  # 1 + sqrt(2)/2; octagon with L = liner_side_len
   thickness: 0.0391          # shade wall thickness [m]
   surface_emissivity: 0.9         # emissivity of shade surfaces
-  num_conduction_layers: 1 # unused: shade conduction uses the exact integral of k(T) (axial model); legacy model uses 1 layer
   corner_gap: 0.003175     # gap between adjacent panel edges at fully-closed [m] (= 1/8 in)
-  outer_foil: false          # true = W foil on shade outer face (adds radiative resistance)
   model: vanes               # axial model only: vanes = 8 centre-pivoted vanes in a square cavity (closed/open
                              #   limits ray-traced; setpoint held when between them) | porous = thin porous sheet
   vane_clearance: 0.005      # [m] vanes: min clearance to liner/wall when open. Vane length = liner side +
@@ -94,7 +89,7 @@ radiation:
 # -- Heater ------------------------------------------------------------------
 # Central cylindrical resistive heating element used during charging.
 # The heater spans the block height; max power = max_power_per_m x block_height.
-# type tube: tubular graphite resistive element sized electrically (thermal/heater.py):
+# Element: tubular graphite resistive element sized electrically (thermal/heater.py):
 #   R = voltage^2 / P = rho_e x legs^2 x H / A,  A = pi D^2 w (1 - w),  w = wall_ratio
 #   rho_e = properties.heater_graphite_resistivity (Mersen 2020 data to 2002 C, extrapolated above), highest
 #   over [T_min, max_temperature]. The element is resized for every power the charge search tries.
@@ -102,12 +97,10 @@ radiation:
 # Phase 2: T_heater reaches max_temperature; power reduces to hold that temp.
 # Heating stops when block T_avg reaches T_min + block_temp_range.
 heater:
-  type: tube                # tube (sized from power + voltage, below) | rod (square, side_len)
   voltage: 60.0             # V   DC across the element at full power (tube)
   wall_ratio: 0.1           # -   tube wall thickness / outer diameter (tube)
   legs: 1                   # -   tube slit into this many strips in series (1 = down the tube, separate return)
   density: 1850.0           # kg/m3 element graphite (mass -> cost at the column graphite $/kg)
-  side_len: 0.15            # m   rod side length (type rod only)
   area_ratio: 2.81           # D_cavity / D_heater; heater cavity also sets the tank layout (tank.py)
   max_temperature: 2873     # K   (maximum heater surface temperature)
   max_power_per_m: 53900   # W/m (maximum electrical power per m of heater length)

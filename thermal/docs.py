@@ -440,7 +440,7 @@ CODE_MAP = [
                           'graphite walls, hot-zone footprint.'),
     ('thermal/tank.py', 'Plant: hot-zone layout, tank, insulation losses, columns, floor cooling, foundation, costs, '
                         'per-cell roof / floor loss sink.'),
-    ('thermal/heater.py', 'Heater element sizing (tube from power, voltage and resistivity; rod), element mass.'),
+    ('thermal/heater.py', 'Heater element sizing (graphite tube from power, voltage and resistivity), element mass.'),
     ('thermal/heater_leads.py', 'Heater current leads: material library, 1-D lead model, lifetime cost, lead '
                                 'optimizer, lead table (build + interpolation), full lead optimization of a design.'),
     ('thermal/cycle.py', 'Full charge-hold-discharge cycle, energy ledger, layout and cycle plots.'),

@@ -82,6 +82,10 @@ OPT_DEFAULTS = {
     # (properties.panel_efficiency); a number = that flat efficiency (no temperature or flux dependence).
     # Set by the cost scenarios: Pilot and FOAK the fit, NOAK a flat 55% (target). Wear applies in both.
     'cells': {'efficiency': None},
+    # heater DC supply voltage [V] at full power (tube element sizing, heater current I = P / V for the leads,
+    # arcing-clearance heater gap). voltage: None = the YAML heater.voltage; set by the cost scenarios
+    # (Pilot 60, FOAK 80, NOAK 100 V). voltage_override: wins over both (heater supply voltage study).
+    'heater': {'voltage': None, 'voltage_override': None},
     'costs': {
         'cell_per_cm2': 1.0,      # $/cm2 of cell-covered powerstick face (incl. at replacement)
         'stick_per_m': 100.0,     # $/m of stick length
@@ -335,8 +339,12 @@ def encode(design, opt):
 
 
 def design_from_cfg(cfg):
-    """The design currently in a model YAML (for a baseline / starting point)."""
-    s, p, sh, t = cfg['storage'], cfg['powerstick'], cfg.get('shade', {}), cfg.get('tank', {})
+    """The design currently in a model YAML (for a baseline / starting point); None when the YAML holds
+    no design (the optimizer YAML: the design variables are set per design by design_cfg)."""
+    s, p, sh, t = cfg.get('storage') or {}, cfg['powerstick'], cfg.get('shade', {}), cfg.get('tank', {})
+    if any(s.get(k) is None for k in ('L', 'avg_flux', 'T_min', 'block_temp_range')) or \
+            any(p.get(k) is None for k in ('liner_side_len', 'side_len')):
+        return None
     L = float(s['L'])
     return dict(liner_side=p['liner_side_len'], ps_side=p['side_len'], L=L,
                 H_block=float(s.get('block_height') or L), avg_flux=float(s['avg_flux']),
@@ -346,12 +354,32 @@ def design_from_cfg(cfg):
                 T_min_guess_C=float(s['T_min']) - C2K)
 
 
+def supply_voltage(cfg, opt):
+    """Heater supply voltage [V] of a run: opt heater.voltage_override, else opt heater.voltage (cost
+    scenario), else the YAML heater.voltage (None if none is given)."""
+    h = (opt or {}).get('heater') or {}
+    for v in (h.get('voltage_override'), h.get('voltage'), ((cfg or {}).get('heater') or {}).get('voltage')):
+        if v:
+            return float(v)
+    return None
+
+
+def case_cfg(base_cfg, opt):
+    """base_cfg (deep copy) with the run's optimizer-input overrides of YAML physics applied: the heater
+    supply voltage (supply_voltage)."""
+    cfg = copy.deepcopy(base_cfg)
+    V = supply_voltage(cfg, opt)
+    if V:
+        cfg.setdefault('heater', {})['voltage'] = V
+    return cfg
+
+
 def design_cfg(base_cfg, d, opt):
     """Model config for a physical design (inputs from base_cfg and opt)."""
     f = opt['fidelity']
-    cfg = copy.deepcopy(base_cfg)
-    cfg['end_time'] = max(float(cfg['end_time']), 4 * opt['duration_hr'] * 3600)   # run to the T_min cutoff
-    s, p = cfg['storage'], cfg['powerstick']
+    cfg = case_cfg(base_cfg, opt)
+    cfg['end_time'] = max(float(cfg.get('end_time') or 0.0), 4 * opt['duration_hr'] * 3600)   # run to the T_min cutoff
+    s, p = cfg.setdefault('storage', {}), cfg['powerstick']
     s['L'], s['block_height'] = d['L'], d['H_block']
     if cfg['heater'].get('max_power_per_m') is None:      # cap = max_power_per_m x block height
         raise KeyError("YAML heater.max_power_per_m is missing: run the YAML cell of tinless system model.ipynb")

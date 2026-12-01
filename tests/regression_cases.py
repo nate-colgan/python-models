@@ -47,7 +47,7 @@ def _build(liner_bool=True, liner_material='graphite', shade_bool=True, T0=None)
     shade_side = p['shade_ratio'] * p['liner_side']
     per = 4 * shade_side
     return TinlessSimulation(
-        st, ps, T_sur=300.0, block_heat_loss=False,
+        st, ps,
         shade_bool=shade_bool, shade_side_len=shade_side if shade_bool else None,
         shade_thickness=p['shade_th'], shade_surface_emissivity=p['shade_eps'],
         f_shade_min=8 * p['shade_th'] / per, f_shade_max=1 - 8 * p['corner_gap'] / per,

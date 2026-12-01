@@ -1,12 +1,8 @@
 """
 Heater element geometry and electrical sizing (YAML `heater` section).
 
-Two element types (heater.type):
-
-  rod   square graphite rod of side side_len (the original model). Radiating radius
-        r_h = 2 side_len / pi (same perimeter); cross-section side_len^2.
-
-  tube  tubular graphite resistive element, outer diameter D, wall t = wall_ratio x D,
+The element is a tubular graphite resistive element (the square rod of the original model was
+removed 2026-12-01), outer diameter D, wall t = wall_ratio x D,
         sized so the DC supply voltage V drives the heater power P through it:
 
             R = V^2 / P,   R = rho_e legs^2 H / A,   A = pi D^2 w (1 - w),   w = t / D
@@ -52,18 +48,13 @@ def heater_max_power(h, H):
 def element(h, H, T_lo, P=None):
     """Heater element for the YAML heater dict h, heated length H [m], lowest operating
     temperature T_lo [K] (the block T_min) and power P [W] (default heater_max_power).
-    -> dict(type, P, r_h (radiating radius), D (outer diameter; rod: 2 r_h), t (wall),
-            A_cross [m2], density, and for a tube V, R [ohm], I [A], rho_e [ohm m], legs)."""
+    -> dict(type 'tube', P, r_h (radiating radius), D (outer diameter), t (wall), A_cross [m2], density,
+            V, R [ohm], I [A], rho_e [ohm m], legs)."""
     P = float(heater_max_power(h, H) if P is None else P)
-    kind = h.get('type', 'rod')
+    if h.get('type') not in (None, 'tube'):
+        raise ValueError(f"heater.type {h.get('type')!r}: only the tube element is modelled (the rod was removed)")
     dens = float(h.get('density', 1850.0))
-    if kind == 'rod':
-        s = float(h['side_len'])
-        return dict(type='rod', P=P, r_h=2 * s / math.pi, D=4 * s / math.pi, t=s / 2, A_cross=s * s,
-                    density=dens)
-    if kind != 'tube':
-        raise ValueError(f"heater.type must be 'tube' or 'rod', not {kind!r}")
-    V = float(h['voltage'])
+    V =float(h['voltage'])
     w = float(h['wall_ratio'])
     legs = int(h.get('legs', 1))
     if not 0 < w <= 0.5:
@@ -84,7 +75,5 @@ def element_mass(el, L_total):
 
 def describe(el):
     """One-line description of an element dict."""
-    if el['type'] == 'tube':
-        return (f"tube OD {el['D']*1e3:.0f} mm x {el['t']*1e3:.1f} mm wall, {el['R']*1e3:.2f} mOhm, "
-                f"{el['I']/1e3:,.1f} kA at {el['V']:g} V")
-    return f"rod {el['A_cross'] ** 0.5 * 1e3:.0f} mm square"
+    return (f"tube OD {el['D']*1e3:.0f} mm x {el['t']*1e3:.1f} mm wall, {el['R']*1e3:.2f} mOhm, "
+            f"{el['I']/1e3:,.1f} kA at {el['V']:g} V")
