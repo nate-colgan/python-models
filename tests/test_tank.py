@@ -56,7 +56,8 @@ def test_checkerboard_and_energy_mismatch():
     # large plant (>= 20 sticks): any count; perimeter heaters on top of one per stick (round cluster)
     assert hz.N_ps == math.ceil(25e6 / st.P_stick)
     assert hz.N_ps < hz.N_h < hz.N_ps + 3 * math.sqrt(hz.N_ps) + 2
-    assert abs(2 * hz.pitch ** 2 / (math.pi * st.r_out ** 2 + 2.0) - 1) < 1e-12
+    A_s = math.pi * (st.r_out ** 2 - st.r_in ** 2) + (math.pi * st.r_in / 2) ** 2 + 2.0
+    assert abs(2 * hz.pitch ** 2 / A_s - 1) < 1e-12
     assert abs(hz.energy_mismatch - (hz.N_ps * st.E_stick_e / (25e6 * 50 * 3600) - 1)) < 1e-12
     res = T.tank_system(st, {'columns': {'f_3D': 0.54}})
     assert abs(res.hz.A_hcav - 2.0) < 1e-12
@@ -292,16 +293,16 @@ def test_shade_open_point():
 
 
 def test_cavity_webs():
-    """Walls between cavities on the checkerboard, stick squares at 45 deg and aligned."""
+    """Walls between square cavities on the checkerboard, turned 45 deg and aligned."""
     import math
     from thermal.tank import cavity_webs
     r_in, r_out, r_h = 0.661, 0.992, 0.4295
-    p, w = cavity_webs(r_in, r_out, r_h, rotated=True)
-    S = math.pi * r_in / 2
-    assert abs(p - math.sqrt((math.pi * r_out**2 + math.pi * r_h**2) / 2)) < 1e-12
-    assert abs(w['stick-heater'] - (p - S / math.sqrt(2) - r_h)) < 1e-12
+    S, S_h = math.pi * r_in / 2, math.pi * r_h / 2
+    p, w = cavity_webs(r_in, r_out, r_h, rot=45.0)
+    assert abs(p - math.sqrt((math.pi * (r_out**2 - r_in**2) + S**2 + S_h**2) / 2)) < 1e-12
+    assert abs(w['stick-heater'] - max(p - (S + S_h) / math.sqrt(2), 0.0)) < 1e-12
     assert abs(w['stick-stick'] - (math.sqrt(2) * p - S)) < 1e-12
-    _, w0 = cavity_webs(r_in, r_out, r_h, rotated=False)
+    _, w0 = cavity_webs(r_in, r_out, r_h, rot=0.0)
     assert abs(w0['stick-stick'] - math.sqrt(2) * (p - S)) < 1e-12
     assert w['stick-stick'] > w0['stick-stick'] and w['stick-heater'] < w0['stick-heater']
 

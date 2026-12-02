@@ -20,9 +20,12 @@ Stick counts (plan(pattern, N_req)):
   N_req >= SMALL_N: N = N_req, a round cluster: the N stick sites nearest a high-symmetry centre
       (the centre giving the fewest heaters), heaters = every heater site next to a stick.
 
-Geometry (spacing d): the plan area per stick is the stick cell (pi r_out^2, its graphite and
-cavity) plus its bulk share of heater cavities: A_s = pi r_out^2 + rho_bulk pi r_hcav^2 = k d^2 with
-k the pattern's lattice area per stick at unit spacing (checkerboard 2: d = the old pitch).
+Geometry (spacing d): both cavities are squares turned to the same angle (Nate 2026-12-01: the heater
+cavities square too, aligned with the stick cavities). The 1-D cell models describe each square by the
+radius of the circle with the same perimeter, r = 2 S / pi. The plan area per stick is the stick
+cell's graphite pi (r_out^2 - r_in^2), its square cavity S_s^2 and its bulk share of heater cavities
+rho_bulk S_h^2: A_s = pi (r_out^2 - r_in^2) + S_s^2 + rho_bulk S_h^2 = k d^2 with k the pattern's lattice
+area per stick at unit spacing; so the lattice holds exactly the 1-D stick cell's graphite per stick.
 Hot zone: the circle about the cluster centroid through the outermost cavity centres plus d / 2.
 """
 import itertools
@@ -38,7 +41,7 @@ TIER_A_NMAX = 40
 _DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'layout_tier_a.json')
 
 PATTERNS = {
-    'checkerboard': dict(rho=1.0, k=2.0, around_stick=4, around_heater=4, stick_rot=45.0,
+    'checkerboard': dict(rho=1.0, k=2.0, around_stick=4, around_heater=4, stick_rot=None,
                          desc='checkerboard: 4 heaters around each stick, 1 heater per stick in bulk'),
     'hex6': dict(rho=2.0, k=1.5 * S3, around_stick=6, around_heater=3, stick_rot=None,
                  desc='hexagonal: 6 heaters around each stick, 2 heaters per stick in bulk'),
@@ -296,10 +299,19 @@ def plan(name, N_req):
                 group=cl['group'], tier=tier)
 
 
-def spacing(name, r_out, r_hcav):
-    """Stick-heater centre spacing d [m]: plan area per stick pi r_out^2 + rho pi r_hcav^2 = k d^2."""
+def square_side(r_eq):
+    """Side of the square cavity whose perimeter equals that of a circle of radius r_eq (the 1-D models'
+    equivalent radius): S = pi r_eq / 2."""
+    return math.pi * float(r_eq) / 2.0
+
+
+def spacing(name, r_out, r_in, A_hcav):
+    """Stick-heater centre spacing d [m]: plan area per stick = the stick cell's graphite
+    pi (r_out^2 - r_in^2) + its square cavity (pi r_in / 2)^2 + rho x the heater cavity's plan area A_hcav
+    = k d^2 (r_in: the stick cavity's perimeter-equivalent radius)."""
     p = PATTERNS[pattern(name)]
-    return math.sqrt((math.pi * r_out ** 2 + p['rho'] * math.pi * r_hcav ** 2) / p['k'])
+    A_s = math.pi * (r_out ** 2 - r_in ** 2) + square_side(r_in) ** 2 + p['rho'] * float(A_hcav)
+    return math.sqrt(A_s / p['k'])
 
 
 def footprint(lay, d):
@@ -349,25 +361,25 @@ def _nearest_vectors(name):
     return near(H, s0), near(S, s0), near(H, h0)
 
 
-def webs(name, S_cav, r_hcav, d, rot=None):
-    """Graphite wall thickness [m] between neighbouring cavities: square stick cavity of side S_cav
-    turned `rot` deg (None: the pattern's default; for the hexagonal patterns the rotation with the
-    thickest thinnest wall), round heater cavity r_hcav, stick-heater spacing d.
+def webs(name, S_cav, S_hcav, d, rot=None):
+    """Graphite wall thickness [m] between neighbouring cavities: square stick cavity of side S_cav and
+    square heater cavity of side S_hcav, both turned `rot` deg (None: the pattern's default; with none
+    set, every pattern now, the rotation with the thickest thinnest wall), stick-heater spacing d.
     -> (rot used, {'stick-heater', 'stick-stick', 'heater-heater'})"""
     name = pattern(name)
     vsh, vss, vhh = (v * d for v in _nearest_vectors(name))
 
     def walls(r):
-        sq = _square(S_cav, r)
-        sh = min(_pt_poly(v, sq) for v in vsh) - r_hcav
+        sq, hq = _square(S_cav, r), _square(S_hcav, r)
+        sh = min(_poly_poly(sq, hq + v) for v in vsh)
         ss = min(_poly_poly(sq, sq + v) for v in vss)
-        hh = float(np.hypot(*vhh.T).min()) - 2 * r_hcav
+        hh = min(_poly_poly(hq, hq + v) for v in vhh)
         return {'stick-heater': sh, 'stick-stick': ss, 'heater-heater': hh}
     if rot is None:
         rot = PATTERNS[name]['stick_rot']
-    if rot is None:
-        grid = np.arange(0.0, 90.0, 0.5)
-        rot = float(max(grid, key=lambda r: min(walls(r).values())))
+    if rot is None:                     # thickest thinnest wall: 2 deg scan, then 0.25 deg about the best
+        r0 = max(np.arange(0.0, 90.0, 2.0), key=lambda r: min(walls(r).values()))
+        rot = float(max(np.arange(r0 - 2.0, r0 + 2.01, 0.25) % 90.0, key=lambda r: min(walls(r).values())))
     return rot, walls(rot)
 
 

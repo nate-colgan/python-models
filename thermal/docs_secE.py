@@ -137,7 +137,9 @@ def sec_heater_leads(doc, ctx):
         "Power cap P_cap = max_power_per_m x H_block (or heater.max_power). If even a perfect charge at P_cap, "
         "E_block / P_cap with E_block = rho cp V (T_max - T_min) at T_max, takes longer than charge_hr, reject "
         "(violation t / charge_hr - 1).",
-        f"Charge at P_cap with the cavity at its minimum: radius = element radius + the minimum heater gap "
+        f"Charge at P_cap with the cavity at its minimum: a square of side 2 (element radius + the minimum heater gap), "
+        f"the gap at its face centres, which the 1-D heater cell represents by the perimeter-equivalent radius "
+        f"4 (r_h + gap) / pi; the gap "
         + (f"(geometry.heater_min_gap, fixed at {g['heater_min_gap']} m)" if g.get('heater_min_gap') is not None else
            f"(the arcing clearance of the heater supply voltage: gap = V / {g.get('heater_arc_V_per_in', 7.5):g} V/in, "
            f"{O.heater_gap(opt, O.case_cfg(cfg, opt)) * 1e3:.0f} mm at the run's {O.supply_voltage(cfg, opt):g} V; "

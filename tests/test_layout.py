@@ -47,24 +47,32 @@ def test_large_plants_approach_the_bulk_ratio(name):
     assert abs(lay['N_h'] / lay['N'] / L.PATTERNS[name]['rho'] - 1) < 0.12
 
 
-def test_checkerboard_spacing_and_walls_match_the_old_pitch_model():
-    """Checkerboard: d = sqrt((pi r_out^2 + pi r_hc^2) / 2) and the rotated-square walls as before."""
+def test_checkerboard_walls_of_aligned_squares():
+    """Checkerboard, square stick and heater cavities: aligned with the grid the stick-heater wall is face
+    to face, d - (S_s + S_h) / 2, and the diagonal walls corner to corner, sqrt2 (d - S); at 45 deg the
+    stick-heater wall is corner to corner, d - (S_s + S_h) / sqrt2."""
     from thermal import tank as tk
     r_in, r_out, r_hc = 0.963, 1.684, 0.344
-    p_old = math.sqrt((math.pi * r_out ** 2 + math.pi * r_hc ** 2) / 2)
-    S = math.pi * r_in / 2
-    d, w = tk.cavity_webs(r_in, r_out, r_hc)
-    assert abs(d - p_old) < 1e-12
-    assert abs(w['stick-heater'] - (p_old - S / math.sqrt(2) - r_hc)) < 1e-9
-    assert abs(w['stick-stick'] - (math.sqrt(2) * p_old - S)) < 1e-9
-    assert abs(w['heater-heater'] - (math.sqrt(2) * p_old - 2 * r_hc)) < 1e-9
+    S, S_h = math.pi * r_in / 2, math.pi * r_hc / 2
+    d = math.sqrt((math.pi * (r_out ** 2 - r_in ** 2) + S ** 2 + S_h ** 2) / 2)
+    d0, w0 = tk.cavity_webs(r_in, r_out, r_hc, rot=0.0)
+    assert abs(d0 - d) < 1e-12
+    assert abs(w0['stick-heater'] - (d - (S + S_h) / 2)) < 1e-9
+    assert abs(w0['stick-stick'] - math.sqrt(2) * (d - S)) < 1e-9
+    assert abs(w0['heater-heater'] - math.sqrt(2) * (d - S_h)) < 1e-9
+    _, w45 = tk.cavity_webs(r_in, r_out, r_hc, rot=45.0)
+    assert abs(w45['stick-heater'] - (d - (S + S_h) / math.sqrt(2))) < 1e-9
+    _, wb = tk.cavity_webs(r_in, r_out, r_hc)                    # best rotation: thickest thinnest wall
+    assert min(wb.values()) >= max(min(w0.values()), min(w45.values())) - 1e-9
 
 
 def test_spacing_from_plan_area_per_stick():
-    """k d^2 = pi r_out^2 + rho pi r_hc^2 for every pattern."""
+    """k d^2 = pi (r_out^2 - r_in^2) + (pi r_in / 2)^2 + rho A_hcav for every pattern: the lattice holds the
+    1-D stick cell's graphite exactly."""
     for name, p in L.PATTERNS.items():
-        d = L.spacing(name, 1.5, 0.4)
-        assert abs(p['k'] * d * d - (math.pi * 1.5 ** 2 + p['rho'] * math.pi * 0.4 ** 2)) < 1e-9
+        d = L.spacing(name, 1.5, 0.6, 0.3)
+        A = math.pi * (1.5 ** 2 - 0.6 ** 2) + (math.pi * 0.6 / 2) ** 2 + p['rho'] * 0.3
+        assert abs(p['k'] * d * d - A) < 1e-9
 
 
 def test_heater_cell_holds_its_share_of_graphite():

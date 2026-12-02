@@ -202,7 +202,7 @@ class StickInputs:
     T_avg: np.ndarray = None  # C, volume-weighted block average
     T_top: np.ndarray = None  # C, top ring average (roof face)
     T_bot: np.ndarray = None  # C, bottom ring average (floor face)
-    A_hcav_default: float = None  # m2 heater cavity, from the heater element and heater.area_ratio
+    A_hcav_default: float = None  # m2 heater cavity plan area (square, side pi r_hcav / 2), from the element + area_ratio
     E_sink: float = 0.0           # J removed by Q_sink_fn during the discharge (roof + floor losses)
     cell_losses_in_run: bool = False  # roof + floor losses already in the stick run (CellLossSink)
 
@@ -234,7 +234,7 @@ def _stick_geometry(m):
     A_h = None
     if hc.get('area_ratio'):
         from .heater import element
-        A_h = math.pi * (element(hc, H, T_lo)['r_h'] * hc['area_ratio']) ** 2
+        A_h = (math.pi * element(hc, H, T_lo)['r_h'] * hc['area_ratio'] / 2.0) ** 2   # square cavity, side pi r / 2
     return dict(r_in=rin, r_out=rout, H=H, V=V, T_lo=T_lo, T_hi=T_hi, rho=rho, E_th=E_th, A_h=A_h,
                 L=float(m.L))
 
@@ -305,18 +305,16 @@ class HotZone:
         return math.pi * self.D_hot ** 2 / 4
 
 
-def cavity_webs(r_in, r_out, r_hcav, rotated=True, layout='checkerboard'):
+def cavity_webs(r_in, r_out, r_hcav, rot=None, layout='checkerboard'):
     """Graphite wall ('web') thickness between neighbouring cavities of the layout (thermal/layout.py):
-    stick-heater spacing d from the plan area per stick (layout.spacing; checkerboard: the pitch
-    p = sqrt(A_c / 2), A_c = pi r_out^2 + pi r_hcav^2). Stick cavity: square of side S = pi r_in / 2
-    (r_in is its equivalent radius); heater cavity: circle r_hcav. Checkerboard: rotated=True turns the
-    stick squares 45 deg to the grid (corners toward the heaters, faces toward the diagonal sticks),
-    False aligns them; hexagonal patterns: the rotation with the thickest thinnest wall.
+    stick-heater spacing d from the plan area per stick (layout.spacing). Stick and heater cavities are
+    squares of side pi r / 2 (r_in, r_hcav: their perimeter-equivalent radii in the 1-D models), both
+    turned `rot` deg (None: the rotation with the thickest thinnest wall).
     -> (d, {'stick-heater', 'stick-stick', 'heater-heater'} [m])"""
     from . import layout as LY
-    d = LY.spacing(layout, r_out, r_hcav)
-    rot = (45.0 if rotated else 0.0) if LY.pattern(layout) == 'checkerboard' else None
-    return d, LY.webs(layout, math.pi * r_in / 2.0, r_hcav, d, rot=rot)[1]
+    S_h = LY.square_side(r_hcav)
+    d = LY.spacing(layout, r_out, r_in, S_h ** 2)
+    return d, LY.webs(layout, LY.square_side(r_in), S_h, d, rot=rot)[1]
 
 
 def size_hot_zone(st, P_rated, duration_hr, A_hcav, layout='checkerboard'):
@@ -332,8 +330,7 @@ def size_hot_zone(st, P_rated, duration_hr, A_hcav, layout='checkerboard'):
     lay = LY.plan(layout, int(math.ceil(P_rated / st.P_stick)))
     N, N_h = lay['N'], lay['N_h']
     E_req = P_rated * duration_hr * 3600.0
-    r_hc = math.sqrt(A_hcav / math.pi)
-    d = LY.spacing(layout, st.r_out, r_hc)
+    d = LY.spacing(layout, st.r_out, st.r_in, A_hcav)        # A_hcav: the heater cavity's plan area (square)
     D = LY.footprint(lay, d)
     A_hot = math.pi * D ** 2 / 4
     S = math.pi * st.r_in / 2.0

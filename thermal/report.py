@@ -4,7 +4,7 @@
     ...; FIGS.keep('pareto', 'caption')   # after each figure, before plt.show()
     write_report(LOG_DIR, dict(opt=..., opt_inputs=..., base_cfg=..., rows=..., best=..., ...))
 
-Writes <run dir>/report.docx (figures embedded), <run dir>/figures/*.png and
+Writes <run dir>/report_<SCENARIO>_<MW>MW_p<price>_<run date>.docx (figures embedded), <run dir>/figures/*.png and
 <run dir>/report_inputs.json (everything needed to rerun). Needs python-docx.
 """
 import datetime as _dt
@@ -435,7 +435,7 @@ def _variables(doc, b, opt):
         ('Block volume factor (sizing)', f"{b['volume_factor']:.3f} ({b['sizing_runs']} sizing runs, "
                                          f"{'converged' if b['sizing_converged'] else 'NOT converged'})"),
         ('Heater power (sized for charge_hr)', f"{h.get('P_heater', np.nan) / 1e3:,.0f} kW"),
-        ('Heater cavity (sized)', f"{b['heater_cavity_D'] * 1e3:.0f} mm dia (area ratio {b['heater_area_ratio']:.2f})"),
+        ('Heater cavity (sized)', f"{_hcav(b)} (perimeter-equivalent radius / element radius {b['heater_area_ratio']:.2f})"),
     ] + ([('Heater element (sized for that power)', f"{_heater_describe(h['element'])}; "
                                                     f"{b.get('m_heater_kg', np.nan):,.0f} kg graphite at "
                                                     f"${b.get('heater_per_kg', np.nan):.2f}/kg")]
@@ -451,7 +451,7 @@ def _design(doc, b):
         ('Stick cavity (equiv. radius) / analysis outer radius', f"{b['r_in']:.3f} m / {b['r_out']:.3f} m"),
         ('Shade', f"RGF, {d['shade_thickness'] / INCH:.3f} in thick, octagonal vanes, full block height"),
         ('Block height', f"{d['H_block']:.2f} m"),
-        ('Heater cavity', f"{b['heater_cavity_D'] * 1e3:.0f} mm dia"),
+        ('Heater cavity', _hcav(b)),
         ('Layout', _layout_text(b)),
         ('Stick-heater spacing', f"{b['pitch']:.3f} m"),
         ('Graphite walls', ', '.join(f"{k} {v * 1e3:.0f} mm" for k, v in b['webs'].items())),
@@ -588,7 +588,7 @@ def _heaters(doc, b, ctx, out_dir):
         ('Heaters', f"{N} for {b['N_ps']} sticks ({b.get('layout', 'checkerboard')} layout; each heater charges "
                     f"{b.get('heater_cell_graphite_ratio', 1.0):.2f} of a stick cell's graphite)"),
         ('Power each (sized for charge_hr)', f"{hs.get('P_heater', np.nan) / 1e3:,.0f} kW; charge {b['t_charge_hr']:.1f} h"),
-        ('Cavity', f"{b['heater_cavity_D'] * 1e3:.0f} mm dia (cavity / element radius {b['heater_area_ratio']:.2f})"
+        ('Cavity', f"{_hcav(b)} (perimeter-equivalent radius / element radius {b['heater_area_ratio']:.2f})"
                    + (f"; minimum heater-wall gap {hs['min_gap'] * 1e3:.0f} mm" if hs.get('min_gap') else '')
                    + (f" (arc clearance {el.get('V', 0):g} V / {opt['geometry'].get('heater_arc_V_per_in', 7.5):g} V/in)"
                       if hs.get('min_gap') and opt['geometry'].get('heater_min_gap') is None else '')),
@@ -827,8 +827,7 @@ def _voltage_study(doc, vs, opt):
         (f"  vs {vs[0]['V']:.0f} V", lambda r, c: f"{(r['lifetime_cost'] - ref['lifetime_cost']) / 1e3:+,.0f} k$"),
         ('heater power / charge time', lambda r, c: f"{r['heater']['P_heater'] / 1e3:.0f} kW / {r['t_charge_hr']:.1f} h"),
         ('heater peak temperature', lambda r, c: f"{r['heater']['T_heater_max'] - C2K:.0f} C"),
-        ('min heater-wall gap / cavity', lambda r, c: f"{r['heater']['min_gap'] * 1e3:.0f} mm / "
-                                                    f"{r['heater_cavity_D'] * 1e3:.0f} mm"),
+        ('min heater-wall gap / cavity', lambda r, c: f"{r['heater']['min_gap'] * 1e3:.0f} mm / " + _hcav(r)),
         ('min graphite wall between cavities', lambda r, c: f"{r['min_wall'] * 1e3:.0f} mm"),
         ('element tube OD x wall', lambda r, c: f"{el(r)['D'] * 1e3:.0f} x {el(r)['t'] * 1e3:.1f} mm"),
         ('element R / current', lambda r, c: f"{el(r)['R'] * 1e3:.1f} mOhm / {el(r)['I'] / 1e3:.2f} kA"),
@@ -944,6 +943,71 @@ def apply_scenario_safe(opt):
         return apply_scenario(merge(OPT_DEFAULTS, opt))
     except Exception:                                # noqa: BLE001
         return opt
+
+
+def _hcav(r):
+    """Heater cavity of a design record: '<side> mm square' (round cavities in runs before 2026-12-01: '<D> mm dia')."""
+    if r.get('heater_cavity_side'):
+        return f"{r['heater_cavity_side'] * 1e3:.0f} mm square"
+    return f"{r['heater_cavity_D'] * 1e3:.0f} mm dia (round: run before the square heater cavities)"
+
+
+def _plan2d(doc, p2, out_dir, opt):
+    """2-D plan-view conduction of the optimum's full cycle (thermal/plan2d.py)."""
+    from . import plan2d as P2
+    i = p2['info']
+    cap = float((opt.get('geometry') or {}).get('T_cap_C', 2500.0))
+    doc.para(f"The 1-D model treats each cell's graphite as a ring around a round cavity, so it cannot show how "
+             f"evenly the graphite between the square cavities heats and cools, or whether their orientation "
+             f"matters. This section solves transient conduction across one repeating cell of the "
+             f"{i['pattern']} lattice (periodic: a cell deep inside the plant; square stick cavities "
+             f"{i['S_cav'] * 1e3:.0f} mm and heater cavities {i['S_hcav'] * 1e3:.0f} mm, turned together), averaged "
+             f"over the block height and driven by the heat flows of the full-cycle run above. The stick takes the "
+             f"1-D model's heat by radiation from its cavity wall to the shade-vane octagon, the heater element "
+             f"puts the 1-D heater's heat in the same way: each wall face exchanges in proportion to its view of "
+             f"the body (exact 2-D view factors, so corners see less than face centres) and to T^4, at the body "
+             f"temperature that carries exactly the 1-D heat. The roof and floor losses are uniform sinks, and the "
+             f"walls of each cavity exchange heat across it with the part of their view that is other wall "
+             f"(h {i['h_rad']:,.0f} W/m2K at {i['T_ref_C']:.0f} C). One-way: the 1-D run is not corrected. Cell size "
+             f"{list(p2['cases'].values())[0]['metrics']['dx'] * 1e3:.0f} mm, {i['dt']:g} s steps, {i['n_cycles']} "
+             f"cycles (the last shown).")
+    rows = []
+    for rot, c in p2['cases'].items():
+        mt = c['metrics']
+        rows.append([f"{rot:g} deg" + (' (as built)' if abs(rot - i['rot_layout']) < 1e-6 else ''),
+                     f"{min(mt['webs'].values()) * 1e3:.0f}", f"{mt['dT_end_charge']:.0f}",
+                     f"{mt['dT_discharge_mean']:.0f}", f"{mt['dT_max']:.0f}", f"{mt['T_peak']:.0f}",
+                     f"{mt['stick_wall_min_end']:.0f} ({mt['stick_wall_spread_end']:.0f})"])
+    doc.table(['cavities', 'thinnest wall [mm]', 'spread end of charge [K]', 'spread through discharge [K]',
+               'largest spread [K]', 'hottest graphite [C]', 'stick wall end of discharge, min (spread) [C]'], rows,
+              widths=[1.1, 0.8, 0.9, 1.0, 0.8, 0.9, 1.4], size=8)
+    c0 = list(p2['cases'].values())[0]['metrics']
+    peak = max(c['metrics']['T_peak'] for c in p2['cases'].values())
+    doc.bullets([
+        f"The hottest graphite is at the heater cavity wall at the end of charge: {peak:.0f} C, "
+        f"{peak - (i['T_start_C']):.0f} K above the block average at full charge ({i['T_start_C']:.0f} C). The "
+        f"optimizer limits the block average (T_max <= {cap:.0f} C), not this local peak. The heater element "
+        f"temperature that delivers the heat to these walls peaks at {c0['T_heater_implied_max']:.0f} C (1-D "
+        f"model {c0['T_heater_1d_max']:.0f} C).",
+        f"The 1-D cell at the end of discharge: block average {c0['one_d_T_avg_end']:.0f} C, cavity wall "
+        f"{c0['one_d_wall_end']:.0f} C; the 2-D cell's average {c0['mean_end_discharge']:.0f} C, its stick-cavity "
+        f"wall at least {c0['stick_wall_min_end']:.0f} C.",
+        f"Mean view factor from the cavity walls to the shade octagon {c0['F_stick_mean']:.2f}, to the heater "
+        f"element {c0['F_heater_mean']:.2f}. The lattice holds {c0['graphite_per_stick_m2']:.2f} m2 of graphite per "
+        f"stick (plan), the 1-D cell {c0['one_d_graphite_per_stick_m2']:.2f} m2 (staircase cavities on the grid; "
+        f"heat scaled x {c0['heat_scale_stick']:.3f} stick, x {c0['heat_scale_heater']:.3f} heater: the 1-D heater "
+        "cell has N_ps / N_h of a stick cell's graphite, the bulk lattice one) so the 2-D average follows the "
+        "1-D swing.",
+    ] + ([f"Animation of the cycle: {os.path.basename(p2['animation'])} in the run folder."] if p2.get('animation') else [])
+      + [n for c in p2['cases'].values() for n in c['metrics']['notes']])
+    doc.figure(_png(P2.plot_maps(p2), out_dir, 'plan2d_maps'),
+               "Graphite temperature across one periodic cell of the lattice at the end of charge and of discharge "
+               "(last cycle), for each cavity orientation; shared colour scale per column. Solid squares: stick "
+               "cavities with the shade-vane octagon; dashed: heater cavities with the element.", 'Plan view')
+    doc.figure(_png(P2.plot_series(p2), out_dir, 'plan2d_series'),
+               "Over the last cycle: graphite average with its min-max band and the stick-cavity wall minimum "
+               "(left; dotted / dash-dot: the 1-D cell's block average and cavity wall), and the spreads "
+               "max - min (right).", 'Plan view over the cycle')
 
 
 def _png(fig, out_dir, fname):
@@ -1298,13 +1362,28 @@ def _model_settings(doc, cfg, src=None):
 # --------------------------------------------------------------------------
 # Report
 # --------------------------------------------------------------------------
+def report_filename(opt, out_dir=None):
+    """report_<SCENARIO>_<MW>MW_p<price>_<YYYYMMDD>.docx, e.g. report_NOAK_25MW_p250_20261201.docx. The date
+    is the run's (its folder name starts with YYYYMMDD_), else today; no cost scenario -> 'custom'."""
+    import re
+    from . import optimize as O
+    sc = O.scenario_name(apply_scenario_safe(opt))
+    mw = float(opt.get('P_rated') or O.OPT_DEFAULTS['P_rated']) / 1e6
+    price = float((opt.get('economics') or {}).get('elec_price') or 0.0)
+    m = re.match(r'(\d{8})_', os.path.basename(os.path.normpath(str(out_dir or ''))))
+    date = m.group(1) if m else _dt.datetime.now().strftime('%Y%m%d')
+    label = {'pilot': 'Pilot', 'foak': 'FOAK', 'noak': 'NOAK'}.get(sc, sc or 'custom')
+    return f"report_{label}_{mw:g}MW_p{price:.0f}_{date}.docx"
+
+
 def write_report(out_dir, ctx):
     """ctx keys: opt, opt_inputs, base_cfg, rows, best, figs (FigureStore), run (dict of DE
     settings), de (scipy result or None), verified [(screening row, detailed res)], cycle
     (thermal.cycle result or None), yaml_path, notebook; lead_detail (heater_leads.lead_for_design of
     best[0]; optimized here when missing or for another design and the run modelled the leads, with
     lead_inputs / lead_table_settings = the notebook's LEAD_INPUTS / LEAD_TABLE), volt_study (list of
-    heater_leads.voltage_case results: heater supply voltage section). -> path of report.docx"""
+    heater_leads.voltage_case results: heater supply voltage section). -> path of the report
+    (report_filename: report_<SCENARIO>_<MW>MW_p<price>_<run date>.docx)"""
     from . import optimize as O
     os.makedirs(out_dir, exist_ok=True)
     opt, rows, best = ctx['opt'], ctx.get('rows') or [], ctx.get('best') or []
@@ -1380,6 +1459,9 @@ def write_report(out_dir, ctx):
                          "accounting was added to thermal/cycle.py, or without the lead table): its efficiency is "
                          "higher than the optimizer's for that reason too. Re-run the full-cycle cell.", color=WARN)
             _cycle(doc, cy)
+        if ctx.get('plan2d'):
+            doc.h1(f"{next(sec)}. Plan-view temperature distribution (2-D)")
+            _plan2d(doc, ctx['plan2d'], out_dir, opt)
         doc.h1(f"{next(sec)}. Round-trip efficiency vs cell efficiency")
         _cell_efficiency(doc, b, cy, rows, cy.cfg if cy is not None else ctx['base_cfg'], out_dir,
                          fixed=(opt.get('cells') or {}).get('efficiency'))
@@ -1415,13 +1497,14 @@ def write_report(out_dir, ctx):
         doc.h1('Appendix: optimum, full text summary')
         doc.mono(O.summary(best[0]))
 
-    path = os.path.join(out_dir, 'report.docx')
+    path = os.path.join(out_dir, report_filename(opt, out_dir))
     try:
         doc.save(path)
-    except PermissionError:                     # report.docx open in Word: save beside it
-        path = os.path.join(out_dir, f"report_{_dt.datetime.now():%Y%m%d_%H%M%S}.docx")
+    except PermissionError:                     # the report is open in Word: save beside it
+        locked = os.path.basename(path)
+        path = path[:-len('.docx')] + f"_{_dt.datetime.now():%H%M%S}.docx"
         doc.save(path)
-        print(f"report.docx is open (locked by Word?); saved as {os.path.basename(path)} instead")
+        print(f"{locked} is open (locked by Word?); saved as {os.path.basename(path)} instead")
     with open(os.path.join(out_dir, 'report_inputs.json'), 'w', encoding='utf-8') as fh:
         json.dump(dict(generated=now, code=_git(), run=run, opt=opt, opt_inputs=ctx.get('opt_inputs'),
                        base_yaml=ctx['base_cfg'], best=best[0] if best else None), fh, indent=1, default=str)

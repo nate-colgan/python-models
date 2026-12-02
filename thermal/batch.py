@@ -11,7 +11,8 @@ rating per scenario from settings['rated_MW'], else OPT_INPUTS['P_rated']):
   4. results: best designs, Pareto / capex figure, variable scatter, cell-flux band of the optimum
   5. detailed-settings check of the top n_verify designs
   6. full charge-hold-discharge cycle of the optimum at detailed settings (+ layout, time-series and
-     loss figures)
+     loss figures); then, with run_2D_thermal_distribution, the 2-D plan-view conduction of that cycle
+     (thermal/plan2d.py)
   7. full lead optimization of the optimum's heater leads (heater_leads.lead_for_design)
   8. run report (report.write_report) in the run folder
 Each step after the optimizer run is guarded: a failure is logged and the case goes on to the
@@ -47,6 +48,12 @@ SETTINGS_DEFAULTS = dict(
     cycle_hr=168.0,               # full-cycle check: cycle length [h]
     detailed_fidelity=None,       # fidelity of the verify and full-cycle steps; None = O.DETAILED
     run_cycle=True, run_lead_detail=True, run_verify=True,
+    # 2-D plan-view conduction of the optimum's full cycle (thermal/plan2d.py; needs run_cycle): ~5-10 s
+    # per cavity orientation (the layout's and 45 deg away)
+    run_2D_thermal_distribution=True,
+    # also an animation of its last cycle (frame every 0.1 h, both orientations; ~2-3 min, ~10 MB GIF or a
+    # small MP4 with ffmpeg / imageio-ffmpeg) in the run folder: plan2d_<scenario>_<MW>MW_p<price>_<date>
+    plan2d_animation=False,
     yaml_path='tinless_optim_input.yaml', notebook='tinless system optimizer.ipynb',
 )
 
@@ -291,6 +298,22 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
             return c
         cy = step('full cycle of the optimum (detailed)', cycle)
 
+    # 6b. 2-D plan-view temperature distribution of that cycle
+    plan2d = None
+    if cy is not None and st.get('run_2D_thermal_distribution'):
+        from . import plan2d as P2
+        anim = bool(st.get('plan2d_animation'))
+        plan2d = step('2-D plan-view temperature distribution',
+                      lambda: P2.run_plan2d(cy, frame_dt_h=0.1 if anim else None, verbose=False))
+        if plan2d:
+            for ln in P2.summary(plan2d).splitlines():
+                _say(log, f"[{name}] {ln}")
+            if anim:
+                base = os.path.join(log_dir, R.report_filename(opt, log_dir).replace('report_', 'plan2d_')[:-5])
+                plan2d['animation'] = step('2-D animation', lambda: P2.animate(plan2d, base + '.mp4'))
+                for c_ in plan2d['cases'].values():            # frames are large: not kept in memory
+                    c_.pop('frames', None)
+
     # 7. heater leads of the optimum
     lead_detail = None
     if st['run_lead_detail'] and O.lead_table(opt) is not None:
@@ -307,7 +330,7 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
             opt=opt, opt_inputs=inputs, base_cfg=base_cfg, rows=rows, best=best, figs=figs,
             run=dict(RUN_DE=True, WORKERS=st['workers'], POPSIZE=st['popsize'], MAXITER=st['maxiter'], SEED=st['seed'],
                      BATCH_CASE=name),
-            de=de, verified=verified or None, cycle=cy, lead_detail=lead_detail, lead_inputs=lead_inputs,
+            de=de, verified=verified or None, cycle=cy, plan2d=plan2d, lead_detail=lead_detail, lead_inputs=lead_inputs,
             lead_table_settings=lead_table, yaml_path=st['yaml_path'], notebook=st['notebook']))
     out['report'] = step('report', report)
     b = best[0]

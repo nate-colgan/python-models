@@ -255,6 +255,23 @@ The documentation predates these changes. Several of its "Items to review" are n
   - `optimize.supply_voltage` / `case_cfg` apply it in `design_cfg`, the lead context, the lead-table points and the table cache key. It reaches the element sizing, the lead current I = P/V and the arc-clearance gap (100 V gives 13.3 in, 339 mm).
   - The voltage study sets `heater.voltage_override`, which wins over the scenario value.
   - Pilot runs are unchanged, since the YAML was already 60 V. Every NOAK/FOAK run before 2026-12-01 used 60 V.
+- **Square heater cavities (Nate, 2026-12-01).**
+  - Heater cavities are squares aligned with the stick squares, both turned by the rotation with the thickest thinnest wall (every pattern, including the checkerboard; that's usually 0° now, faces facing).
+  - Minimum heater cavity: side 2(r_h + arc gap), with the gap at the face centres. The 1-D heater cell uses the perimeter-equivalent radius 4(r_h + gap)/π.
+  - `A_hcav` is the square's plan area.
+  - The spacing now uses the true areas: k d² = π(r_out² − r_in²) + S² + ρ S_h². The lattice graphite therefore equals the 1-D stick cell graphite; before this, ~10% more graphite was costed than stored.
+  - Reports show the heater cavity as "<side> mm square". Older runs show "mm dia (round)".
+  - Any run before this change needs a rerun to reflect it.
+- **2-D plan-view conduction (`thermal/plan2d.py`, 2026-12-01).**
+  - Runs once on the optimum's detailed full cycle; the switch is `RUN_2D_THERMAL_DISTRIBUTION` in `opt_cycle` and the batch setting `run_2D_thermal_distribution` (default on). It adds a report section.
+  - Model: one periodic lattice cell, depth-averaged, transient, linear (backward Euler, splu once per phase), driven one-way by the 1-D stick/heater heat histories. The cavity walls exchange radiation through a well-mixed cavity mean. Heat flows are scaled so the 2-D mean follows the 1-D swing (`match_1d_swing`).
+  - Cost: ~6 s per orientation at 40 mm cells (NOAK 25 MW, 5k cells); 20 mm takes ~40 s and changes spreads by under 3%.
+  - NOAK 25 MW $250 optimum (checkerboard) results:
+    - graphite spread ~212 K at the end of charge, set by the heater cavities and the same for both orientations;
+    - ~110 K (45°) vs ~118 K (0°) through discharge; 71 vs 81 K at the end of discharge;
+    - the hold evens it out completely;
+    - hottest graphite 2391 °C at the heater wall vs a 2218 °C block average (T_cap limits the average only);
+    - the lattice holds 11% more graphite per stick than the 1-D cell.
 - **Removed features (Nate, 2026-12-01).**
   - Removed: shade W foil (`shade.outer_foil`), `shade.num_conduction_layers`, the tinless block outer-wall loss (`block_heat_loss_bool`, `T_sur`, `storage.th_ins`), and the rod heater (`heater.type: rod`, `heater.side_len`).
   - The tube element is the only heater, so `heater.type` can be omitted. `TinlessSimulation` no longer takes these arguments.

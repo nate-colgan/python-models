@@ -113,49 +113,25 @@ def _plant_tank(ctx):
 def _fig_plan(r_in, r_out, r_hc, label):
     import matplotlib.pyplot as plt
     from matplotlib.patches import Circle, Polygon, Rectangle
-    p, webs = tk.cavity_webs(r_in, r_out, r_hc, rotated=True)
-    S = math.pi * r_in / 2
+    from . import layout as LY
+    S, S_h = LY.square_side(r_in), LY.square_side(r_hc)
+    p = LY.spacing('checkerboard', r_out, r_in, S_h ** 2)
+    rot, webs = LY.webs('checkerboard', S, S_h, p)
     fig, ax = plt.subplots(figsize=(7.6, 5.0))
     n = 4
     ax.add_patch(Rectangle((-0.5 * p, -0.5 * p), n * p, n * p, fc='#b3b3b3', ec='none'))
     for i in range(n):
         for j in range(n):
-            x, y = i * p, j * p
+            xy = np.array([i * p, j * p])
             if (i + j) % 2 == 0:
-                h = S / math.sqrt(2)
-                ax.add_patch(Polygon([(x + h, y), (x, y + h), (x - h, y), (x, y - h)], fc='white', ec='#1f3f8f', lw=1))
-                g = 0.12 * S
-                ax.add_patch(Polygon([(x + g, y), (x, y + g), (x - g, y), (x, y - g)], fc='#3a6fc4', ec='none'))
+                ax.add_patch(Polygon(LY._square(S, rot) + xy, fc='white', ec='#1f3f8f', lw=1))
+                ax.add_patch(Polygon(LY._square(0.17 * S, rot) + xy, fc='#3a6fc4', ec='none'))
             else:
-                ax.add_patch(Circle((x, y), r_hc, fc='white', ec='#8f1f1f', lw=1))
-                ax.add_patch(Circle((x, y), 0.25 * r_hc, fc='#d43c2c', ec='none'))
-    xs, ys = 1 * p, 1 * p                                    # a stick
-    ax.add_patch(Circle((xs, ys), r_out, fc='none', ec='#1f3f8f', ls='--', lw=1))
-    kw = dict(arrowstyle='<->', lw=1.1, color='#B5520A', shrinkA=0, shrinkB=0)
-    tag = dict(fontsize=8, color='#B5520A', ha='center', va='center', fontweight='bold',
-               bbox=dict(boxstyle='circle,pad=0.15', fc='white', ec='#B5520A', lw=0.6))
-    # (1) pitch, below the stick-heater pair
-    yb = ys - 0.38 * p
-    ax.annotate('', xy=(xs + p, yb), xytext=(xs, yb), arrowprops=dict(arrowstyle='<->', lw=0.9))
-    ax.plot([xs, xs], [yb - 0.05 * p, ys - S / math.sqrt(2) * 0.2], color='k', lw=0.4, ls=':')
-    ax.plot([xs + p, xs + p], [yb - 0.05 * p, ys - r_hc], color='k', lw=0.4, ls=':')
-    ax.text(xs + 0.5 * p, yb - 0.08 * p, 'p', fontsize=9, ha='center', va='top',
-            bbox=dict(fc='white', ec='none', pad=0.5))
-    # (2) stick-heater wall: square corner -> heater circle
-    a, b = xs + S / math.sqrt(2), xs + p - r_hc
-    ax.annotate('', xy=(b, ys), xytext=(a, ys), arrowprops=kw)
-    ax.text(0.5 * (a + b), ys + 0.13 * p, '1', **tag)
-    # (3) stick-stick wall: face midpoint -> diagonal neighbour's face midpoint
-    d = S / 2 / math.sqrt(2)
-    pa, pb = (xs + d, ys + d), (xs + p - d, ys + p - d)
-    ax.annotate('', xy=pb, xytext=pa, arrowprops=kw)
-    ax.text(0.5 * (pa[0] + pb[0]) - 0.12 * p, 0.5 * (pa[1] + pb[1]) + 0.12 * p, '2', **tag)
-    # (4) heater-heater wall along the diagonal
-    hx, hy = 2 * p, 1 * p
-    e = r_hc / math.sqrt(2)
-    qa, qb = (hx + e, hy + e), (hx + p - e, hy + p - e)
-    ax.annotate('', xy=qb, xytext=qa, arrowprops=kw)
-    ax.text(0.5 * (qa[0] + qb[0]) + 0.12 * p, 0.5 * (qa[1] + qb[1]) - 0.12 * p, '3', **tag)
+                ax.add_patch(Polygon(LY._square(S_h, rot) + xy, fc='white', ec='#8f1f1f', lw=1))
+                ax.add_patch(Circle(xy, 0.12 * S_h, fc='#d43c2c', ec='none'))
+    ax.add_patch(Circle((p, p), r_out, fc='none', ec='#1f3f8f', ls='--', lw=1))
+    ax.annotate('', xy=(2 * p, 0.62 * p), xytext=(p, 0.62 * p), arrowprops=dict(arrowstyle='<->', lw=0.9))
+    ax.text(1.5 * p, 0.58 * p, 'p', fontsize=9, ha='center', va='top', bbox=dict(fc='white', ec='none', pad=0.5))
     ax.set_xlim(-0.55 * p, (n - 0.45) * p)
     ax.set_ylim(-0.55 * p, (n - 0.45) * p)
     ax.set_aspect('equal')
@@ -163,7 +139,9 @@ def _fig_plan(r_in, r_out, r_hc, label):
     ax.set_ylabel('m')
     txt = (f"p = {p:.2f} m  (stick-heater centres)\n"
            f"S = {S:.2f} m  (stick cavity side)\n"
-           f"r_hc = {r_hc:.2f} m,  r_out = {r_out:.2f} m\n\n"
+           f"S_h = {S_h:.2f} m  (heater cavity side)\n"
+           f"turned {rot:g} deg (thickest thinnest wall)\n"
+           f"r_out = {r_out:.2f} m\n\n"
            f"(1) stick-heater wall  {webs['stick-heater'] * 1e3:.0f} mm\n"
            f"(2) stick-stick wall   {webs['stick-stick'] * 1e3:.0f} mm\n"
            f"(3) heater-heater wall {webs['heater-heater'] * 1e3:.0f} mm\n\n"
@@ -628,7 +606,8 @@ def sec_tank(doc, ctx):
         "an electricity loss (fallback 0.45 if E_rad = 0).",
         "Histories T_avg(t) (block volume mean), T_top(t) and T_bot(t) (radially area-weighted means of the top and "
         "bottom axial rings). These come from snapshots every 600 s, interpolated onto the solver steps.",
-        "Heater cavity area A_hcav = pi r_hc^2 (from the heater element radius and area_ratio, or the optimizer's heater "
+        "Heater cavity area A_hcav = (pi r_hc / 2)^2: a square of side pi r_hc / 2, r_hc the heater cell's "
+        "perimeter-equivalent radius (from the heater element radius and area_ratio, or the optimizer's heater "
         "search). E_sink is the roof + floor sink energy removed during the run (section 5.7).",
     ])
     from . import layout as LY
@@ -669,14 +648,15 @@ def sec_tank(doc, ctx):
           "heater search with a provisional heater (optimize.plant_counts) and repeats the search once if the "
           "searched cavity changes them. Hung equipment for the foundation: hung_kg_per_pair x (N_ps + N_h) / 2.")
     doc.p("Graphite walls between cavities (tank.cavity_webs -> layout.webs; the optimizer constraint is min wall "
-          ">= geometry.min_wall). The stick cavity is a square of side S, whose perimeter equals that of the r_in "
-          "circle; the heater cavity a circle of radius r_hc. Checkerboard: squares turned 45 deg, corners to the "
-          "heaters and faces to the diagonal stick neighbours:")
-    doc.eq(r'S = \pi r_{in}/2,\quad w_{sh} = d - S/\sqrt{2} - r_{hc},\quad w_{ss} = \sqrt{2}\,d - S,'
-           r'\quad w_{hh} = \sqrt{2}\,d - 2 r_{hc}')
-    doc.p("Hexagonal patterns: the square's rotation (0-90 deg in 0.5 deg steps) that gives the thickest thinnest "
-          "wall; walls from the exact point-to-square and square-to-square distances to the nearest neighbours of "
-          "each kind.")
+          ">= geometry.min_wall). Both cavities are squares (Nate 2026-12-01: heater cavities square too, aligned "
+          "with the stick cavities): sides S = pi r_in / 2 and S_h = pi r_hc / 2, each with the perimeter of its "
+          "1-D cell's circle, turned together by the rotation that gives the thickest thinnest wall (2 deg scan, "
+          "then 0.25 deg). On the checkerboard that is usually 0 deg, faces of stick and heater facing each other:")
+    doc.eq(r'w_{sh} = d - (S + S_h)/2,\quad w_{ss} = \sqrt{2}\,(d - S),\quad w_{hh} = \sqrt{2}\,(d - S_h)'
+           r'\qquad (45^\circ:\ w_{sh} = d - (S + S_h)/\sqrt{2},\ w_{ss} = \sqrt{2}\,d - S)')
+    doc.p("In general the walls are the exact square-to-square distances to the nearest neighbours of each kind. "
+          "The spacing counts the true areas: k d^2 = pi (r_out^2 - r_in^2) + S^2 + rho S_h^2, so the lattice holds "
+          "exactly the 1-D stick cell's graphite per stick.")
     if cy is not None:
         r_in, r_out, r_hc, lab = cy.m.r_in, cy.m.r_out, cy.hm.r_in, 'example design'
     elif ctx.get('top'):
@@ -686,14 +666,15 @@ def sec_tank(doc, ctx):
         r_in, r_out, r_hc, lab = 0.943, 1.512, 0.345, 'illustrative dimensions'
     fig, p_, webs = _fig_plan(r_in, r_out, r_hc, lab)
     doc.fig(fig, f"Checkerboard hot zone in plan, bulk ({lab}: r_in {r_in:.3f} m, r_out {r_out:.3f} m, r_hc {r_hc:.3f} m). "
-                 "Stick cavities (blue sticks) and heater cavities (red heaters) alternate on pitch p. The dashed "
-                 "circle is the stick cell's analysis annulus (area pi r_out^2), which overlaps its neighbours: it "
-                 "is an equal-area model, not a geometric boundary.", width=5.6, name='Figure 5.1')
-    sq = (math.pi - math.pi ** 2 / 4) * r_in ** 2 / (math.pi * (r_out ** 2 - r_in ** 2))
-    doc.review(f"Two different cavity areas are used. V_block subtracts a circular stick cavity, pi r_in^2, but "
-               f"cavity_webs and the layout use a square of equal perimeter, area pi^2 r_in^2/4 (21 % smaller). "
-               f"The real graphite per stick is therefore about {sq * 100:.0f} % more than the swing graphite "
-               f"modelled ({lab}). [confidence medium; effect a few % on the stored heat] (tank.size_hot_zone)")
+                 "Square stick cavities (blue sticks) and square heater cavities (red heaters) alternate on pitch p, "
+                 "turned together. The dashed circle is the stick cell's analysis annulus (area pi r_out^2), which "
+                 "overlaps its neighbours: it is an equal-area model, not a geometric boundary.", width=5.6,
+            name='Figure 5.1')
+    doc.p("The 1-D cells use round cavities with the squares' perimeters (so their wall areas, which set the "
+          "radiation, are right; their cavity areas are 27 % larger than the squares'). The spacing above uses the "
+          "true square areas together with the 1-D cell's graphite, so the plant's graphite equals what the "
+          "stick cells store (runs before 2026-12-01 used pi r_out^2 per stick and costed ~10 % more graphite "
+          "than they stored). The 2-D plan-view check (thermal/plan2d.py) resolves the square cavities directly.")
     doc.review("Perimeter graphite and heaters: the graphite outside the stick cells (around the perimeter heaters and "
                "the half-spacing ring) is costed and loaded but taken as held hot, not swung; the heater cell is the "
                "average heater (N_ps / N_h of a stick cell's graphite), so perimeter heaters, which charge less "
@@ -992,7 +973,8 @@ def sec_tank(doc, ctx):
     doc.fig(_fig_order(), "tank_system calculation order (tank.py:704-781).", width=5.6, name='Figure 5.8')
     doc.p("How the optimizer uses it (optimize.evaluate_design):")
     doc.nl([
-        "stick_from_run on the clean, shade-open-sized discharge; cavity_webs (rotated) -> minimum-wall constraint.",
+        "stick_from_run on the clean, shade-open-sized discharge; cavity_webs (square cavities, thickest-wall "
+        "rotation) -> minimum-wall constraint.",
         "Pass 1: tank_system with the searched heater cavity -> penalty_frac f_pen.",
         "AC stick: E_ac = E_stick,e (1 - f_pen) eta_out, P_stick = E_ac / t_dis. Pass 2: tank_system on it. This "
         "plant (N, geometry, columns, floor, costs, loss_fn) is used from here on.",
@@ -1054,8 +1036,8 @@ def alternatives(doc, ctx):
         "that has a fixed floor).",
         "losses(..., T_air=x) evaluates any loss state with another floor-air inlet; the design-day call uses "
         "T_air_design. The shell and roof always use T_amb.",
-        "cavity_webs(rotated=False): stick squares aligned with the grid (faces to the heaters). The optimizer and "
-        "cycle use rotated=True.",
+        "cavity_webs(..., rot=angle): the walls with both squares turned a fixed angle. The optimizer and cycle use "
+        "rot=None: the rotation with the thickest thinnest wall.",
         "tank_system_reference(cfg, D_hot, H_block, m_graphite, E_th, T_min, T_max): the plant with the hot zone "
         "given directly; the cycle average is a uniform linear sweep T_max -> T_min.",
         "calibrate_f3d(...): re-fits f_3D to an FEA bottom heat (defaults: the v3 point).",

@@ -148,8 +148,8 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
         say(f"WARNING: the heater at its cap ({hm.heater.max_power/1e3:,.0f} kW) needs "
             f"{ch['t_charge']/3600:.1f} h, more than charge_hr = {charge_hr:g} h")
     t_ch = ch['t_charge']
-    st = dataclasses.replace(st, A_hcav_default=np.pi * hm.r_in ** 2)    # heater cavity as run -> tank layout
-    pitch, webs = tk.cavity_webs(m.r_in, m.r_out, hm.r_in, rotated=True, layout=c['tank'].get('layout', 'checkerboard'))
+    st = dataclasses.replace(st, A_hcav_default=(np.pi * hm.r_in / 2) ** 2)   # square heater cavity as run -> layout
+    pitch, webs = tk.cavity_webs(m.r_in, m.r_out, hm.r_in, layout=c['tank'].get('layout', 'checkerboard'))
     if min(webs.values()) < opt['geometry']['min_wall']:
         say(f"WARNING: graphite wall {min(webs.values())*1e3:.0f} mm < {opt['geometry']['min_wall']*1e3:.0f} mm minimum "
             f"({', '.join(f'{k} {v*1e3:.0f}' for k, v in webs.items())} mm)")
@@ -249,7 +249,7 @@ def report(res):
          f"cavity Ø{2*res.hm.r_in*1e3:.0f} mm (area_ratio {res.hm.area_ratio:.2f}"
          f"{', searched' if res.heater_sizing is not None and res.heater_sizing['ok'] else ''})",
          f"Grid: pitch {res.pitch:.3f} m, graphite walls " + ', '.join(f"{k} {v*1e3:.0f}" for k, v in res.webs.items())
-         + " mm (stick cavities at 45 deg)",
+         + " mm (square cavities, the rotation with the thickest thinnest wall)",
          f"Plant: {res.N} sticks + {getattr(res, 'N_h', res.N)} heaters ({getattr(res, 'layout', 'checkerboard')}); block {res.T_min_C:.0f}-{res.T_max_C:.0f} C; cycle "
          f"{res.cycle_hr:.1f} h = charge {res.t_charge_hr:.1f} + hold {res.t_hold_hr:.1f} + discharge "
          f"{res.t_discharge_hr:.1f} h" + ('' if res.charge_done else '  (CHARGE INCOMPLETE)'),
@@ -299,10 +299,10 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
     (thermal/layout.py: checkerboard, hex6, honeycomb or hex3; stick-heater spacing d from the plan
     area per stick, as tank.size_hot_zone) in one continuous graphite matrix. Small plants
     (N_ps + N_h <= full_max) are drawn whole, with the hot-zone circle; larger ones as a window about
-    the centre about n spacings wide. Stick cavity square (side S = pi r_in / 2), turned `rot` deg
-    (None: the layout's: 45 deg on the checkerboard, the thickest-wall rotation on the hexagonal
-    patterns) with its liner, powerstick and the 8 octagonal shade vanes (closed solid, open dashed,
-    full block height); heater cavity round. The profile is the vertical section through a central
+    the centre about n spacings wide. Stick cavity square (side S = pi r_in / 2) with its liner,
+    powerstick and the 8 octagonal shade vanes (closed solid, open dashed, full block height); heater
+    cavity square (side pi r_hcav / 2) with the round element; both turned `rot` deg (None: the
+    rotation with the thickest thinnest wall). The profile is the vertical section through a central
     stick and its nearest heater (dotted in the plan). The analysis cells are overlaid dashed: the
     discharge model gives a stick its graphite as an annulus out to an adiabatic r_out, the charge
     model gives each heater N_ps / N_h of that. -> (fig, axes)"""
@@ -327,8 +327,9 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
     pat = getattr(res, 'layout', None) or cfg.get('tank', {}).get('layout', 'checkerboard')
     cl = getattr(res, 'cluster', None)
     N_ps, N_h = res.N, getattr(res, 'N_h', res.N)
-    d = LY.spacing(pat, m.r_out, r_hc)
-    rot, webs = LY.webs(pat, S, r_hc, d, rot=rot)
+    S_h = LY.square_side(r_hc)                                # square heater cavity
+    d = LY.spacing(pat, m.r_out, m.r_in, S_h ** 2)
+    rot, webs = LY.webs(pat, S, S_h, d, rot=rot)
     col = dict(graphite='#a6a6a6', cavity='white', liner='#c8a165', shade='#e8901c', stick='#3a6fc4',
                heater='#d43c2c', pad='#555555', cell_s='#1f3f8f', cell_h='#8f1f1f')
 
@@ -353,10 +354,10 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
         half = 0.5 * n * d
         lo_x, hi_x, lo_y, hi_y = -half, half + d, -half, half
         keep = lambda P, r: (P[:, 0] > lo_x - r) & (P[:, 0] < hi_x + r) & (P[:, 1] > lo_y - r) & (P[:, 1] < hi_y + r)
-        St, Ht = St[keep(St, S)], Ht[keep(Ht, r_hc)]
+        St, Ht = St[keep(St, S)], Ht[keep(Ht, S_h)]
 
     # stick-cavity contents as polygons about the stick centre, turned with the cavity
-    shapes = dict(cavity=_square(S, rot_t), stick=_square(ps, rot_t))
+    shapes = dict(cavity=_square(S, rot_t), stick=_square(ps, rot_t), hcavity=_square(S_h, rot_t))
     if liner:
         shapes.update(liner_o=_square(liner, rot_t), liner_i=_square(liner - 2 * t_l, rot_t))
     vanes, t_vane = None, None
@@ -397,7 +398,7 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
             ap.add_patch(Polygon(shapes['liner_i'] + xy, fc=col['cavity'], ec='none', zorder=3))
         ap.add_patch(Polygon(shapes['stick'] + xy, fc=col['stick'], ec='k', lw=.5, zorder=4))
     for xy in Ht:
-        ap.add_patch(Circle(xy, r_hc, fc=col['cavity'], ec='k', lw=.6, zorder=1))
+        ap.add_patch(Polygon(shapes['hcavity'] + xy, fc=col['cavity'], ec='k', lw=.6, zorder=1))
         ap.add_patch(Circle(xy, hs / 2, fc=col['heater'], ec='k', lw=.5, zorder=4))
     ap.add_patch(Circle((0, 0), m.r_out, fc='none', ec=col['cell_s'], ls='--', lw=1.6, zorder=5))
     ap.add_patch(Circle((d, 0), hm.r_out, fc='none', ec=col['cell_h'], ls='--', lw=1.6, zorder=5))
@@ -432,7 +433,8 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
         a, b = _cut(shapes['stick'])
         ax.add_patch(Rectangle((x + a, z_act), b - a, L, fc=col['stick'], ec='k', lw=.5, zorder=4))
     for x, _ in on(Ht):
-        ax.add_patch(Rectangle((x - r_hc, 0), 2 * r_hc, H, fc=col['cavity'], ec='k', lw=.6, zorder=1))
+        a, b = _cut(shapes['hcavity'])
+        ax.add_patch(Rectangle((x + a, 0), b - a, H, fc=col['cavity'], ec='k', lw=.6, zorder=1))
         ax.add_patch(Rectangle((x - hs / 2, 0), hs, H, fc=col['heater'], ec='k', lw=.5, zorder=4))
     for xc, ro, c in ((0.0, m.r_out, col['cell_s']), (d, hm.r_out, col['cell_h'])):
         for s in (-1, 1):

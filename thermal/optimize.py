@@ -485,7 +485,8 @@ def _charge(m, cfg, ar, end_hr, dt_scale, P=None, sink_obj=None):
 
 
 def heater_gap(opt, cfg):
-    """Minimum radial clearance heater -> cavity wall [m]: geometry.heater_min_gap if it is a number,
+    """Minimum clearance heater element -> cavity wall [m] (at the square cavity's face centres, the
+    closest points): geometry.heater_min_gap if it is a number,
     else the arcing clearance of the heater supply voltage, V / heater_arc_V_per_in (7.5 V/in: 60 V ->
     8 in = 0.203 m), V = YAML heater.voltage."""
     g = opt['geometry']
@@ -500,7 +501,8 @@ def heater_gap(opt, cfg):
 def heater_search(m, cfg, opt):
     """Heater power and cavity for t_charge <= charge_hr. The power cap is YAML
     heater.max_power_per_m x heater length (= block height).
-      - cavity at its minimum (radius = element radius + heater_gap: the arc clearance of the
+      - cavity at its minimum (a square of side 2 (element radius + heater_gap), the gap at its face
+        centres; the 1-D heater cell uses its perimeter-equivalent radius 4 (r_h + gap) / pi; the gap is the arc clearance of the
         heater voltage, or a fixed geometry.heater_min_gap) meets the target at the cap: the heater
         power is cut to the smallest that still meets it (electrics costed on that);
       - otherwise the cavity grows at the cap: smallest area_ratio that meets it.
@@ -516,9 +518,9 @@ def heater_search(m, cfg, opt):
     gap = heater_gap(opt, cfg)
     sink_obj = tk.cell_loss_sink(m, cfg['tank'])   # roof / floor sink, once per search (all charges)
 
-    def ar_min(P):                       # cavity at the minimum heater gap, element sized for P
+    def ar_min(P):                       # square cavity at the minimum heater gap, element sized for P
         r = heater_element(h, m.H_block, T_lo, P=P)['r_h']
-        return (r + gap) / r
+        return 4.0 * (r + gap) / (math.pi * r)     # side 2 (r + gap) -> equivalent radius 2 side / pi
 
     if h['max_temperature'] <= m.T_max + 1.0:
         return dict(ok=False, violation=(m.T_max + 1.0 - h['max_temperature']) / 100.0,
@@ -650,7 +652,7 @@ def plant_counts(st, m, cfg, opt, n_iter=4):
     for _ in range(n_iter):
         P0 = min(st.E_stick_th * ratio / (opt['charge_hr'] * 3600), heater_max_power(h, m.H_block))
         r_h = heater_element(h, m.H_block, float(m.T_min), P=P0)['r_h']
-        _, tank, _ = _plant(dataclasses.replace(st, A_hcav_default=math.pi * (r_h + gap) ** 2), cfg, eo)
+        _, tank, _ = _plant(dataclasses.replace(st, A_hcav_default=(2.0 * (r_h + gap)) ** 2), cfg, eo)   # square
         new = (tank.hz.N_ps, tank.hz.N_h)
         if new == counts:
             break
@@ -760,7 +762,7 @@ def evaluate_design(d, base_cfg, opt):
             hs = heater_search(m0, cfg, opt)
             if not hs['ok']:
                 break
-            st_f = dataclasses.replace(st_f, A_hcav_default=math.pi * hs['r_cav'] ** 2)   # searched cavity
+            st_f = dataclasses.replace(st_f, A_hcav_default=(math.pi * hs['r_cav'] / 2) ** 2)   # searched (square)
             _, tank, pf = _plant(st_f, cfg, eo)
             if (tank.hz.N_ps, tank.hz.N_h) == counts:
                 break
@@ -776,7 +778,7 @@ def evaluate_design(d, base_cfg, opt):
         hz, geo, c = tank.hz, tank.geo, tank.cfg
         N, N_h = hz.N_ps, hz.N_h
         # graphite walls between neighbouring cavities of the layout
-        pitch, webs = tk.cavity_webs(m.r_in, m.r_out, hs['r_cav'], rotated=True, layout=hz.layout)
+        pitch, webs = tk.cavity_webs(m.r_in, m.r_out, hs['r_cav'], layout=hz.layout)
         out.update(pitch=pitch, webs=webs, min_wall=min(webs.values()), layout_tier=hz.cluster['tier'],
                    layout_group=hz.cluster['group'])
         if out['min_wall'] < g['min_wall']:
@@ -915,7 +917,7 @@ def evaluate_design(d, base_cfg, opt):
             P_stick_fresh_kW=st_f.P_stick / 1e3, t_discharge_hr=t_dis_f, t_discharge_deg_hr=t_dis_d,
             m_heater_kg=m_heater, heater_per_kg=heater_per_kg, heater_cost_each=hc['total'],
             heater_cost_parts=hc['parts'], cost_scenario=scenario_name(opt),
-            t_charge_hr=hs['t_charge'], t_hold_hr=t_hold, heater_area_ratio=hs['ar'], heater_cavity_D=2 * hs['r_cav'],
+            t_charge_hr=hs['t_charge'], t_hold_hr=t_hold, heater_area_ratio=hs['ar'], heater_cavity_D=2 * hs['r_cav'], heater_cavity_side=math.pi * hs['r_cav'] / 2,
             side_edge_frac=pf, loss_pct_day=tank.loss_cycle['Q_total'] * 86400 / hz.E_th * 100,
             Q_rej_peak_kW=Q_rej_peak / 1e3, inverter_kW=inv_kW, interconnect_kW=ic_kW, P_charge_ac_kW=P_chg_ac / 1e3,
             T_floor_max_C=fl['T_floor_max'], T_floor_col_C=fl['T_floor_col'], v_air=c['floor']['v_air'],
@@ -1282,7 +1284,7 @@ def summary(res):
     L += [
         f"Plant: {res['N_ps']} sticks + {res.get('N_h', res['N_ps'])} heaters ({res.get('layout', 'checkerboard')}), hot zone {res['D_hot']:.1f} m, tank {res['D_tank']:.1f} x {res['H_tank']:.1f} m; "
         f"block r {res['r_in']:.3f}-{res['r_out']:.3f} m, T {res['T_min_C']:.0f}-{d['T_max_C']:.0f} C (shade-open sizing: "
-        f"volume x{res['volume_factor']:.3f}, {res['sizing_runs']} runs{'' if res['sizing_converged'] else ', NOT converged'}); heater {res['heater'].get('P_heater', 0)/1e3:,.0f} kW, cavity {res['heater_cavity_D']*1e3:.0f} mm "
+        f"volume x{res['volume_factor']:.3f}, {res['sizing_runs']} runs{'' if res['sizing_converged'] else ', NOT converged'}); heater {res['heater'].get('P_heater', 0)/1e3:,.0f} kW, cavity {res.get('heater_cavity_side', res['heater_cavity_D'])*1e3:.0f} mm square "
         f"(area_ratio {res['heater_area_ratio']:.2f})"
         + (f"; element {describe_heater(h['element'])}, {res.get('m_heater_kg', np.nan):,.0f} kg" if h.get('element') else ''),
         f"Layout: stick-heater spacing {res['pitch']:.3f} m, graphite walls " + ', '.join(f"{k} {v*1e3:.0f}" for k, v in res['webs'].items())
