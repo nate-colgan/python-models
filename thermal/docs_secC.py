@@ -119,7 +119,7 @@ def _sec_heater(doc, cfg, opt, cy):
     P_cap = heater_max_power(h, H)
     _FIG['n'] = 0
     doc.h2('4.6 Heater and the charge cell')
-    doc.p("Charging is modelled on a separate cell: one resistive heater in its own round cavity in the "
+    doc.p("Charging is modeled on a separate cell: one resistive heater in its own round cavity in the "
           "graphite. The layout (section 5.1) has N_h heaters for N_ps sticks, and the heaters charge the stick "
           "cells' graphite, so the heater cell holds N_ps / N_h of a stick cell's graphite "
           "(heater.cell_graphite_ratio): the charge and the discharge describe the same material from the point of "
@@ -138,7 +138,7 @@ def _sec_heater(doc, cfg, opt, cy):
         f"({_ref('build.py', 'storage.set_axial_mesh(st.axial_edges)')}).",
         'The heater spans the full block height. The cavity has no liner and no shade, and the placeholder '
         'powerstick in the heater model is never used.',
-        'The outer radius is adiabatic: it stands for the symmetry line between a heater and its neighbouring '
+        'The outer radius is adiabatic: it stands for the symmetry line between a heater and its neighboring '
         'sticks. Roof and floor losses are applied as a sink on the top and bottom rings (section 6.8).',
         f"Initial state: every node at T_min ({_ref('build.py', 'np.full((nA, nR), float(m.T_min))')}). This is "
         "not the field left by a discharge.",
@@ -153,7 +153,7 @@ def _sec_heater(doc, cfg, opt, cy):
         ['heater.voltage / wall_ratio / legs', f"{h.get('voltage')} V / {h.get('wall_ratio')} / {h.get('legs', 1)}",
          'tube: DC supply voltage at full power (sets the heater current I = P / V that the leads carry, section 4.8), wall thickness / OD, strips in series'],
         ['heater.density', f"{h.get('density', 1850.0)} kg/m3", 'element mass = A_cross x H_block x density with the '
-                                                               'heater leads modelled (section 4.8), else x (H_block + '
+                                                               'heater leads modeled (section 4.8), else x (H_block + '
                                                                't_top); costed at heater_graphite_per_kg'],
         ['heater.area_ratio', f"{h['area_ratio']}", f"cavity radius {h['area_ratio'] * r_h:.3f} m; the optimizer "
                                                    "searches it (section 9)"],
@@ -175,7 +175,7 @@ def _sec_heater(doc, cfg, opt, cy):
            r'{\varepsilon_{gr}(T_{w,i})}},\qquad A_{h,i} = \pi D_h\,\Delta z_i,\quad A_{w,i} = 2\pi r_{in,h}\,\Delta z_i',
            where='T_h: heater temperature (one value for the whole heater); T_w,i: inner-wall node of ring i; '
                  'eps_gr from properties.gr_emis.')
-    doc.p("Rings do not exchange radiation with each other, and the cavity floor and ceiling are not modelled. "
+    doc.p("Rings do not exchange radiation with each other, and the cavity floor and ceiling are not modeled. "
           "The power each ring receives therefore depends only on its own wall temperature.")
     doc.h3('Heater temperature and power control')
     doc.p(f"Each step, _solve_T_heater ({_ref('tinless.py', 'def _solve_T_heater')}) sets T_h from the "
@@ -194,7 +194,7 @@ def _sec_heater(doc, cfg, opt, cy):
     fig = _fig_heater_curve(h, H, cfg)
     if fig is not None:
         dP = getattr(_fig_heater_curve, 'dP', np.nan)
-        doc.fig(fig, "Heater power per metre and heater temperature against a uniform cavity-wall temperature, from "
+        doc.fig(fig, "Heater power per meter and heater temperature against a uniform cavity-wall temperature, from "
                      "the equations above, for the YAML heater. Left of the knee the heater is at its power cap "
                      "(phase 1); right of it, at its temperature limit (phase 2). Charging slows sharply once the "
                      "wall approaches the heater limit. The cavity area ratio hardly enters the exchange (between "
@@ -220,7 +220,7 @@ def _sec_heater(doc, cfg, opt, cy):
                f"({_ref('tinless.py', 'if T_avg_list[-1] >= T_block_max')}). The cavity wall can run far above "
                f"T_max, up to the heater limit ({h['max_temperature'] - C2K:.0f} C). Neither the optimizer's T_max cap "
                "nor any check limits the bore-wall temperature, and graphite loss at the heater bore is not "
-               "modelled.")
+               "modeled.")
     rows = [
         ['heater', 'heater temperature solve', 'Brent, xtol 1 K, maxiter 50', _ref('tinless.py', 'lambda Th: _total_q')],
         ['heater', 'heater solve bracket', '[max T_w + 0.1 K, T_h,max]', _ref('tinless.py', 'T_lo = T_inner_max + 0.1')],
@@ -549,13 +549,13 @@ def sec_transient(doc, ctx):
         'Radiation and vane control at the start-of-step wall temperatures T_w = T[:, 0] (sections 4.2-4.4). The vane '
         'model solves the enclosure at the closed, 10 deg and open anchors, then picks the vane position s that holds '
         'the flux target (6.4). Returns per-ring heat leaving the block Q_rad (all rings, lower zone included), '
-        f"per-ring cell heat Q_cell, liner temperatures and the linearisation dQ_rad/dT_w ({_ref('axial.py', 'def step(self, T_dist, control)', 2)}).",
+        f"per-ring cell heat Q_cell, liner temperatures and the linearization dQ_rad/dT_w ({_ref('axial.py', 'def step(self, T_dist, control)', 2)}).",
         'Electrical power per active ring: P_i = Q_cell,i x eta(T_liner,in,i, q_i) x (1 - D_c) (section 4.5).',
         'Choose dt from the time and the vane state (6.3).',
         'Roof/floor sink Q_sink(T) at the start-of-step temperatures, held for the step (6.8).',
         f"Conduction update ({_ref('tinless.py', 'dQ_dTw=-_D_eff')}): storage.update_temps(T, -Q_rad, dt, sub_steps, "
         "dQ_dTw, Q_out = Q_sink). Inside each sub-step conduction is explicit, and the wall heat input is implicit "
-        "and linearised about the start-of-step wall temperatures (IMEX, section 4.1; equation below).",
+        "and linearized about the start-of-step wall temperatures (IMEX, section 4.1; equation below).",
         't <- t + dt; test the cutoff (6.5).',
         'Record the step (6.9) and, while the stick is in, the deposition rate (4.7). Take a snapshot of the field '
         'when due (every 600 s, so in practice every step).',
@@ -577,7 +577,7 @@ def sec_transient(doc, ctx):
         'e': (3.7, 6.1, 'P_elec = sum Q_cell eta(T_L, q) (1 - D_c)\ndt rule (6.3)', 'proc'),
         'k': (3.7, 5.15, 'Q_sink(T) on top / bottom rings (held)', 'proc'),
         'u': (3.7, 4.2, 'update_temps: n_sub = max(sub_steps, stability)\nexplicit conduction + implicit '
-                        'linearised wall flux - Q_sink', 'loop'),
+                        'linearized wall flux - Q_sink', 'loop'),
         't': (3.7, 3.3, 't += dt;  T = T_new', 'proc'),
         'x': (3.7, 2.4, 'T_avg(T_new) <= T_min\nand stick in ?', 'dec'),
         'o': (6.4, 2.4, 'stick out;\nt_ps_removed = t\n(stop_at_cutoff -> exit)', 'out'),
@@ -595,7 +595,7 @@ def sec_transient(doc, ctx):
                "which is the sizing criterion (6.7), so T_min and the volume depend on this assumption. Confidence "
                "high (code); effect on T_min unknown, plausibly tens of K. Suggest one closed-cycle test.")
     doc.review("Quasi-steady radiation: the liner, vanes and liner-bottom pad have no heat capacity, and the vane "
-               "position is frozen within a step. The wall flux inside the step follows the fixed-vane linearisation "
+               "position is frozen within a step. The wall flux inside the step follows the fixed-vane linearization "
                f"({_ref('axial.py', 'dQ_dTw=self._pw(')}), not the controller, so the heat actually removed "
                "(storage.last_Q_wall) differs from the recorded start-of-step Q_rad. ΣQ_rad dt (used for E_rad, "
                "eta_block and heat rejection) is therefore not exactly the block's energy loss. Estimated below 1% "
@@ -647,7 +647,7 @@ def sec_transient(doc, ctx):
             doc.fig(fig, "Example discharge (stick in). Top: cell flux with the vanes at their closed and open limits "
                          "(the reachable band), the flux actually delivered, and the target. Middle: vane position "
                          "(blend parameter s/2: 0 closed, 1 open) and the estimated vane angle. Bottom: time step "
-                         "taken, coloured by the rule that chose it.", width=6.6, name=_figname('6'))
+                         "taken, colored by the rule that chose it.", width=6.6, name=_figname('6'))
 
     # ---------------------------------------------------------------- 6.4 shade control
     doc.h2('6.4 Shade control over time')
@@ -695,7 +695,7 @@ def sec_transient(doc, ctx):
                "but use t_end = t_ps_removed, which includes the step's duration. So P_stick = E_e/t_end is biased "
                "low by about dt_last/t_end: roughly 0.5-1% at YAML steps and up to about 2% at screening steps, "
                "the same order as the sizing tolerance. The step's deposition is also 0. The axial extras keep the "
-               "step (_on = ... or t_ps_removed == t), which is inconsistent. Confidence high on the behaviour; "
+               "step (_on = ... or t_ps_removed == t), which is inconsistent. Confidence high on the behavior; "
                "magnitude estimated.")
 
     # ---------------------------------------------------------------- 6.6 charge
@@ -741,7 +741,7 @@ def sec_transient(doc, ctx):
                          "cap) ends when the heater reaches its temperature limit; in phase 2 the power falls as the "
                          "wall warms.", width=6.8, name=_figname('6'))
     doc.review("The heater flux is explicit in the charge: computed once per step and held. A rough estimate of the "
-               "linearised wall conductance near 2400 K is about 500 W/m2K per wall area at area ratio 4.5. Against "
+               "linearized wall conductance near 2400 K is about 500 W/m2K per wall area at area ratio 4.5. Against "
                "a wall-node capacity of about 4e5 J/m2K that is a time constant of about 800 s, so dt = 600 s "
                f"(1200 s screening) is inside the explicit limit but not by a wide margin "
                f"({_ref('tinless.py', 'T_h, Q_segs = _solve_T_heater(T[:, 0])')}). It is first-order accurate near "

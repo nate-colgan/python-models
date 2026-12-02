@@ -15,7 +15,8 @@ def test_plant_grid_areas_and_boundary():
     g = PL.build_plant_grid(lay, d, S, Sh, 0.0, R_hot, R_o, dx=0.05, l_oct=0.35, r_heater=0.047)
     A = g['dx'] ** 2
     n_g = int((g['mat'] == 'graphite').sum())
-    lattice = (lay['N'] + lay['N_h']) * d * d - lay['N'] * S ** 2 - lay['N_h'] * Sh ** 2   # checkerboard cell d x d
+    lattice = LY.outline_area(lay) * d * d - lay['N'] * S ** 2 - lay['N_h'] * Sh ** 2      # octagon less cavities
+    assert len(LY.graphite_outline(lay)) == 8
     assert abs(n_g * A / lattice - 1) < 0.03
     # Thermax fills the rest of the circle out to R_o
     assert abs((n_g + int((g['mat'] == 'thermax').sum())) * A

@@ -530,7 +530,7 @@ def write_report(R, path=None):
         doc.figure(_png(HL.plot_lead_section(r['ctx'], r['res'])),
                    'Left: one lead to scale in its bore through the roof insulation. Middle: temperature while '
                    'charging and idle, the undisturbed insulation and each zone\'s limit. Right: Joule heating and '
-                   'heat exchanged with the insulation per metre.', f"Figure 4.{i}")
+                   'heat exchanged with the insulation per meter.', f"Figure 4.{i}")
 
     # -- method
     doc.h1('5. Method and caveats')
@@ -545,8 +545,8 @@ def write_report(R, path=None):
         f"${ctx0['li']['joint_cost']:,.0f}, water cooling ${float(ctx0['li'].get('cooling_cost_per_heater') or 0):,.0f} "
         f"per heater, disconnect mechanism ${ctx0['li']['break_cost']:,.0f} per lead. The "
         "disconnect results are an upper bound on its value: the mechanism's cost and reliability are not "
-        "modelled. While open, the withdrawn pin on the hot side heats up (its temperature is listed with each "
-        "lead design) and meets the louver band hot when the joint closes again; that transient is not modelled.",
+        "modeled. While open, the withdrawn pin on the hot side heats up (its temperature is listed with each "
+        "lead design) and meets the louver band hot when the joint closes again; that transient is not modeled.",
         "The heater current, lead length and temperatures are this design's; the system design itself is not "
         "re-optimized for a different lead type (the lead cost is a small part of the plant cost).",
         f"Run time {R['minutes']:.0f} min ({len(R['cases'])} cases in parallel).",

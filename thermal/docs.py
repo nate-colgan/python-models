@@ -103,7 +103,7 @@ def sec_optimizer(doc, opt):
     doc.h2('9.1 Objective')
     doc.p("One electricity price is used for buying and selling, so lost energy is valued in dollars and traded "
           "directly against capital cost:")
-    doc.eq(r'\mathrm{minimise}\;\; C_{life} = (1+f_{soft})\,(C_0 + n_{rep}C_{cells} + n_{clean}C_{clean})'
+    doc.eq(r'\mathrm{minimize}\;\; C_{life} = (1+f_{soft})\,(C_0 + n_{rep}C_{cells} + n_{clean}C_{clean})'
            r' + p_e\,(E_{AC,in} - E_{AC,net})\,N_{cyc/yr}\,Y',
            where='first term: lifetime capex; second: value of the electricity lost over the life')
     doc.p(f"with f_soft = {opt['economics']['soft_cost_frac']}, p_e = ${opt['economics']['elec_price']:.0f}/MWh, "
@@ -112,16 +112,16 @@ def sec_optimizer(doc, opt):
           "electricity bought per cycle (charge + hold) and E_AC,net the electricity sold per cycle net of fans, "
           "both at life-average cell condition. Capex is reported without the electricity term. An optional floor "
           f"RTE >= rte_min ({opt['objective']['rte_min']}) can be imposed.")
-    doc.p("Differential evolution minimises f:")
+    doc.p("Differential evolution minimizes f:")
     doc.eq(r'f = C_{life}/10^6\;\;\mathrm{(feasible)},\qquad f = ' + f"{O.INFEASIBLE:g}" +
            r' + 10^3\sum_i v_i\;\;\mathrm{(infeasible)},\qquad f = ' + f"{O.FAILED:g}" + r'\;\;\mathrm{(model\ error)}',
-           where='v_i: normalised constraint violations (table below).')
+           where='v_i: normalized constraint violations (table below).')
     doc.review("The penalty is a large constant plus a slope, so infeasible designs are ranked among themselves by "
                "total violation but carry no information about cost; DE recovers by replacing them. A design that "
                "is barely infeasible is never compared with feasible ones on cost.")
 
     doc.h2('9.2 Optimized variables and bounds')
-    doc.p("The variables are re-parameterised so that every point in the search box is a buildable geometry "
+    doc.p("The variables are re-parameterized so that every point in the search box is a buildable geometry "
           "(the powerstick side is a fraction of the room left in the liner; the block height a fraction between "
           "the stick length and H_max). Shade thickness is an integer number of 1/8 in.")
     rows = []
@@ -159,7 +159,7 @@ def sec_optimizer(doc, opt):
     doc.fig(fig, 'Steps of one design evaluation (optimize.evaluate_design).', width=5.6, name='Figure 9.1')
     doc.h3('Constraints')
     lim = opt['limits']
-    doc.table(['constraint', 'value', 'normalised violation'], [
+    doc.table(['constraint', 'value', 'normalized violation'], [
         ['target cell flux reachable with the shades fully open', '-', '1 (FluxUnreachable)'],
         ['T_min >= T_min_floor', f"{g['T_min_floor_C']:.0f} C", '(floor - T) / 100'],
         ['swing_min <= swing <= swing_max', f"{g['swing_min']:.0f} - {g['swing_max']:.0f} C", 'excess / 100'],
@@ -269,7 +269,7 @@ def sec_optimizer(doc, opt):
         "only the heater search, plant, energy and capex run per pattern; the design is scored by its best pattern and "
         "every pattern's result is logged (optimize.layout_bests).",
         "Warm start (sizing.warm_start): the shade-open sizing starts from the swing and volume factor of the nearest "
-        f"design already sized in the run (within {opt['sizing'].get('warm_dist', 0.25):g} in normalised design "
+        f"design already sized in the run (within {opt['sizing'].get('warm_dist', 0.25):g} in normalized design "
         "variables) or in the seed runs; typically one sizing discharge fewer.",
         "Seeding (run_de seed_rows): up to 30 % of the first population are the best feasible designs of earlier "
         "runs, encoded with this run's bounds; the rest a Sobol sample.",
@@ -335,7 +335,7 @@ def sec_cycle(doc, cy, top, opt):
         'insulation, charge: roof + floor loss of every cell during its charge run (cell loss sink) + side + edge '
         'losses of the plant at the mid temperature for the charge time.',
         'insulation, hold: every loss path at T_max for the hold time (the heaters make it up; stick retracted, '
-        'door closed, door loss not modelled).',
+        'door closed, door loss not modeled).',
         'insulation, discharge: roof + floor (sink in the discharge run) + side + edge (taken out of the heat the '
         'sticks would otherwise absorb).',
         'stick: heat absorbed on the bare and inactive areas + the cells\' conversion loss.',
@@ -353,7 +353,7 @@ def sec_cycle(doc, cy, top, opt):
 def sec_overview(doc, ctx):
     doc.h1('1. Overview')
     doc.p("This document describes the tinless thermal-battery system model in enough detail to be critiqued: "
-          "what goes in, how each component is modelled, which numbers are fixed in the code, how the transient "
+          "what goes in, how each component is modeled, which numbers are fixed in the code, how the transient "
           "runs, how a plant is assembled and costed, and how the optimizer searches designs. Statements marked "
           "Review flag approximations, placeholders or possible errors found while writing it; they are collected "
           "in section 11. Numbers in tables are read from the code and the YAML when the document is generated, "
@@ -368,8 +368,8 @@ def sec_overview(doc, ctx):
           "and heaters form a regular layout (checkerboard, hex6, honeycomb or hex3, section 5.1) with heaters all "
           "round the perimeter, in one continuous graphite matrix (the hot zone), inside a gas-tight, insulated steel tank standing on "
           "graphite / oxide columns over an air-cooled floor.")
-    doc.h2('1.2 How the model is organised')
-    doc.p("The plant is built up from one repeating cell. One stick and one heater are each analysed as an annulus "
+    doc.h2('1.2 How the model is organized')
+    doc.p("The plant is built up from one repeating cell. One stick and one heater are each analyzed as an annulus "
           "of graphite with an adiabatic outer radius (the layout's symmetry lines replaced by a circle). The stick "
           "cell holds one stick's share of the matrix; the heater cell holds N_ps / N_h of that (the layout's sticks "
           "per heater), since the heaters charge the stick cells' graphite. The stick cell gives the discharge; the heater cell "
@@ -400,7 +400,7 @@ def sec_overview(doc, ctx):
         'file.py:line references point at the code version on the title page.',
     ])
     doc.h2('1.4 Document map')
-    doc.p('2 Inputs; 3 Geometry and discretisation; 4 Component physics (block, radiation, shades, liner, stick and '
+    doc.p('2 Inputs; 3 Geometry and discretization; 4 Component physics (block, radiation, shades, liner, stick and '
           'cells, heater, deposition, heater sizing and current leads); 5 Tank and plant; 6 Transient simulation; 7 Material properties; 8 Plant '
           'cycle and example design; 9 Optimizer; 10 Numerical settings; 11 Items to review; Appendix A '
           'alternative model options; Appendix B code map.')
@@ -408,7 +408,7 @@ def sec_overview(doc, ctx):
 
 def sec_numerics(doc, rows):
     doc.h1('10. Numerical settings summary')
-    doc.p("Discretisation, iteration counts, tolerances, initial guesses and clamps used by the in-use model "
+    doc.p("Discretization, iteration counts, tolerances, initial guesses and clamps used by the in-use model "
           "path, gathered from the sections above.")
     doc.table(['area', 'setting', 'value', 'where'], [list(r) for r in rows], widths=[1.2, 2.6, 1.6, 1.7], size=8)
 

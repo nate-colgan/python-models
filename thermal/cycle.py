@@ -272,7 +272,7 @@ def report(res):
 
 
 def _square(a, rot_deg=0.0):
-    """Corners (4, 2) of a square of side a centred at 0, rotated by rot_deg."""
+    """Corners (4, 2) of a square of side a centerd at 0, rotated by rot_deg."""
     P = 0.5 * a * np.array([[1, 1], [-1, 1], [-1, -1], [1, -1]], float)
     return _rot(P, rot_deg)
 
@@ -300,7 +300,7 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
     (thermal/layout.py: checkerboard, hex6, honeycomb or hex3; stick-heater spacing d from the plan
     area per stick, as tank.size_hot_zone) in one continuous graphite matrix. Small plants
     (N_ps + N_h <= full_max) are drawn whole, with the hot-zone circle; larger ones as a window about
-    the centre about n spacings wide. Stick cavity square (side S = pi r_in / 2) with its liner,
+    the center about n spacings wide. Stick cavity square (side S = pi r_in / 2) with its liner,
     powerstick and the 8 octagonal shade vanes (closed solid, open dashed, full block height); heater
     cavity square (side pi r_hcav / 2) with the round element; both turned `rot` deg (None: the
     rotation with the thickest thinnest wall). The profile is the vertical section through a central
@@ -334,22 +334,23 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
     col = dict(graphite='#a6a6a6', cavity='white', liner='#c8a165', shade='#e8901c', stick='#3a6fc4',
                heater='#d43c2c', pad='#555555', cell_s='#1f3f8f', cell_h='#8f1f1f')
 
-    # sites (m): the whole cluster for a small plant, else a window of the lattice about the centre
+    # sites (m): the whole cluster for a small plant, else a window of the lattice about the center
     full = cl is not None and N_ps + N_h <= full_max
     if full:
         St, Ht = np.array(cl['sticks']) * d, np.array(cl['heaters']) * d
     else:
         S0, H0, _, _ = LY.lattice(pat, R=n + 3)
         St, Ht = S0 * d, H0 * d
-    # section: through the stick nearest the centre and its nearest heater; turn everything so it is +x
+    # section: through the stick nearest the center and its nearest heater; turn everything so it is +x
     s0 = St[np.argmin(np.hypot(*St.T))]
     h0 = Ht[np.argmin(np.hypot(*(Ht - s0).T))]
     phi = np.degrees(np.arctan2(*(h0 - s0)[::-1]))
     St, Ht = _rot(St - s0, -phi), _rot(Ht - s0, -phi)
     rot_t = rot - phi
     if full:
-        c_hz = _rot(-s0[None, :], -phi)[0]                     # hot-zone centre in the turned frame
+        c_hz = _rot(-s0[None, :], -phi)[0]                     # hot-zone center in the turned frame
         R_hz = 0.5 * res.tank.hz.D_hot
+        outline = _rot(LY.graphite_outline(cl) * d - s0, -phi)  # graphite: convex outline of the lattice cells
         lo_x, hi_x, lo_y, hi_y = c_hz[0] - R_hz - 0.3, c_hz[0] + R_hz + 0.3, c_hz[1] - R_hz - 0.3, c_hz[1] + R_hz + 0.3
     else:
         half = 0.5 * n * d
@@ -357,7 +358,7 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
         keep = lambda P, r: (P[:, 0] > lo_x - r) & (P[:, 0] < hi_x + r) & (P[:, 1] > lo_y - r) & (P[:, 1] < hi_y + r)
         St, Ht = St[keep(St, S)], Ht[keep(Ht, S_h)]
 
-    # stick-cavity contents as polygons about the stick centre, turned with the cavity
+    # stick-cavity contents as polygons about the stick center, turned with the cavity
     shapes = dict(cavity=_square(S, rot_t), stick=_square(ps, rot_t), hcavity=_square(S_h, rot_t))
     if liner:
         shapes.update(liner_o=_square(liner, rot_t), liner_i=_square(liner - 2 * t_l, rot_t))
@@ -384,7 +385,8 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
 
     # ---- plan --------------------------------------------------------------------------
     if full:
-        ap.add_patch(Circle(c_hz, R_hz, fc=col['graphite'], ec='k', lw=.8, zorder=0))
+        ap.add_patch(Circle(c_hz, R_hz, fc='#f1e6c8', ec='k', lw=.8, zorder=0))          # insulation in the circle
+        ap.add_patch(Polygon(outline, closed=True, fc=col['graphite'], ec='k', lw=.6, zorder=0))
     else:
         ap.add_patch(Rectangle((lo_x, lo_y), hi_x - lo_x, hi_y - lo_y, fc=col['graphite'], ec='none', zorder=0))
     for xy in St:
@@ -466,7 +468,7 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
             Line2D([0], [0], c=col['cell_h'], ls='--', label=f"charge model: heater cell, adiabatic r_out {hm.r_out:.3f} m")]
     fig.legend(handles=leg, loc='lower center', ncol=2, fontsize=9, bbox_to_anchor=(0.5, -0.01))
     fig.suptitle(f"Hot zone to scale ({pat}): {N_ps} sticks + {N_h} heaters in one graphite matrix"
-                 + ('' if full else ' (window about the centre)') + "\n"
+                 + ('' if full else ' (window about the center)') + "\n"
                  f"dashed circles = analysis cells: a stick's graphite in one annulus; each heater charges "
                  f"{N_ps}/{N_h} of that, adiabatic r_out in place of the layout's symmetry lines", fontsize=10)
     fig.tight_layout(rect=(0, 0.13, 1, 0.95))
@@ -531,14 +533,14 @@ def plot_timeseries(cy):
     return fig, ax
 
 
-LEDGER_COLOURS = {'power electronics': 'C3', 'insulation: charge': 'C0', 'insulation: hold': 'C9',
+LEDGER_COLORS = {'power electronics': 'C3', 'insulation: charge': 'C0', 'insulation: hold': 'C9',
                   'insulation: discharge': 'C5', 'stick': 'C1', 'parasitics': 'C4', 'residual': '0.6'}
 
 
 def plot_losses(cy):
     """Ledger as % of AC bought (bars) and by group (donut). -> (fig, axes)"""
     import matplotlib.pyplot as plt
-    cols = LEDGER_COLOURS
+    cols = LEDGER_COLORS
     rows = [r for r in cy.ledger if r[0] != 'output']
     fig, ax = plt.subplots(1, 2, figsize=(16, 6), gridspec_kw={'width_ratios': [3, 2]})
     lab = [f"{g}: {l}" for g, l, _ in rows]

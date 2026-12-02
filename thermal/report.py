@@ -47,7 +47,7 @@ class FigureStore:
 # Descriptions of the non-optimized inputs (thermal.optimize.OPT_DEFAULTS keys)
 # --------------------------------------------------------------------------
 DESC = {
-    'leads.table': ('', 1, 'heater lead table (heater_leads.build_lead_table): lead cost and losses interpolated per design; None = leads not modelled'),
+    'leads.table': ('', 1, 'heater lead table (heater_leads.build_lead_table): lead cost and losses interpolated per design; None = leads not modeled'),
     'leads.n_per_heater': ('', 1, 'current leads per heater (supply + return)'),
     'P_rated': ('MW', 1e-6, 'plant AC export power'),
     'duration_hr': ('h', 1, 'discharge duration at P_rated (energy target, enforced on clean performance)'),
@@ -119,7 +119,7 @@ DESC = {
     'geometry.min_lower_zone': ('m', 1, 'block always this much taller than the stick (lower zone)'),
     'geometry.T_cap_C': ('C', 1, 'max block temperature'),
     'geometry.T_min_floor_C': ('C', 1, 'lowest allowed T_min (constraint)'),
-    'geometry.min_wall': ('m', 1, 'min graphite wall between neighbouring cavities (constraint)'),
+    'geometry.min_wall': ('m', 1, 'min graphite wall between neighboring cavities (constraint)'),
     'geometry.swing_min': ('C', 1, 'min block temperature swing (constraint)'),
     'geometry.swing_max': ('C', 1, 'max block temperature swing (constraint)'),
     'limits.D_tank_max': ('m', 1, 'max tank diameter (constraint)'),
@@ -156,7 +156,7 @@ SET_BY_OPTIMIZER = {
 }
 
 ASSUMPTIONS = [
-    "Each stick and each heater is analysed as an annulus of graphite with an adiabatic outer radius "
+    "Each stick and each heater is analyzed as an annulus of graphite with an adiabatic outer radius "
     "(a stick's share of the graphite; each heater charges N_ps / N_h of it); in the plant they sit in one "
     "continuous graphite matrix in the run's layout pattern (checkerboard, hex6, honeycomb or hex3: "
     "thermal/layout.py), every stick fully surrounded by heaters, with only the symmetric stick counts below "
@@ -167,13 +167,13 @@ ASSUMPTIONS = [
     "cavity grows only if the power cap, max_power_per_m x block height, is not enough). Grid interconnect is "
     "sized on max(all heaters at full power, peak output).",
     "Steady weekly cycle: charge, hold at T_max (heaters make up all losses, stick retracted and a door closed; "
-    "door loss not modelled), discharge with the stick inserted. No deposition while the stick is retracted.",
+    "door loss not modeled), discharge with the stick inserted. No deposition while the stick is retracted.",
     "Degradation: deposition per cycle from the clean discharge; cells replaced and bare areas cleaned at the "
     "set thresholds. Performance is the average over every cycle of the life.",
     "Objective = lifetime capex (initial + replacements + cleanings, all incl. soft costs) + value of the "
     "electricity lost over the life (AC bought - net AC sold, at the electricity price). Capex is reported "
     "without the electricity term.",
-    "Not modelled: heat leak through roof penetrations (sticks, heaters, shade axles), the hold-phase door, "
+    "Not modeled: heat leak through roof penetrations (sticks, heaters, shade axles), the hold-phase door, "
     "edge cells of the grid. Costs marked estimate are placeholders to be replaced.",
 ]
 
@@ -619,14 +619,14 @@ def _heaters(doc, b, ctx, out_dir):
     rows += [
         ('Element graphite', f"{b.get('m_heater_kg', np.nan):,.0f} kg per heater over "
                              + ("the block height only (the leads carry the current through the roof insulation)"
-                                if ld else "the block height + top insulation (leads not modelled)")
+                                if ld else "the block height + top insulation (leads not modeled)")
                              + f", ${b.get('heater_per_kg', np.nan):.2f}/kg; heater ${b.get('heater_cost_each', np.nan):,.0f} each"),
         ('Plant charging draw', f"{b['P_charge_ac_kW'] / 1e3:,.1f} MW AC (all heaters at full power"
                                 + (" + lead Joule heat" if ld else '') + f", / eta_in {eco['eta_in']:g})"),
     ]
     doc.kv(rows)
     if not ld:
-        doc.para("Heater leads were not modelled in this run (opt['leads']['table'] = None): the element was costed "
+        doc.para("Heater leads were not modeled in this run (opt['leads']['table'] = None): the element was costed "
                  "through the top insulation and the leads' losses are not in the efficiency.", color=WARN)
         return
     li = (opt.get('leads') or {})
@@ -736,7 +736,7 @@ def _heaters(doc, b, ctx, out_dir):
                      "radiation + argon conduction across it); closed for charging."
                      + (f" Open, its socket face is at {oj[0]['T'] - C2K:.0f} C (limit {oj[0]['limit'] - C2K:.0f} C) and "
                         f"the withdrawn pin at {oj[0]['T_pin'] - C2K:.0f} C, which meets the louvers hot when the joint "
-                        "closes (transient not modelled)." if oj else ''))
+                        "closes (transient not modeled)." if oj else ''))
     if ch.get('R_lead'):
         notes.append(f"Lead resistance {ch['R_lead'] * 1e6:.1f} uOhm: {c['I'] * ch['R_lead']:.2f} V drop "
                      f"({c['I'] * ch['R_lead'] / c['V'] * 100:.1f}% of the supply voltage) while charging.")
@@ -772,7 +772,7 @@ def _heaters(doc, b, ctx, out_dir):
     doc.figure(_png(fig, out_dir, 'heater_lead_section'),
                "One heater lead to scale. Left: section through the top insulation, material zones and bar diameters "
                "(bore gap and Thermax around it). Middle: temperature along the lead while charging and with the "
-               "heater off, the undisturbed Thermax profile and each zone's limit. Right: heat per metre: Joule "
+               "heater off, the undisturbed Thermax profile and each zone's limit. Right: heat per meter: Joule "
                "heating while charging and exchange with the insulation (< 0: heat taken from it).",
                'heater_lead_section')
 
@@ -790,7 +790,7 @@ def _lead_detail_matches(det, b):
 def ensure_lead_detail(ctx, b, rank=0):
     """The full lead optimization of design row b for the heater section: ctx['lead_detail'] when it is
     for this design, else run here (heater_leads.lead_for_design with ctx['lead_inputs'] and
-    ctx['lead_table_settings'], ~3-5 min) when the run modelled the leads. -> lead detail dict or None"""
+    ctx['lead_table_settings'], ~3-5 min) when the run modeled the leads. -> lead detail dict or None"""
     from . import optimize as O
     det = ctx.get('lead_detail')
     if det and _lead_detail_matches(det, b):
@@ -821,7 +821,7 @@ def _voltage_study(doc, vs, opt):
              "search, graphite walls, leads (from the run's lead table at the new current), RTE and every capex line "
              "are redone; each case's leads are also optimized in full. The minimum heater-wall gap is the arcing "
              "clearance of the voltage (geometry.heater_arc_V_per_in) when geometry.heater_min_gap is None. Not "
-             "modelled: element life at its temperature limit, insulation of the leads and terminals at higher DC "
+             "modeled: element life at its temperature limit, insulation of the leads and terminals at higher DC "
              "voltage, and any change in supply cost with voltage.")
     ref = vs[0]['res']
 
@@ -948,7 +948,7 @@ def write_voltage_report(vs, opt, run_dir, rank=0, lead_inputs=None, lead_table=
             fig.savefig(buf, format='png', dpi=150, bbox_inches='tight')
             plt.close(fig)
             k += 1
-            doc.figure(buf.getvalue(), 'One lead to scale, its temperatures (charging and idle) and heat per metre.',
+            doc.figure(buf.getvalue(), 'One lead to scale, its temperatures (charging and idle) and heat per meter.',
                        f"Figure {k}")
     doc.save(path)
     return path
@@ -982,7 +982,7 @@ def _plan2d(doc, p2, out_dir, opt):
              f"over the block height and driven by the heat flows of the full-cycle run above. The stick takes the "
              f"1-D model's heat by radiation from its cavity wall to the shade-vane octagon, the heater element "
              f"puts the 1-D heater's heat in the same way: each wall face exchanges in proportion to its view of "
-             f"the body (exact 2-D view factors, so corners see less than face centres) and to T^4, at the body "
+             f"the body (exact 2-D view factors, so corners see less than face centers) and to T^4, at the body "
              f"temperature that carries exactly the 1-D heat. The roof and floor losses are uniform sinks, and the "
              f"walls of each cavity exchange heat across it with the part of their view that is other wall "
              f"(h {i['h_rad']:,.0f} W/m2K at {i['T_ref_C']:.0f} C). One-way: the 1-D run is not corrected. Cell size "
@@ -1019,7 +1019,7 @@ def _plan2d(doc, p2, out_dir, opt):
       + [n for c in p2['cases'].values() for n in c['metrics']['notes']])
     doc.figure(_png(P2.plot_maps(p2), out_dir, 'plan2d_maps'),
                "Graphite temperature across one periodic cell of the lattice at the end of charge and of discharge "
-               "(last cycle), for each cavity orientation; shared colour scale per column. Solid squares: stick "
+               "(last cycle), for each cavity orientation; shared color scale per column. Solid squares: stick "
                "cavities with the shade-vane octagon; dashed: heater cavities with the element.", 'Plan view')
     doc.figure(_png(P2.plot_series(p2), out_dir, 'plan2d_series'),
                "Over the last cycle: graphite average with its min-max band and the stick-cavity wall minimum "
@@ -1034,9 +1034,10 @@ def _plant2d(doc, p, out_dir):
     cal = mt['calibration']
     doc.para(f"The 1-D cells are adiabatic, so every stick and heater in them behaves the same. This section solves "
              f"transient conduction across the whole plant in plan: all {i['N_ps']} sticks and {i['N_h']} heaters of "
-             f"the {i['pattern']} layout (cavities at {i['rot']:g} deg), the graphite of their lattice cells "
-             f"({mt['graphite_m2']:.1f} m2 in plan; the 1-D stick cells hold {mt['graphite_1d_m2']:.1f} m2, the rest is "
-             f"the perimeter heaters' graphite), Thermax in the rest of the hot-zone circle and in the side wall out to "
+             f"the {i['pattern']} layout (cavities at {i['rot']:g} deg), graphite filling the convex outline of their "
+             f"lattice cells ({mt['graphite_m2']:.1f} m2 in plan, an octagon for a small checkerboard; the 1-D stick "
+             f"cells hold {mt['graphite_1d_m2']:.1f} m2, the rest is passive graphite around the perimeter heaters), "
+             f"Thermax in the rest of the hot-zone circle and in the side wall out to "
              f"r = {i['R_o']:.2f} m (k(T), {i['rho_ins']:g} kg/m3, cp {i['cp_ins']:g} J/kgK), and the shell to "
              f"{i['T_amb']:g} C. Averaged over the block height; the roof and floor losses act at each cell's own "
              f"temperature. Each stick has its own shades: it draws the 1-D stick model's heat for its own emitter "
@@ -1054,7 +1055,7 @@ def _plant2d(doc, p, out_dir):
     opened = np.isfinite(st['t_shade_open_h'])
     doc.bullets([
         f"Sticks: DC per discharge {st['E_elec_kWh'].min():,.0f} - {st['E_elec_kWh'].max():,.0f} kWh against "
-        f"{st['E_elec_1d_kWh']:,.0f} kWh for the 1-D cell; centre {np.mean(rel[ctr]) * 100:.1f}%, outermost "
+        f"{st['E_elec_1d_kWh']:,.0f} kWh for the 1-D cell; center {np.mean(rel[ctr]) * 100:.1f}%, outermost "
         f"{np.mean(rel[edge]) * 100:.1f}% of it. Plant DC per cycle {mt['E_dc_MWh']:,.2f} MWh "
         f"({(mt['E_dc_ratio'] - 1) * 100:+.1f}% vs {i['N_ps']} 1-D cells).",
         (f"{int(opened.sum())} stick(s) reach fully open shades (cell flux below the {mt['flux_target']:.2f} W/cm2 "
@@ -1062,7 +1063,7 @@ def _plant2d(doc, p, out_dir):
          f"{np.nanmin(st['flux_min']):.2f} W/cm2." if opened.any() else
          f"Every stick holds the {mt['flux_target']:.2f} W/cm2 target to the end of the discharge."),
         f"Emitter temperature at the end of discharge: {np.nanmin(st['T_em_end_C']):.0f} - "
-        f"{np.nanmax(st['T_em_end_C']):.0f} C (centre {np.mean(st['T_em_end_C'][ctr]):.0f} C, outermost "
+        f"{np.nanmax(st['T_em_end_C']):.0f} C (center {np.mean(st['T_em_end_C'][ctr]):.0f} C, outermost "
         f"{np.mean(st['T_em_end_C'][edge]):.0f} C); wall surface spread around one cavity up to "
         f"{np.nanmax(st['dT_perim_max']):.0f} K during the discharge ({np.nanmax(st['dT_perim_end']):.0f} K at the end).",
         f"Heaters: {he['E_kWh'].min():,.0f} - {he['E_kWh'].max():,.0f} kWh per charge, on for {he['t_on_h'].min():.1f} - "
@@ -1076,26 +1077,26 @@ def _plant2d(doc, p, out_dir):
         f"heat x {cal['scale']:.3f} (the 1-D shades end the discharge {cal['s_end_1d'] / 2 * 100:.0f}% open).",
     ] + list(mt['notes']) + ([f"Animation: {os.path.basename(p['animation'])} in the run folder."] if p.get('animation') else []))
     o = np.argsort(st['r'])
-    doc.table(['stick', 'from centre [m]', 'DC per discharge [kWh]', '% of 1-D cell', 'shades fully open after [h]',
+    doc.table(['stick', 'from center [m]', 'DC per discharge [kWh]', '% of 1-D cell', 'shades fully open after [h]',
                'min cell flux [W/cm2]', 'emitter at end [C]', 'perimeter spread at end [K]'],
               [[f"S{j + 1}", f"{st['r'][j]:.2f}", f"{st['E_elec_kWh'][j]:,.0f}", f"{rel[j] * 100:.1f}",
                 f"{st['t_shade_open_h'][j]:.1f}" if np.isfinite(st['t_shade_open_h'][j]) else 'never',
                 f"{st['flux_min'][j]:.2f}", f"{st['T_em_end_C'][j]:.0f}", f"{st['dT_perim_end'][j]:.0f}"] for j in o],
               widths=[0.5, 0.8, 1.0, 0.8, 1.1, 0.9, 0.9, 0.9], size=8)
     o = np.argsort(he['r'])
-    doc.table(['heater', 'from centre [m]', 'energy per charge [kWh]', 'hours on', 'last off [h into charge]',
+    doc.table(['heater', 'from center [m]', 'energy per charge [kWh]', 'hours on', 'last off [h into charge]',
                'element max [C]', 'graphite around it at the end [C]'],
               [[f"H{j + 1}", f"{he['r'][j]:.2f}", f"{he['E_kWh'][j]:,.0f}", f"{he['t_on_h'][j]:.1f}",
                 f"{he['t_off_h'][j]:.1f}", f"{he['T_el_max_C'][j]:.0f}", f"{he['T_region_end_C'][j]:.0f}"] for j in o],
               widths=[0.6, 0.9, 1.1, 0.8, 1.2, 1.0, 1.3], size=8)
     doc.figure(_png(PL.plot_maps(p), out_dir, 'plant2d_maps'),
                "Graphite and insulation temperature at the end of charge and of discharge (last cycle), "
-               "one colour scale. S: stick cavities (shade octagon), H: heater cavities (element); dotted circles: "
+               "one color scale. S: stick cavities (shade octagon), H: heater cavities (element); dotted circles: "
                "hot zone and insulation outer face.", 'Whole plant')
     doc.figure(_png(PL.plot_series(p), out_dir, 'plant2d_series'),
                "Every stick through the discharge (DC power, cell flux, emitter temperature) and every heater through the "
-               "charge (power, mean graphite temperature around it); colour = distance from the plant centre. "
-               "Bottom right: energy per stick and per heater vs distance from the centre.", 'Whole plant over the cycle')
+               "charge (power, mean graphite temperature around it); color = distance from the plant center. "
+               "Bottom right: energy per stick and per heater vs distance from the center.", 'Whole plant over the cycle')
 
 
 def _png(fig, out_dir, fname):
@@ -1414,7 +1415,7 @@ def as_run_cfg(base_cfg, best, opt):
 
 def _model_settings(doc, cfg, src=None):
     """Switches, emissivity table and every model setting; with src (as_run_cfg) the values
-    are the optimum's as run, labelled by source."""
+    are the optimum's as run, labeled by source."""
     src = src or {}
     flat = _flatten({k: v for k, v in cfg.items() if k != 'emissivity_tables'})
     lab = lambda k: (src.get(k, 'YAML'), {'color': DIM, 'italic': True}) if src else ''
@@ -1574,7 +1575,7 @@ def write_report(out_dir, ctx):
     """ctx keys: opt, opt_inputs, base_cfg, rows, best, figs (FigureStore), run (dict of DE
     settings), de (scipy result or None), verified [(screening row, detailed res)], cycle
     (thermal.cycle result or None), yaml_path, notebook; lead_detail (heater_leads.lead_for_design of
-    best[0]; optimized here when missing or for another design and the run modelled the leads, with
+    best[0]; optimized here when missing or for another design and the run modeled the leads, with
     lead_inputs / lead_table_settings = the notebook's LEAD_INPUTS / LEAD_TABLE), volt_study (list of
     heater_leads.voltage_case results: heater supply voltage section). -> path of the report
     (report_filename: report_<SCENARIO>_<MW>MW_p<price>_<run date>.docx)"""
@@ -1623,7 +1624,7 @@ def write_report(out_dir, ctx):
     doc.h2('Method and assumptions')
     if (opt.get('leads') or {}).get('table'):
         doc.bullets([a.replace('roof penetrations (sticks, heaters, shade axles)',
-                               'roof penetrations (sticks, shade axles; the heater leads are modelled)')
+                               'roof penetrations (sticks, shade axles; the heater leads are modeled)')
                      for a in ASSUMPTIONS] + [
             "Heater current leads: every design's leads (graphite / tungsten / copper through the top insulation, "
             + ('copper water-cooled' if ((lead_table_settings(opt) or {}).get('cooled', True)) else
@@ -1636,7 +1637,7 @@ def write_report(out_dir, ctx):
         doc.bullets(ASSUMPTIONS)
     doc.h2('Run')
     doc.kv([
-        ('Search', 'scipy differential evolution (Sobol initialisation, deferred updating, integer shade thickness)'),
+        ('Search', 'scipy differential evolution (Sobol initialization, deferred updating, integer shade thickness)'),
         ('Settings', ', '.join(f"{k} {v}" for k, v in run.items())),
         ('Designs evaluated', f"{len(rows):,} ({n_ok:,} feasible, {n_fail} failed); {cpu_h:,.1f} CPU-hours"),
         ('DE result', f"{getattr(de, 'nit', '-')} generations, {getattr(de, 'nfev', '-')} evaluations: "
@@ -1668,7 +1669,7 @@ def write_report(out_dir, ctx):
             doc.h1(f"{next(sec)}. Plan-view temperature distribution (2-D)")
             _plan2d(doc, ctx['plan2d'], out_dir, opt)
         if ctx.get('plant2d'):
-            doc.h1(f"{next(sec)}. Whole plant in 2-D: centre vs edge sticks and heaters")
+            doc.h1(f"{next(sec)}. Whole plant in 2-D: center vs edge sticks and heaters")
             _plant2d(doc, ctx['plant2d'], out_dir)
         doc.h1(f"{next(sec)}. Round-trip efficiency vs cell efficiency")
         _cell_efficiency(doc, b, cy, rows, cy.cfg if cy is not None else ctx['base_cfg'], out_dir,

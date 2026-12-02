@@ -42,7 +42,7 @@ SETTINGS_DEFAULTS = dict(
     # plant AC rating per cost scenario [MW], e.g. {'Pilot': 1, 'NOAK': 25}; a scenario not listed keeps
     # opt_inputs['P_rated'] (the cost scenarios themselves only change costs and efficiencies)
     rated_MW={},
-    use_lead_table=True,         # heater leads modelled (lead table per case); False: not modelled
+    use_lead_table=True,         # heater leads modeled (lead table per case); False: not modeled
     rebuild_lead_table=False,     # False: reuse a saved lead table built with exactly the case's inputs
     n_verify=3,                   # top designs re-checked at detailed settings
     cycle_hr=168.0,               # full-cycle check: cycle length [h]
@@ -158,7 +158,7 @@ def _figures(figs, opt, rows, best, base_cfg, say):
             a.set_ylabel('capex + energy lost [$M]')
         plt.tight_layout()
         figs.keep('variable_scatter', 'Objective (lifetime capex + energy lost) of every feasible design vs each '
-                                      'optimized variable and the sizing outputs T_min and swing; colour = net RTE. A '
+                                      'optimized variable and the sizing outputs T_min and swing; color = net RTE. A '
                                       'tight lower edge means the variable matters; a flat one means it does not.', fig=fig)
         plt.close(fig)
     if best:

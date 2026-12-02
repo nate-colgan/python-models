@@ -271,7 +271,7 @@ def _fig_comp(R):
         a.plot(zc, c['Qt'] / 1e3, 'o', ms=3.5, color=col, label=f"traced θ = {c['theta']:g}°")
         a.plot(zc, c['Qh'] / 1e3, '-', lw=1.1, color=col, label=f"blend s = {c['s']:.3f}")
     a.axvline(ax.g['z_act0'], color='#B5520A', lw=0.6, ls='--')
-    a.set_xlabel('ring centre z [m]')
+    a.set_xlabel('ring center z [m]')
     a.set_ylabel('Q_block per ring [kW]')
     a.legend(fontsize=6.3, ncol=3)
     a.grid(alpha=0.3)
@@ -412,7 +412,7 @@ def sec_radiation(doc, ctx):
         'Symmetry lumping: one cavity wall, one liner face and one representative vane per class (face, corner) '
         'are traced, and their areas multiplied by 4. Hits on any of the four copies go to the same lumped '
         'surface. This needs only the 90° rotational symmetry, which holds because all 8 vanes rotate the same '
-        'way about their own centres. Mirror symmetry is not assumed.',
+        'way about their own centers. Mirror symmetry is not assumed.',
         'Vane faces are split at every block-ring edge, including the lower zone, and into 2 bins along the '
         'vane length. The bin count is fixed in code and not exposed in the YAML.',
         'The closed-octagon footprint (|x|, |y| ≤ 1.5 l and |x| + |y| ≤ 2 l) only labels the floor and ceiling '
@@ -561,7 +561,7 @@ def sec_radiation(doc, ctx):
                  "The vane model blends the three anchor matrices in s. The IMEX update is in "
                  f"{_ref(CP, 'implicit = dQ_dTw is not None')} (section 4.1).")
     dr = (m.r_out - m.r_in) / m.storage.num_rad_segments
-    doc.review(f"The emitting temperature is the centre of the first radial cell (dr = {dr * 1e3:.0f} mm, so the "
+    doc.review(f"The emitting temperature is the center of the first radial cell (dr = {dr * 1e3:.0f} mm, so the "
                f"node sits {dr * 500:.0f} mm inside the surface). There is no half-cell resistance to the surface. "
                "At a wall flux of 7-17 kW/m² and k = 20 W/m·K the real surface is about 10-30 K cooler, so "
                "radiation, vane position and cutoff timing are driven by a slightly hot temperature. Estimated "
@@ -604,12 +604,12 @@ def sec_radiation(doc, ctx):
     if R.get('comp'):
         q = R['comp'][0]['Qt'] / 1e3
         b0_txt = (f"With a hotter bottom and a reradiating floor, the bottom ring B0 radiates far more than its "
-                  f"neighbours. In the {R['comp'][0]['theta']:g}° comparison case of section 4.3, B0 gives "
+                  f"neighbors. In the {R['comp'][0]['theta']:g}° comparison case of section 4.3, B0 gives "
                   f"{q[0]:.1f} kW against {q[2:min(9, nl)].min():.1f}-{q[2:min(9, nl)].max():.1f} kW for rings "
                   f"2-{min(8, nl - 1)}. This follows from the adiabatic-floor assumption.")
     else:
         b0_txt = ('With a hotter bottom and a reradiating floor, the bottom ring B0 radiates more than its '
-                  'neighbours (adiabatic-floor assumption).')
+                  'neighbors (adiabatic-floor assumption).')
     doc.bl([
         'Floor and ceiling (in and out) are adiabatic reradiating surfaces, so there is no radiative loss '
         'through the cavity ends. Insulation losses through the roof and floor are applied to the block rings '
@@ -630,8 +630,8 @@ def sec_radiation(doc, ctx):
 
     # ======================================================================
     doc.h2('4.3 Shades (rotating vanes)')
-    doc.p('Eight vanes (modelled as rigid graphite felt, RGF) surround the liner on an octagon. Each runs the full block height and '
-          'turns about its own vertical centre line. At 0° they form a closed octagonal ring with small corner '
+    doc.p('Eight vanes (modeled as rigid graphite felt, RGF) surround the liner on an octagon. Each runs the full block height and '
+          'turns about its own vertical center line. At 0° they form a closed octagonal ring with small corner '
           'gaps; at 90° they are edge-on. Turning them throttles the radiation from the block wall to the '
           'liner. This is how the cell flux is held at the setpoint while the block cools.')
     doc.h3('Geometry')
@@ -644,7 +644,7 @@ def sec_radiation(doc, ctx):
         'Face vanes (4, on the axes): pivot at radius 1.5 l, length l − 2δ.',
         'Corner vanes (4, on the diagonals): pivot at l√2, length l√2 − 2δ.',
         'The shortening δ leaves the gap g between the inner corners of adjacent closed vanes.',
-        'All 8 vanes turn by the same angle θ about their centres (0 = tangential/closed, 90° = radial/edge-on).',
+        'All 8 vanes turn by the same angle θ about their centers (0 = tangential/closed, 90° = radial/edge-on).',
         'When open, a face vane spans radius l..2l and clears the wall by c + δ. A corner vane clears the liner '
         'corner by c + δ along the diagonal.',
     ])
@@ -656,7 +656,7 @@ def sec_radiation(doc, ctx):
             ('effective lengths face / corner', f"{lay['l'] - 2 * shorten:.4f} m / {lay['l'] * np.sqrt(2) - 2 * shorten:.4f} m"),
             ('cavity side S (r_in = 2S/π)', f"{S:.4f} m ({m.r_in:.4f} m)")], w0=2.6)
     doc.fig(_fig_vanes(R), f"Plan view of the vanes at the three anchor angles and at 30° (not an anchor). "
-                           f"Brown: cavity wall; grey: liner; blue: stick; dark/light green: face/corner vanes; "
+                           f"Brown: cavity wall; gray: liner; blue: stick; dark/light green: face/corner vanes; "
                            f"dotted: the closed-octagon footprint. Drawn from {_ref(CO, 'def _vane_boxes')}.",
             name='Figure 4.3.1')
     try:
@@ -690,7 +690,7 @@ def sec_radiation(doc, ctx):
         'f_shade is reported as f = 1 − s/2. It is a blend parameter, NOT a blocked area fraction: f = 0.5 is '
         f"the {ax.THETA_MID:g}° anchor. The time-step rule (section 6) uses f = 1 (closed), 0 < f < 1 and "
         'f = 0 (open).',
-        'Vane angle (plots only): within each s segment, s is mapped to angle using the normalised heat-fraction '
+        'Vane angle (plots only): within each s segment, s is mapped to angle using the normalized heat-fraction '
         'curve between the two anchor angles. The curve comes from the vane study table VANE_GRID, at this '
         f"vane's R'' = t/k_RGF(1900 K) = {float(R['C'].vane_R_cond(lay['t'])):.3g} m²K/W and H/L = "
         f"{float(me.edges[-1]) / m.L:.2f}.",
@@ -743,11 +743,11 @@ def sec_radiation(doc, ctx):
            where=f"I(T) is tabulated by cumulative trapezoid from {kir.T[0]:.0f} to {kir.T[-1]:.0f} K in "
                  f"{kir.T[1] - kir.T[0]:g} K steps and linearly interpolated, clamped outside "
                  f"({_ref(AX, obj=AX.Kirchhoff)}). This is the n → ∞ limit of a layered model, so "
-                 "no layer discretisation is needed.")
+                 "no layer discretization is needed.")
     doc.bl([
         f"Vane surfaces are gray with ε_s = shade.surface_emissivity = {eps_s:g} on both faces. End faces "
         "are reradiating.",
-        'Not modelled: conduction along the vane (between length bins or rings), conduction to pivots or '
+        'Not modeled: conduction along the vane (between length bins or rings), conduction to pivots or '
         'supports, and vane heat capacity (quasi-steady).',
     ])
     doc.review('Vane conduction uses RGF felt in argon (ins_tcx, 0.09-1.235 W/m·K, constant above 2500 °C). '

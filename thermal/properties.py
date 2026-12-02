@@ -56,7 +56,7 @@ def zrc_emis_temp(temp: float) -> float:
 def zrc_emis_wavelength_temp(wavelength: float, temp: float) -> float:
     """ZrC spectral emissivity vs wavelength [µm] and temperature [K].
 
-    ZrC is near-grey with a slight increase toward longer wavelengths (the integral
+    ZrC is near-gray with a slight increase toward longer wavelengths (the integral
     emissivity exceeds the monochromatic value at 0.665 µm at all temperatures).
     Calibrated to Table A.6: ε(0.665 µm) ≈ 0.60 @ 1000 K, 0.48 @ 2000 K,
     0.42 @ 2500 K, 0.40 @ 3000 K. Shabalin 'Ultra-High Temperature Materials II'.
@@ -77,7 +77,7 @@ def gr_emis(temp: float) -> float:
     return 0.679 + 6e-5 * temp
     #return 0.8
 
-def wc_emis_grey(temp: float) -> float:
+def wc_emis_gray(temp: float) -> float:
     """
     Calculate the emissivity of tungsten as a function of temperature.
 

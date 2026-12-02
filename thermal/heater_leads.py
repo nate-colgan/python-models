@@ -6,7 +6,7 @@ current I = P / V from the element, at the bottom face of the top Thermax (x = 0
 the Thermax (thickness L = tank.t_top) to the terminal at its top face (x = L). A lead is up to
 `zones` material zones in series, hot -> cold (default graphite / tungsten / copper), each a
 solid round bar of its own diameter and length. The optimizer picks the diameters and lengths
-that minimise the lifetime cost of one lead:
+that minimize the lifetime cost of one lead:
 
     capex     material (volume x $/m3) + joints + heat rejection ($/kW_th on the peak load)
               + heater supply ($/kW on the lead's Joule power), x (1 + soft_cost_frac)
@@ -59,13 +59,13 @@ joint diameter = the smaller body diameter). Each joint has a specific contact r
 deposited at the joint. Graphite / tungsten: a WC bond forms, r_c ~ 0. The actuated joint (the one
 opened when idle, idle_break_after) uses r_actuated and must stay below break_T_max (louver bands):
 closed (charging) at the joint, open (idle) on the cold socket face; the withdrawn pin heats up while
-open (reported, T_pin) and meets the louvers hot on closing (transient, not modelled). Fixed joints
+open (reported, T_pin) and meets the louvers hot on closing (transient, not modeled). Fixed joints
 use r_fixed. The thermal contact resistance is neglected
-(Wiedemann-Franz gives > 10 W/K for these contacts, against ~0.1 W/K for a metre of the bar).
+(Wiedemann-Franz gives > 10 W/K for these contacts, against ~0.1 W/K for a meter of the bar).
 Materials can have a minimum bar diameter d_min (tungsten 25 mm); a zone next to one is at least
 that diameter too (it holds the socket).
 
-Not modelled: the lead above the insulation top face, the
+Not modeled: the lead above the insulation top face, the
 current falling once the heater holds max_temperature (the charge state uses the rated current
 throughout: conservative for Joule heat), insulation disturbed by the lead, axial variation of
 the heater current, W-C reaction at a graphite / tungsten joint (W2C / WC form above ~1400 C).
@@ -311,7 +311,7 @@ def make_lead(ctx, d, fracs, cooled, zones=None, fj=None):
     fj = [1.0] * (n - 1) if fj is None else [float(v) for v in fj]
     d_joint = [fj[j] * min(d[j], d[j + 1]) for j in range(n - 1)]
     for j in range(n - 1):                 # a minimum-diameter bar keeps it through the joint: the
-        dm = max(_d_min(ctx, zones[j]), _d_min(ctx, zones[j + 1]))   # neighbour holds the socket
+        dm = max(_d_min(ctx, zones[j]), _d_min(ctx, zones[j + 1]))   # neighbor holds the socket
         if d_joint[j] < dm:
             d_joint[j] = dm
             d[j], d[j + 1] = max(d[j], dm), max(d[j + 1], dm)
@@ -610,7 +610,7 @@ def solve_state(ctx, lead, state, max_iter=300, tol=1e-3):
     # joints: temperature at each zone boundary vs the lower T_max of the two materials (the colder side)
     # the actuated joint (opened when idle) also below break_T_max: closed, at the joint; open, the cold
     # (socket, louver-band) face. The withdrawn pin on the hot side heats up while open (reported as
-    # T_pin); it meets the louvers hot when the joint closes again (transient, not modelled)
+    # T_pin); it meets the louvers hot when the joint closes again (transient, not modeled)
     T_joint = []
     act_name = li.get('idle_break_after')
     for j in range(1, nz):
@@ -627,7 +627,7 @@ def solve_state(ctx, lead, state, max_iter=300, tol=1e-3):
         T_joint.append(dict(between=(names[j - 1], names[j]), x=float(edges[j]), T=Tj, limit=lim, actuated=act,
                             T_pin=T_pin))
         viol += max(0.0, Tj - lim)
-    cv = b - a                             # control-volume lengths: per-metre profiles = S / cv, q / cv
+    cv = b - a                             # control-volume lengths: per-meter profiles = S / cv, q / cv
     out.update(ok=True, iters=it + 1, x=x, T=T, Tw=Tw, w=w, q_ex=q, S=S, cv=cv, joule_per_m=S / cv,
                q_ex_per_m=q / cv, cool=cool, Q_hot=Q_hot, Q_end=Q_end,
                Q_J=Q_J_tot, Q_rej=Q_rej, Q_cool_absorb=absorb, drain=drain, loss=loss,
@@ -922,7 +922,7 @@ MAT_COLORS = {'graphite': '#5a5a5a', 'tungsten': '#7f9cc0', 'molybdenum': '#9d8f
 
 
 def _with_cool(s, key):
-    """Height and a per-metre profile along the whole lead, incl. a water-cooled last zone."""
+    """Height and a per-meter profile along the whole lead, incl. a water-cooled last zone."""
     x, v = s['x'], s[key]
     if s.get('cool') is not None:
         x, v = np.concatenate([x, s['cool']['x']]), np.concatenate([v, s['cool'][key]])
@@ -931,7 +931,7 @@ def _with_cool(s, key):
 
 def plot_lead_section(ctx, res, title=''):
     """One lead: to-scale cross-section through the top insulation (material zones, bar
-    diameters, gap, the Thermax around it) beside the temperature and the heat per metre along
+    diameters, gap, the Thermax around it) beside the temperature and the heat per meter along
     it (Joule heating and exchange with the insulation), all on the same height axis."""
     import matplotlib.pyplot as plt
     from matplotlib.patches import Rectangle
@@ -1023,7 +1023,7 @@ def plot_lead_section(ctx, res, title=''):
     ax1.legend(fontsize=7.5, loc='upper right', frameon=False)
     ax1.set_title('Temperature', fontsize=9.5)
 
-    # -- heat per metre --
+    # -- heat per meter --
     if ch.get('ok'):
         x, J = _with_cool(ch, 'joule_per_m')
         ax2.plot(J / 1e3, x, color='#d0782a', lw=2, label=f"Joule heating, charge ({ch['Q_J'] / 1e3:.1f} kW)")
@@ -1033,7 +1033,7 @@ def plot_lead_section(ctx, res, title=''):
         x, q = _with_cool(idle, 'q_ex_per_m')
         ax2.plot(q / 1e3, x, color='#1f4e9e', lw=1.0, ls=':', label='to insulation, idle')
     ax2.axvline(0, color='#444444', lw=0.7)
-    ax2.set_xlabel('heat per metre of lead [kW/m]')
+    ax2.set_xlabel('heat per meter of lead [kW/m]')
     ax2.grid(alpha=0.3)
     ax2.legend(fontsize=7.5, loc='upper left', frameon=False)
     ax2.set_title('Heat generation and exchange', fontsize=9.5)
@@ -1123,7 +1123,7 @@ TABLE_DEFAULTS = {
     'I_kA': [4.0, 10.0],
     'zones': ['graphite', 'tungsten', 'copper'],
     # passive copper (terminal clamp water-cooled at the top face only): Nate 2026-11-30. A water-cooled
-    # last zone carries cooling_cost_per_heater and risk / machining not otherwise modelled
+    # last zone carries cooling_cost_per_heater and risk / machining not otherwise modeled
     'cooled': False,
     # idle disconnect: the tungsten / copper joint (louver-band plug-in, actuated; <= break_T_max)
     # opened when idle. Nate 2026-11-30 (was the graphite / tungsten joint, now a fixed WC bond)

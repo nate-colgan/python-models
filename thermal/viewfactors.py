@@ -29,7 +29,7 @@ ring-to-ring kernel depends only on axial separation):
   closure, floor<->ceiling by row closure. Row sums and reciprocity hold to
   round-off.
 Monte Carlo (inner/unshaded enclosure when the liner stops above the floor,
-or on request for cross-checks): vectorised diffuse ray tracing with scrambled
+or on request for cross-checks): vectorized diffuse ray tracing with scrambled
 Sobol sampling (fixed seed), then symmetric Sinkhorn scaling so reciprocity and
 row sums hold exactly. Accuracy target: 2% on every view factor > 0.05.
 
@@ -49,7 +49,7 @@ _INF = np.inf
 # ============================================================================
 def coax_F_outer_to_inner(r1, r2, h):
     """F from inner surface of outer cylinder (r2) to outer surface of inner
-    cylinder (r1), both of length h, aligned. Vectorised in h; F(0) = 0."""
+    cylinder (r1), both of length h, aligned. Vectorized in h; F(0) = 0."""
     h = np.asarray(h, dtype=float)
     hs = np.where(h > 0, h, 1.0)
     R = r2 / r1
@@ -64,7 +64,7 @@ def coax_F_outer_to_inner(r1, r2, h):
 
 def coax_F_outer_self(r1, r2, h):
     """F from inner surface of outer cylinder (r2) to itself, with a coaxial
-    inner cylinder (r1) of the same length h. Vectorised in h; F(0) = 0."""
+    inner cylinder (r1) of the same length h. Vectorized in h; F(0) = 0."""
     h = np.asarray(h, dtype=float)
     hs = np.where(h > 0, h, 1.0)
     R = r2 / r1

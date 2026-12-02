@@ -9,7 +9,7 @@ One design = one call of `evaluate(x, base_cfg, opt)`:
                      block average at which the shades are fully open, block volume so that
                      happens at the target duration (T_max is the design variable).
                      Deposition happens only while the stick is in: during charge and hold
-                     the stick is retracted and a door closes the hole (door loss not modelled).
+                     the stick is retracted and a door closes the hole (door loss not modeled).
   3. tank            sized on the clean stick, AC basis: N_ps = the layout's feasible count >=
                      ceil(P_rated / P_stick_AC), N_h heaters of the layout (thermal/layout.py),
                      energy target enforced on clean performance
@@ -23,16 +23,16 @@ One design = one call of `evaluate(x, base_cfg, opt)`:
                      heat-rejection fans) / AC in (incl. hold losses), and the lifetime cost
                      of the energy lost = price x (AC in - net AC out) x cycles
 
-Optimized variables (DESIGN_VARS, or opt['design_vars'] from the notebook inputs cell) are reparameterised so every point in the box is a
+Optimized variables (DESIGN_VARS, or opt['design_vars'] from the notebook inputs cell) are reparameterized so every point in the box is a
 valid geometry: powerstick side as a fraction of what fits in the liner, block height as
 a fraction between L + min_lower_zone and H_max. T_min and the swing are outputs of the sizing; T_min >=
 T_min_floor_C and swing_min <= swing <= swing_max are constraints.
 
-Objective: minimise lifetime cost = lifetime capex + lifetime cost of the energy lost,
+Objective: minimize lifetime cost = lifetime capex + lifetime cost of the energy lost,
 with one electricity price for charge and discharge (so efficiency is weighted in $).
-Optional floor RTE >= objective.rte_min. `differential_evolution` minimises
+Optional floor RTE >= objective.rte_min. `differential_evolution` minimizes
 f = lifetime_cost / 1e6 for feasible designs and f = INFEASIBLE + 1e3 x (sum of
-normalised constraint violations) otherwise.
+normalized constraint violations) otherwise.
 """
 import contextlib
 import copy
@@ -138,7 +138,7 @@ OPT_DEFAULTS = {
     # target counts as met within tol_t.
     'sizing': {'tol_T': 3.0, 'tol_t': 0.01, 'max_iter': 6, 'swing_guess': 500.0,
                # optimizer runs: start the shade-open sizing from the swing and volume factor of the nearest
-               # design already sized in the run (or the seed runs), if within warm_dist (normalised design
+               # design already sized in the run (or the seed runs), if within warm_dist (normalized design
                # variables, Euclidean); fewer sizing discharges, same converged result within tol_T / tol_t
                'warm_start': True, 'warm_dist': 0.25},
     'geometry': {
@@ -149,10 +149,10 @@ OPT_DEFAULTS = {
         'heater_arc_V_per_in': 7.5,        # V/in arcing breakdown across the heater gap (argon, hot)
         'H_max': 14.0,            # m block height upper bound
         'min_lower_zone': 0.25,   # m block always this much taller than the stick: a floor below the stick,
-                                  #   liner bottom + RGF pad and radiation through the lower zone are always modelled
+                                  #   liner bottom + RGF pad and radiation through the lower zone are always modeled
         'T_cap_C': 2500.0,        # C block T_max cap (heater max 2600 C)
         'T_min_floor_C': 1400.0,  # C lowest allowed T_min (constraint; T_min is a sizing output)
-        'min_wall': 0.30,         # m min graphite wall between neighbouring cavities (constraint);
+        'min_wall': 0.30,         # m min graphite wall between neighboring cavities (constraint);
                                   #   stick cavities turned 45 deg to the checkerboard grid
         'swing_min': 200.0, 'swing_max': 1000.0,   # C allowed swing (constraint)
     },
@@ -163,7 +163,7 @@ OPT_DEFAULTS = {
     # heater current leads through the top insulation (thermal/heater_leads.py). table: path of a lead
     # table (HL.build_lead_table) -> every design gets its leads' cost and losses interpolated from it
     # at its heater current, t_top and block T_max, and the element graphite covers the block height
-    # only (the leads replace the length through the roof). None -> leads not modelled (the element
+    # only (the leads replace the length through the roof). None -> leads not modeled (the element
     # runs on through the top insulation, as before).
     'leads': {'table': None, 'n_per_heater': 2},
     # screening fidelity (sensitivity study 2026-11-25, p87 pilot designs vs DETAILED: capex + energy within
@@ -220,7 +220,7 @@ def free_mask(opt):
 
 
 def _span(lo, hi):
-    """Bound widths for normalising x (1 for pinned variables)."""
+    """Bound widths for normalizing x (1 for pinned variables)."""
     return np.where(np.asarray(hi) > np.asarray(lo), np.asarray(hi) - np.asarray(lo), 1.0)
 
 
@@ -503,7 +503,7 @@ def _charge(m, cfg, ar, end_hr, dt_scale, P=None, sink_obj=None):
 
 
 def heater_gap(opt, cfg):
-    """Minimum clearance heater element -> cavity wall [m] (at the square cavity's face centres, the
+    """Minimum clearance heater element -> cavity wall [m] (at the square cavity's face centers, the
     closest points): geometry.heater_min_gap if it is a number,
     else the arcing clearance of the heater supply voltage, V / heater_arc_V_per_in (7.5 V/in: 60 V ->
     8 in = 0.203 m), V = YAML heater.voltage."""
@@ -520,7 +520,7 @@ def heater_search(m, cfg, opt):
     """Heater power and cavity for t_charge <= charge_hr. The power cap is YAML
     heater.max_power_per_m x heater length (= block height).
       - cavity at its minimum (a square of side 2 (element radius + heater_gap), the gap at its face
-        centres; the 1-D heater cell uses its perimeter-equivalent radius 4 (r_h + gap) / pi; the gap is the arc clearance of the
+        centers; the 1-D heater cell uses its perimeter-equivalent radius 4 (r_h + gap) / pi; the gap is the arc clearance of the
         heater voltage, or a fixed geometry.heater_min_gap) meets the target at the cap: the heater
         power is cut to the smallest that still meets it (electrics costed on that);
       - otherwise the cavity grows at the cap: smallest area_ratio that meets it.
@@ -775,7 +775,7 @@ def evaluate_design(d, base_cfg, opt):
     opt = apply_scenario(opt)                  # no-op when build_opt already applied it
     pats = layout_patterns(opt)
     eco, cost, dep, par = opt['economics'], opt['costs'], opt['deposition'], opt['parasitics']
-    lt = lead_table(opt)                       # heater lead table (None: leads not modelled)
+    lt = lead_table(opt)                       # heater lead table (None: leads not modeled)
     cfg = design_cfg(base_cfg, dict(d, layout=pats[0]), opt)      # sizing sink: the first pattern's plant
     out = dict(design=d)
     viol = {}
@@ -882,7 +882,7 @@ def evaluate_design(d, base_cfg, opt):
         cfg['heater']['area_ratio'] = hs['ar']
         hz, geo, c = tank.hz, tank.geo, tank.cfg
         N, N_h = hz.N_ps, hz.N_h
-        # graphite walls between neighbouring cavities of the layout
+        # graphite walls between neighboring cavities of the layout
         pitch, webs = tk.cavity_webs(m.r_in, m.r_out, hs['r_cav'], layout=hz.layout)
         out.update(pitch=pitch, webs=webs, min_wall=min(webs.values()), layout_tier=hz.cluster['tier'],
                    layout_group=hz.cluster['group'])
@@ -960,7 +960,7 @@ def evaluate_design(d, base_cfg, opt):
         stick_cost = cell_cost + cost['stick_per_m'] * m.L + cost['stick_fixed']
         ls = liner_shade_costs(m, cfg['tank']['t_top'], cost)
         P_heat_kW = hs['P_heater'] / 1e3
-        # element graphite: block height only when the leads are modelled (they replace the length
+        # element graphite: block height only when the leads are modeled (they replace the length
         # through the roof insulation); else the element runs on through the top insulation
         m_heater = element_mass(hs['element'], hz.H_block + (0.0 if lt else c['t_top']))   # kg
         heater_per_kg = cost.get('heater_graphite_per_kg')
@@ -1117,7 +1117,7 @@ def objective_from(res):
 class Objective:
     """Picklable objective for differential_evolution (workers). Logs every evaluation
     to <log_dir>/evals_<pid>.jsonl. Warm start (opt sizing.warm_start): every sized design is added
-    to <log_dir>/warm_<pid>.jsonl (normalised x, swing, volume factor; the seed runs' designs in
+    to <log_dir>/warm_<pid>.jsonl (normalized x, swing, volume factor; the seed runs' designs in
     warm_seed.jsonl); a new design starts its shade-open sizing from the nearest one within
     sizing.warm_dist."""
 
@@ -1255,7 +1255,7 @@ def seed_population(opt, popsize, seed_rows, seed_frac=0.3, x0=None, seed=0):
 
 
 def write_warm_seed(opt, log_dir, seed_rows):
-    """Warm-start records (normalised x with this run's bounds, swing, volume factor) of the seed runs'
+    """Warm-start records (normalized x with this run's bounds, swing, volume factor) of the seed runs'
     sized designs -> <log_dir>/warm_seed.jsonl"""
     lo, hi = np.array(var_bounds(opt)).T
     os.makedirs(log_dir, exist_ok=True)
@@ -1274,7 +1274,7 @@ def write_warm_seed(opt, log_dir, seed_rows):
 
 
 def population_diversity(pop, opt):
-    """Spread of a DE population in normalised design variables (each variable scaled to its
+    """Spread of a DE population in normalized design variables (each variable scaled to its
     bounds): mean over the variables of the population's standard deviation. A uniform random
     population is ~0.29; a collapsed one -> 0."""
     b = np.array(var_bounds(opt), float)

@@ -137,7 +137,7 @@ def _fig_plan(r_in, r_out, r_hc, label):
     ax.set_aspect('equal')
     ax.set_xlabel('m')
     ax.set_ylabel('m')
-    txt = (f"p = {p:.2f} m  (stick-heater centres)\n"
+    txt = (f"p = {p:.2f} m  (stick-heater centers)\n"
            f"S = {S:.2f} m  (stick cavity side)\n"
            f"S_h = {S_h:.2f} m  (heater cavity side)\n"
            f"turned {rot:g} deg (thickest thinnest wall)\n"
@@ -165,7 +165,7 @@ def _fig_section():
     R(0, 0.55, 9.6, 0.9, '#e8e2bd')
     ax.text(4.6, 0.72, 'cellular glass', ha='center', va='center', fontsize=7)
     R(0, 0.9, 9.6, 1.25, '#d9b99b')
-    ax.text(4.6, 1.07, 'HT slab, rails, firebrick caps  (cost only: no heat path modelled)', ha='center',
+    ax.text(4.6, 1.07, 'HT slab, rails, firebrick caps  (cost only: no heat path modeled)', ha='center',
             va='center', fontsize=7)
     R(0, 1.25, 9.6, 1.65, 'white')
     for x in np.arange(0.15, 9.3, 0.3):
@@ -612,7 +612,7 @@ def sec_tank(doc, ctx):
     ])
     from . import layout as LY
     doc.p("Layout (thermal/layout.py, tank.layout; the optimizer input layout.pattern). Sticks and heaters sit in one "
-          "graphite matrix in one of four patterns, and every stick must have its full ring of heater neighbours "
+          "graphite matrix in one of four patterns, and every stick must have its full ring of heater neighbors "
           "(perimeter heaters), so in general N_h != N_ps:")
     doc.table(['pattern', 'heaters around a stick', 'sticks around a heater', 'heaters per stick (bulk)',
                'k = plan area per stick / d^2'],
@@ -622,21 +622,25 @@ def sec_tank(doc, ctx):
           "'feasible' counts are allowed: the smallest Tier A count >= N_req. A Tier A cluster has every stick fully "
           "surrounded, no empty stick slot enclosed by its heaters, every slot inside its convex hull filled, and "
           "at least three mirror axes (D3 / D4 / D6). From 20 sticks N_ps = N_req, in a round cluster (the N_ps stick "
-          "sites nearest the high-symmetry centre that needs the fewest heaters); N_h is every heater site next to "
+          "sites nearest the high-symmetry center that needs the fewest heaters); N_h is every heater site next to "
           "a stick, so the heaters per stick approach the bulk ratio as the plant grows.")
     doc.code(LY.table())
     doc.fig(LY.plot_patterns(), "Feasible (Tier A) layouts below 20 sticks: sticks (blue squares) and heaters "
                                 "(red circles) at unit stick-heater spacing; title N_ps + N_h.", width=6.4,
             name='Figure 5.1a')
-    doc.eq(r'A_s = \pi r_{out}^2 + \rho\,A_{hcav} = k\,d^2,\qquad D_{hot} = 2\left(d \max_i |x_i| + d/2\right)',
+    doc.eq(r'A_s = \pi r_{out}^2 + \rho\,A_{hcav} = k\,d^2,\qquad D_{hot} = 2\,d \max_j |v_j|',
            where='A_s: plan area per stick (its cell circle: graphite + cavity, and its bulk share rho of heater '
-                 'cavities); d: stick-heater centre spacing; x_i: unit-spacing positions of every stick and heater '
-                 'about the cluster centroid. Checkerboard: k = 2 and d = the old pitch p = sqrt(A_c / 2).')
-    doc.eq(r'm_g = \rho_g H \left[(N_{ps} + N_h)\frac{k d^2}{1 + \rho} - N_{ps} S^2 - N_h A_{hcav}\right],\qquad '
+                 'cavities); d: stick-heater center spacing; x_i: unit-spacing positions of every stick and heater '
+                 'about the cluster centroid; v_j: vertices of the graphite outline (layout.graphite_outline: the '
+                 'convex hull of every site\'s lattice cell, an octagon for the small checkerboard clusters; Nate '
+                 '2026-12-02), so the hot-zone circle encloses the graphite. Checkerboard: k = 2 and d = the old '
+                 'pitch p = sqrt(A_c / 2).')
+    doc.eq(r'm_g = \rho_g H \left[A_{out} d^2 - N_{ps} S^2 - N_h A_{hcav}\right],\qquad '
            r'\phi_{fill} = \frac{N_{ps}\,\pi (r_{out}^2 - r_{in}^2) H}{A_{hot} H}',
-           where='m_g: graphite (cost, column and foundation load): every cavity\'s lattice cell (k d^2 / (1 + rho) '
-                 'per site) less the cavities, so the perimeter heaters carry their graphite; the rest of the '
-                 'hot-zone circle is insulation, while the side losses use the full circle (conservative). The '
+           where='m_g: graphite (cost, column and foundation load): the graphite outline (area A_out at unit '
+                 'spacing: the convex hull of the cavities\' lattice cells, so the perimeter heaters carry their '
+                 'graphite and the notches between them are filled) less the cavities; the rest of the hot-zone '
+                 'circle is insulation, while the side losses use the full circle (conservative). The '
                  'stick cells\' graphite N_ps V_block is the part that swings (E_th; phi_fill spreads the roof / '
                  'floor loss over the cells, section 5.7).')
     doc.eq(r'E_{th} = N_{ps} E_{stick,th},\qquad \epsilon_E = \frac{N_{ps} E_{stick,e}}{P_{rated}\,t_{dur}} - 1',
@@ -654,7 +658,7 @@ def sec_tank(doc, ctx):
           "orientations considered). On the checkerboard that is 0 deg, faces of stick and heater facing each other:")
     doc.eq(r'w_{sh} = d - (S + S_h)/2,\quad w_{ss} = \sqrt{2}\,(d - S),\quad w_{hh} = \sqrt{2}\,(d - S_h)'
            r'\qquad (45^\circ:\ w_{sh} = d - (S + S_h)/\sqrt{2},\ w_{ss} = \sqrt{2}\,d - S)')
-    doc.p("In general the walls are the exact square-to-square distances to the nearest neighbours of each kind. "
+    doc.p("In general the walls are the exact square-to-square distances to the nearest neighbors of each kind. "
           "The spacing counts the true areas: k d^2 = pi (r_out^2 - r_in^2) + S^2 + rho S_h^2, so the lattice holds "
           "exactly the 1-D stick cell's graphite per stick.")
     if cy is not None:
@@ -668,7 +672,7 @@ def sec_tank(doc, ctx):
     doc.fig(fig, f"Checkerboard hot zone in plan, bulk ({lab}: r_in {r_in:.3f} m, r_out {r_out:.3f} m, r_hc {r_hc:.3f} m). "
                  "Square stick cavities (blue sticks) and square heater cavities (red heaters) alternate on pitch p, "
                  "turned together. The dashed circle is the stick cell's analysis annulus (area pi r_out^2), which "
-                 "overlaps its neighbours: it is an equal-area model, not a geometric boundary.", width=5.6,
+                 "overlaps its neighbors: it is an equal-area model, not a geometric boundary.", width=5.6,
             name='Figure 5.1')
     doc.p("The 1-D cells use round cavities with the squares' perimeters (so their wall areas, which set the "
           "radiation, are right; their cavity areas are 27 % larger than the squares'). The spacing above uses the "
@@ -705,7 +709,7 @@ def sec_tank(doc, ctx):
     fig = _fig_section()
     doc.fig(fig, "Schematic half section of the tank (not to scale) with the heat-flow paths. Red: insulation "
                  "losses; blue: floor-cooling air. The slab, cellular glass and mat below the floor channels are "
-                 "costed but carry no modelled heat.", width=6.6, name='Figure 5.2')
+                 "costed but carry no modeled heat.", width=6.6, name='Figure 5.2')
     doc.fig(_fig_network(), "Heat-flow network. Each box is a 1-D element solved in closed form or by a scalar root "
                             "find; the floor block is a fixed point on the floor temperature.", width=6.6,
             name='Figure 5.3')
@@ -737,7 +741,7 @@ def sec_tank(doc, ctx):
            r'\varepsilon\sigma(T_d^4 - T_{amb}^4)\right]',
            where=f"h_hs = {sh['h_headspace']:g} W/m2K, eps_ins = {sh['emis_insulation']:g}. The headspace height "
                  "does not enter, and the upper shell walls around it are not a loss path.")
-    doc.review("Penetration and door losses are not modelled: N_ps stick penetrations, N_h heater leads, 8 shade axles "
+    doc.review("Penetration and door losses are not modeled: N_ps stick penetrations, N_h heater leads, 8 shade axles "
                "per stick through t_top, and the stick-hole doors during charge and hold. With hundreds of sticks "
                "these could be comparable to the 1-D roof loss. [confidence medium; effect unknown, possibly tens "
                "of % of Q_top] (tank.py:370-387)")
@@ -849,7 +853,7 @@ def sec_tank(doc, ctx):
     doc.h2('5.5 Floor cooling')
     doc.p("Steel fins hang under the floor plate. Air is blown once across the full tank diameter through the "
           "channels between the fins (height fin_h + clearance). All the bottom heat Q_bot goes into this air: no "
-          "heat path down into the slab is modelled, and the plate's own conduction and spreading are ignored "
+          "heat path down into the slab is modeled, and the plate's own conduction and spreading are ignored "
           "(floor.plate_t is unused). Air properties are fixed at ~60 C.")
     doc.eq(r's = p_f - t_f,\quad H_{ch} = h_f + c,\quad D_h = \frac{4 s H_{ch}}{2(s + H_{ch})},\quad '
            r'Re = \frac{\rho v D_h}{\mu}')

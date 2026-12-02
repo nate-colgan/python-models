@@ -1,17 +1,18 @@
 """
 2-D plan-view (x-y) transient of a WHOLE small plant (the Pilot): every stick and heater of the layout,
-the graphite of their lattice cells, the Thermax in the rest of the hot-zone circle and in the side wall,
+the graphite filling the convex outline of their lattice cells, the Thermax in the rest of the hot-zone
+circle and in the side wall,
 and the shell to ambient. Shows what the periodic cell of thermal/plan2d.py cannot: the edge effects,
-i.e. how the outer sticks and heaters run against the centre ones. Run once on the optimum's detailed
+i.e. how the outer sticks and heaters run against the center ones. Run once on the optimum's detailed
 full cycle (cycle.run_cycle result); meant for small plants (a 25 MW plant is ~10^6 cells: use
 plan2d's periodic cell there).
 
 Model
-  Domain   the cluster of the layout (layout.plan: N_ps sticks + N_h heaters at spacing d, centred),
+  Domain   the cluster of the layout (layout.plan: N_ps sticks + N_h heaters at spacing d, centerd),
            out to the tank's insulation outer radius (tank geometry r_o). Uniform grid of dx.
-  Material graphite = every cavity site's lattice cell (square of side d on the checkerboard, hexagon on
-           the triangular patterns) less the cavities: what the tank model counts as storage graphite
-           (constant rho, cp, k as the 1-D model). Thermax everywhere else inside r_o (the rest of the
+  Material graphite = the convex outline of the cavity sites' lattice cells (layout.graphite_outline: an
+           octagon for the small checkerboard clusters) less the cavities: what the tank model counts as
+           storage graphite (constant rho, cp, k as the 1-D model). Thermax everywhere else inside r_o (the rest of the
            hot-zone circle and the side wall): rho and cp from the tank YAML (thermax.rho / .cp, cp default
            2000 J/kgK), k(T) = properties.
            thermax_tcx, updated every refactor_h (lagged). Shell: convection + radiation to T_amb
@@ -29,10 +30,10 @@ Model
            at the cavity's emitter temperature T_em = (sum ell F T_s^4 / sum ell F)^(1/4): the uniform wall
            temperature that sends the shade octagon (one temperature, like the liner: uniform) the same
            radiation as the actual perimeter distribution of wall SURFACE temperatures T_s (each wall
-           cell's centre temperature corrected by its face's heat flow over the half cell). DC power and
+           cell's center temperature corrected by its face's heat flow over the half cell). DC power and
            cell flux from the same table. All sticks in for the 1-D discharge time. The heat leaves each
            wall face by radiation to the octagon: sigma kappa ell F (T_s^4 - T_b^4) (view factors, as
-           plan2d), so hot faces and face centres give more.
+           plan2d), so hot faces and face centers give more.
   Heaters  each heater runs at the cycle's heater power (the element temperature limit permitting:
            sigma kappa sum ell F (T_el,max^4 - T_wall^4)) until the mean of the graphite nearest to it
            reaches the 1-D charge's end temperature T_max; it comes back on below that by hyst_K while
@@ -43,7 +44,7 @@ Model
            for the mid-swing temperature), a discharge, then n_cycles x (charge, hold, discharge);
            results from the last cycle.
 
-Not modelled: axial variation (depth-averaged), the roof / floor edges, the 2-D field's effect on the
+Not modeled: axial variation (depth-averaged), the roof / floor edges, the 2-D field's effect on the
 stick model beyond its mean wall temperature, heater-lead heat, wear (clean cells).
 """
 import math
@@ -121,23 +122,9 @@ def _calibrate(tab, rd):
 # --------------------------------------------------------------------------
 # grid
 # --------------------------------------------------------------------------
-def _lattice_dirs(P, d):
-    """Unit vectors to the nearest lattice neighbours (4: square lattice, 6: triangular) from the sites P."""
-    from scipy.spatial import cKDTree
-    pairs = cKDTree(P).query_pairs(1.05 * d)
-    ang = set()
-    for a, b in pairs:
-        v = P[b] - P[a]
-        if np.hypot(*v) < 0.95 * d:
-            continue
-        for w in (v, -v):
-            ang.add(round(math.degrees(math.atan2(w[1], w[0])) % 360.0, 1))
-    return np.array([[math.cos(math.radians(a)), math.sin(math.radians(a))] for a in sorted(ang)])
-
-
 def build_plant_grid(lay, d, S_cav, S_hcav, rot, R_hot, R_o, dx, l_oct=None, r_heater=None):
-    """Grid of the whole plant: cavities (square, turned rot), graphite (the sites' lattice cells less the
-    cavities), Thermax (the rest inside R_o). -> dict like plan2d.build_grid plus mat (graphite / thermax
+    """Grid of the whole plant: cavities (square, turned rot), graphite (inside layout.graphite_outline, less
+    the cavities), Thermax (the rest inside R_o). -> dict like plan2d.build_grid plus mat (graphite / thermax
     per unknown), r (radius per unknown), outer [(cell, ell)] boundary faces, region (nearest heater per
     graphite unknown, -1 for Thermax), sites."""
     from scipy.spatial import cKDTree
@@ -155,10 +142,9 @@ def build_plant_grid(lay, d, S_cav, S_hcav, rot, R_hot, R_o, dx, l_oct=None, r_h
     cav_id = -np.ones(X.shape, int)
     for k, cav in enumerate(cavities):
         cav_id[P2._in_square(X, Y, cav['c'], cav['side'], rot)] = k
-    pts = np.column_stack([X.ravel(), Y.ravel()])
-    _, j = cKDTree(sites).query(pts)
-    u = _lattice_dirs(sites, d)
-    inside = (np.einsum('ij,kj->ik', pts - sites[j], u).max(axis=1) <= d / 2 + 1e-9).reshape(X.shape)
+    from matplotlib.path import Path
+    outline = LY.graphite_outline(lay) * d
+    inside = Path(outline).contains_points(np.column_stack([X.ravel(), Y.ravel()]), radius=1e-9).reshape(X.shape)
     graphite = inside & (cav_id < 0)
     thermax = ~inside & (cav_id < 0) & (R <= R_o)
     solid = graphite | thermax
@@ -191,7 +177,7 @@ def build_plant_grid(lay, d, S_cav, S_hcav, rot, R_hot, R_o, dx, l_oct=None, r_h
     region = -np.ones(int(solid.sum()), int)
     _, jr = cKDTree(he).query(np.column_stack([X[graphite], Y[graphite]]))
     region[g_idx] = jr
-    return dict(x=x, y=x, dx=h, dy=h, Lx=2 * Lh, Ly=2 * Lh, x0=-Lh, solid=solid, idx=idx, cav_id=cav_id,
+    return dict(x=x, y=x, dx=h, dy=h, Lx=2 * Lh, Ly=2 * Lh, x0=-Lh, solid=solid, idx=idx, cav_id=cav_id, outline=outline,
                 cavities=cavities, walls=walls, mat=np.where(graphite[solid], 'graphite', 'thermax'),
                 r=R[solid], outer=outer, region=region, sticks=st, heaters=he, S_cav=S_cav, S_hcav=S_hcav,
                 rot=rot, d=d, R_hot=R_hot, R_o=R_o, l_oct=l_oct, r_heater=r_heater, pattern=lay['pattern'])
@@ -228,10 +214,11 @@ def _thermax_profile(r, r_i, r_o, T_i_C, h, T_amb_C):
 # solver
 # --------------------------------------------------------------------------
 def run_plant2d(res, dx=0.05, dt=600.0, n_cycles=3, rot=None, cp_ins=None, refactor_h=6.0, hyst_K=2.0,
-                charge_cap=2.5, n_table=36, cavity_radiation=True, frame_dt_h=None, verbose=True, force=False):
+                charge_cap=2.5, n_table=36, cavity_radiation=True, frame_dt_h=None, hold_frame_dt_h=1.0, verbose=True,
+                force=False):
     """2-D transient of the whole plant of the cycle `res` (cycle.run_cycle result; see the module
     docstring). rot: cavity rotation [deg] (None: the layout's, 0 or 45). frame_dt_h: keep the field every
-    frame_dt_h hours of the last cycle (animate). -> dict(grid, info, series, sticks, heaters, snapshots,
+    frame_dt_h hours of the last cycle (animate), every hold_frame_dt_h hours during the hold. -> dict(grid, info, series, sticks, heaters, snapshots,
     metrics, frames)"""
     t_run = time.perf_counter()
     m, hm, tank = res.m, res.hm, res.tank
@@ -352,7 +339,7 @@ def run_plant2d(res, dx=0.05, dt=600.0, n_cycles=3, rot=None, cp_ins=None, refac
         return v if v is not None else T[ii]
 
     def surface_draw(kind, j, ii, ell, ellF, kappa, target=None, X=None):
-        """Quasi-steady wall surface of one cavity: per face, conduction from the cell centre over the half cell
+        """Quasi-steady wall surface of one cavity: per face, conduction from the cell center over the half cell
         equals the radiation exchange with the inner body, G (T_s - T_c) = sigma kappa ell F (X - T_s^4)
         (G = k ell / (dx / 2)), with X = T_body^4 given, or found so the faces together take `target` [W/m]
         into the wall (negative: out of it). -> (heat into each wall cell [W/m], T_s [K], T_body [K])"""
@@ -432,11 +419,12 @@ def run_plant2d(res, dx=0.05, dt=600.0, n_cycles=3, rot=None, cp_ins=None, refac
         rec['P_heater'].append(ht['P']); rec['T_el'].append(ht['T_el'] - C2K)
         rec['T_reg'].append(np.bincount(reg[reg >= 0], weights=T[reg >= 0], minlength=n_h) / reg_cnt - C2K)
         rec['T_wall_h'].append(wall_means('heater') - C2K)
-        if fr['on'] and clock[0] - fr['t0'] >= fr['next'] - 1e-6:
-            fr['t_h'].append((clock[0] - fr['t0']) / 3600)
+        if fr['on'] and (clock[0] - fr['t0'] >= fr['next'] - 1e-6 or (phase != fr.get('last') and phase != 'hold')):
+            fr['t_h'].append((clock[0] - fr['t0']) / 3600)          # every frame_dt_h; the hold every hold_frame_dt_h
             fr['phase'].append(phase)
             fr['fields'].append(field(np.float32))
-            fr['next'] += frame_dt_h * 3600
+            fr['next'] = clock[0] - fr['t0'] + (max(hold_frame_dt_h, frame_dt_h) if phase == 'hold' else frame_dt_h) * 3600
+        fr['last'] = phase
 
     last_ref = [0.0]
 
@@ -592,7 +580,7 @@ def summary(out):
          f"r {i['R_o']:.2f} m; {mt['n_cells']:,} cells of {mt['dx'] * 1e3:.0f} mm, dt {i['dt']:g} s, {i['n_cycles']} cycles, "
          f"{out['seconds'] / 60:.1f} min)",
          f"  sticks: DC per discharge {st['E_elec_kWh'].min():,.0f}-{st['E_elec_kWh'].max():,.0f} kWh (1-D cell "
-         f"{st['E_elec_1d_kWh']:,.0f}); centre {np.mean(st['E_elec_kWh'][ctr]):,.0f}, outermost {np.mean(st['E_elec_kWh'][edge]):,.0f} "
+         f"{st['E_elec_1d_kWh']:,.0f}); center {np.mean(st['E_elec_kWh'][ctr]):,.0f}, outermost {np.mean(st['E_elec_kWh'][edge]):,.0f} "
          f"kWh ({np.nanmean(rel[edge]) * 100:.1f}% of the 1-D cell); "
          + (f"shades fully open (flux below target) in {int(np.isfinite(st['t_shade_open_h']).sum())} stick(s), from "
             f"{np.nanmin(st['t_shade_open_h']):.1f} h" if np.isfinite(st['t_shade_open_h']).any()
@@ -631,10 +619,12 @@ def _outline(ax, g, labels=True):
                     fontsize=6, color='#1d3f7a' if cav['kind'] == 'stick' else '#8a1c12')
     for r in (g['R_hot'], g['R_o']):
         ax.add_patch(Circle((0, 0), r, fill=False, ec='#666', lw=.6, ls=':'))
+    if g.get('outline') is not None:
+        ax.add_patch(Polygon(g['outline'], closed=True, fill=False, ec='#bbb', lw=.7, ls='-'))
 
 
 def plot_maps(out, keys=('end of charge', 'end of discharge')):
-    """Temperature maps of the whole plant (last cycle), one colour scale."""
+    """Temperature maps of the whole plant (last cycle), one color scale."""
     import matplotlib.pyplot as plt
     g = out['grid']
     vals = np.concatenate([out['snapshots'][k][~np.isnan(out['snapshots'][k])] for k in keys])
@@ -657,7 +647,7 @@ def plot_maps(out, keys=('end of charge', 'end of discharge')):
 
 
 def plot_series(out):
-    """Last cycle, per stick and heater (colour = distance from the centre): DC power, cell flux and emitter
+    """Last cycle, per stick and heater (color = distance from the center): DC power, cell flux and emitter
     temperature (cavity wall surface, view-weighted T^4 mean) through the discharge; heater power and graphite region temperature through the charge."""
     import matplotlib.pyplot as plt
     from matplotlib import cm, colors
@@ -687,7 +677,7 @@ def plot_series(out):
     ax2.scatter(he['r'], he['E_kWh'], c='#d43c2c', marker='^', s=22, label='heaters: energy per charge [kWh]')
     labels = [('discharge [h]', 'stick DC power [kW]'), ('discharge [h]', 'cell flux [W/cm2]'),
               ('discharge [h]', 'emitter: cavity wall surface, radiative mean [C]'), ('charge [h]', 'heater power [kW]'),
-              ('charge [h]', 'graphite around the heater (mean) [C]'), ('distance from the plant centre [m]', 'kWh')]
+              ('charge [h]', 'graphite around the heater (mean) [C]'), ('distance from the plant center [m]', 'kWh')]
     for ax, (xl, yl) in zip(axes.flat, labels):
         ax.set_xlabel(xl, fontsize=8); ax.set_ylabel(yl, fontsize=8); ax.tick_params(labelsize=7); ax.grid(alpha=.3)
     axes[0, 1].axhline(out['metrics']['flux_target'], color='k', ls=':', lw=.8)
@@ -698,14 +688,14 @@ def plot_series(out):
     ax2.tick_params(labelsize=7)
     sm = cm.ScalarMappable(norm=norm, cmap=cmap)
     fig.tight_layout(rect=(0, 0, 0.92, 0.95))
-    fig.colorbar(sm, cax=fig.add_axes([0.935, 0.15, 0.012, 0.7]), label='distance from the centre [m]')
-    fig.suptitle('Whole plant, last cycle: every stick (top) and heater (bottom); colour = distance from the plant '
-                 'centre', fontsize=10)
+    fig.colorbar(sm, cax=fig.add_axes([0.935, 0.15, 0.012, 0.7]), label='distance from the center [m]')
+    fig.suptitle('Whole plant, last cycle: every stick (top) and heater (bottom); color = distance from the plant '
+                 'center', fontsize=10)
     return fig
 
 
 def animate(out, path, fps=30, dpi=80, vmin=None, vmax=None):
-    """Animation of the last cycle (needs run_plant2d(..., frame_dt_h=...)): fixed colour scale. MP4 with
+    """Animation of the last cycle (needs run_plant2d(..., frame_dt_h=...)): fixed color scale. MP4 with
     ffmpeg (or imageio-ffmpeg), else GIF. -> path written"""
     import os
     import matplotlib

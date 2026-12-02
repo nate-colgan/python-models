@@ -634,7 +634,7 @@ class StorageModule:
         return np.diff(edges)
 
     def wall_half_resistance(self, T_wall_node):
-        """Conduction resistance [K/W] per ring from the cavity surface (r_in) to the centre
+        """Conduction resistance [K/W] per ring from the cavity surface (r_in) to the center
         of the first radial node (r_in + dr/2): ln((r_in + dr/2) / r_in) / (2 pi k dz), k at
         the node temperature. The surface temperature is T_s = T_node + R Q_in (Q_in = heat
         into the block at the wall, W)."""
@@ -647,21 +647,21 @@ class StorageModule:
                      sub_steps: int, T_sur: float, block_heat_loss: bool,
                      auto_substep: bool = True, safety: float = 0.9, dQ_dTw=None, Q_out=None):
         """
-        Explicit finite-difference update of the block temperature field (vectorised).
+        Explicit finite-difference update of the block temperature field (vectorized).
 
-        Same discretisation as the original loop version (`_update_temps_reference`):
+        Same discretization as the original loop version (`_update_temps_reference`):
         each node's own k(T) is used for its in- and out-going fluxes; inner wall
         receives Q_rad[i]; outer wall adiabatic or insulated loss; top/bottom
-        adiabatic. Generalised to non-uniform ring heights (set_axial_mesh): radial
+        adiabatic. Generalized to non-uniform ring heights (set_axial_mesh): radial
         conductances scale with ring height, axial conductances use the
-        centre-to-centre distance.
+        center-to-center distance.
 
         Stability: with auto_substep=True the number of sub-steps is raised (never
         lowered) so that every node satisfies dt_sub <= safety * C_node / sum(G_node).
         The count used is stored in self.last_n_sub.
 
         dQ_dTw (optional, nA x nA): sensitivity of the inner-wall heat input Q_rad to
-        the inner-wall temperatures. When given, the wall input is linearised about
+        the inner-wall temperatures. When given, the wall input is linearized about
         the start-of-step wall temperatures, Q = Q_rad + dQ_dTw (T_w - T_w0), and
         treated implicitly in every sub-step (IMEX: conduction explicit, radiation
         implicit). Needed for the axial enclosure model, whose ring-to-ring exchange
@@ -678,7 +678,7 @@ class StorageModule:
         r_inner, r_outer = self.block.rad_in, self.block.rad_out
         dr = (r_outer - r_inner) / nR
         dz = self.axial_dz()                                  # (nA,)
-        dz_c = 0.5 * (dz[1:] + dz[:-1])                       # (nA-1,) centre spacing
+        dz_c = 0.5 * (dz[1:] + dz[:-1])                       # (nA-1,) center spacing
         j = np.arange(nR)
         r_lo = r_inner + j * dr
         r_hi = r_lo + dr
@@ -768,7 +768,7 @@ class StorageModule:
 
     def _update_temps_reference(self, init_temp_dist: np.ndarray, Q_rad: np.ndarray, time_step: float, sub_steps: int, T_sur: float, block_heat_loss: bool) -> np.ndarray:
         """
-        ORIGINAL loop implementation, kept only to verify the vectorised
+        ORIGINAL loop implementation, kept only to verify the vectorized
         update_temps (uniform ring heights only, no stability control).
         Update the temperature distribution in the storage block.
 

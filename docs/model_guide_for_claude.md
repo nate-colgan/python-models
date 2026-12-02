@@ -8,7 +8,7 @@ inputs and numerical settings in detail. This guide covers the rest:
 - why the model is set up the way it is: decisions and their reasons;
 - what changed after the documentation was generated;
 - results so far;
-- what is deliberately not modelled;
+- what is deliberately not modeled;
 - pitfalls.
 
 The user is Nate, who owns the model. Treat his stated decisions below as settled unless he reopens them.
@@ -69,7 +69,7 @@ are °C. Energies in the optimizer records are MWh per cycle (`*_MWh`) or kWh pe
    - The sizing iterates (about 3–4 discharges) because T_min and the volume change the radial profile.
    - An infeasible flux raises `FluxUnreachable`.
 3. **Heater search.** Find the smallest heater power that charges in `charge_hr` (50 h) with the cavity at its minimum gap (0.25 m). The cavity grows only if the power cap is not enough. The cap is `heater.max_power_per_m` × block height, 150 kW/m in the YAML. The heater element is resized for every power tried (`thermal/heater.py`, since 2026-11-24): a tubular graphite element (`heater.type: tube`) whose outer diameter D makes R = V²/P at `heater.voltage` (60 V DC), with wall = `wall_ratio` × D (0.1), R = ρ_e · legs² · H / A and A = π D² w (1 − w). ρ_e is the highest value of `properties.heater_graphite_resistivity` over [T_min, heater max temperature]: Mersen 2020 data, 16.5 µΩ·m at 18 °C, minimum 10.2 near 950 °C, 11.4 at 2002 °C, extrapolated linearly above that (12.2 at the 2600 °C heater max, so the design value comes from the extrapolation). The minimum cavity follows the element radius, and the charge run checks that the element can deliver the power within `max_temperature` (radiation to the cavity). Example: 576 kW → OD 273 mm × 27 mm wall, 6.25 mΩ, 9.6 kA (with the Mersen data).
-4. **Graphite wall check.** The minimum web between neighbouring cavities must be at least 0.30 m.
+4. **Graphite wall check.** The minimum web between neighboring cavities must be at least 0.30 m.
 5. **Tank.** `tank_system` sized on the clean stick's discharge-average AC power: N_ps = ceil(P_rated / P_stick_AC).
 6. **Lifetime-average wear.** A second discharge at twice the lifetime-mean degradation (`lifetime_mean_D`). Performance is the average of the clean and worn runs, which is the exact average over every cycle of the life for performance that is linear in wear.
 7. **Energy per cycle, RTE and capex.** Objective = lifetime capex + electricity price × energy lost over the life.
@@ -103,13 +103,13 @@ Constraints:
 - the cycle fits in 168 h;
 - graphite wall ≥ 0.30 m.
 
-Differential evolution settings: scipy, Sobol initialisation, deferred updating, 20 workers,
+Differential evolution settings: scipy, Sobol initialization, deferred updating, 20 workers,
 popsize 10 (100 designs per generation), 25 generations. A full run is about 3300 designs and about 120 CPU-hours.
 
 ## 4. Decisions and their reasons (settled unless Nate reopens them)
 
 **Objective and accounting**
-- Minimise lifetime capex + `elec_price` × (AC in − net AC out) × cycles × life.
+- Minimize lifetime capex + `elec_price` × (AC in − net AC out) × cycles × life.
   - One price is used for charge and discharge. Its only job is to put a dollar value on efficiency.
   - Runs have used $75/MWh and $150/MWh; the run folder suffix `_p75` / `_p150` records which.
   - Capex is reported separately, without the electricity term.
@@ -207,11 +207,11 @@ popsize 10 (100 designs per generation), 25 generations. A full run is about 330
 
 The documentation predates these changes. Several of its "Items to review" are now resolved.
 
-- **Wall surface vs cell-centre temperature (fixed).**
+- **Wall surface vs cell-center temperature (fixed).**
   - Radiation is now solved at the cavity **surface** temperature, coupled to the first conduction node through a half-cell resistance (`StorageModule.wall_half_resistance`).
-  - Discharge: a linearised surface solve with an effective Jacobian `D_eff = D (I + R_w D)^-1` in the implicit wall update.
+  - Discharge: a linearized surface solve with an effective Jacobian `D_eff = D (I + R_w D)^-1` in the implicit wall update.
   - Charge: a per-ring Newton solve.
-  - The surface runs about 21 K below the node centre in discharge. Stick energy changed +0.8%; the charge took 51.6 h instead of 49.8 h at the same power.
+  - The surface runs about 21 K below the node center in discharge. Stick energy changed +0.8%; the charge took 51.6 h instead of 49.8 h at the same power.
   - Discharge results carry a new `T_wall` key.
 - **Floor:** f_foot hot spot at the outlet column, `floor_limit()` (the design limit if set, else Annex M), v_air 10 m/s, T_limit_design 120 °C.
 - **Foundation pressure** now includes the masses listed in §4.
@@ -228,12 +228,12 @@ The documentation predates these changes. Several of its "Items to review" are n
 
 - **Heater leads (2026-11-24).** `thermal/heater_leads.py`; cells `opt_leads` (after `opt_inputs`) and `lead_*` at the end of the optimizer notebook.
   - Lead model: 1-D steady, zones hot -> cold (default graphite / tungsten / water-cooled copper), each >= 5 cm (`min_zone_len`); a zone left at the minimum is tried removed (`optimize_with_skips`). Joints <= the colder material's T_max. Exact Thermax k(T) profile from block T_max (bottom face). Option: joint after the graphite opened when idle (`idle_break_after`).
-  - **Decision 2026-11-30 (Nate): passive copper** (graphite / tungsten / copper, terminal clamp water-cooled at the top face only, graphite joint open when idle) is the system choice: `TABLE_DEFAULTS['cooled'] = False`, `LEAD_TABLE['cooled'] = False` in the notebook. A copper zone water-cooled along its length carries machining / pumping / leak risk not otherwise modelled: `cooling_cost_per_heater` = $5,000 (split over the leads, x soft costs; the table passes it to the optimizer as `cooling_per_lead`). The 'heater leads' capex line no longer names the lead type (`report.lead_capex_line` reads old and new names).
-  - **Joints (Nate, 2026-11-30):** insertion joints, contact area pi D_j x 1.5 D_j; specific contact resistance per pair in `LEAD_DEFAULTS['contacts']` (graphite/W WC bond ~0; W/Cu fixed 10, actuated louver plug-in 20 micro-ohm cm2), Joule I^2 R_c at the joint. Idle disconnect moved to the actuated W/Cu joint (`idle_break_after='tungsten'`, table default), limit `break_T_max` 150 C (closed: joint; open: socket face; the withdrawn W pin is reported, ~1390 C for the Pilot $250 design: reconnection transient not modelled, open issue). Tungsten `d_min` 25 mm (neighbour widened to hold it). Pilot $250 lead: W 43 mm x 0.67 m, ~$37k per lead.
+  - **Decision 2026-11-30 (Nate): passive copper** (graphite / tungsten / copper, terminal clamp water-cooled at the top face only, graphite joint open when idle) is the system choice: `TABLE_DEFAULTS['cooled'] = False`, `LEAD_TABLE['cooled'] = False` in the notebook. A copper zone water-cooled along its length carries machining / pumping / leak risk not otherwise modeled: `cooling_cost_per_heater` = $5,000 (split over the leads, x soft costs; the table passes it to the optimizer as `cooling_per_lead`). The 'heater leads' capex line no longer names the lead type (`report.lead_capex_line` reads old and new names).
+  - **Joints (Nate, 2026-11-30):** insertion joints, contact area pi D_j x 1.5 D_j; specific contact resistance per pair in `LEAD_DEFAULTS['contacts']` (graphite/W WC bond ~0; W/Cu fixed 10, actuated louver plug-in 20 micro-ohm cm2), Joule I^2 R_c at the joint. Idle disconnect moved to the actuated W/Cu joint (`idle_break_after='tungsten'`, table default), limit `break_T_max` 150 C (closed: joint; open: socket face; the withdrawn W pin is reported, ~1390 C for the Pilot $250 design: reconnection transient not modeled, open issue). Tungsten `d_min` 25 mm (neighbor widened to hold it). Pilot $250 lead: W 43 mm x 0.67 m, ~$37k per lead.
   - Lead comparison report (`thermal/lead_compare.py`, notebook cell `lead_compare`): 8 cases (copper / stainless x passive / water-cooled x connected / disconnected) for one run's best design -> `<run>/lead_comparison.docx`. Pilot $250 optimum (2 kA, t_top 2.4 m), before the cooling cost: copper water-cooled disconnected $40.8k per lead, copper passive disconnected $42.3k; disconnect saves ~$8k per lead; copper vs stainless and passive vs cooled within ~$2k; energy is ~88 % of a lead's lifetime cost.
   - Results with Pilot inputs, 8.98 kA, t_top 1.5 m: water-cooled copper about $96k per lead over the life connected, $57k with the graphite joint open when idle (Nate chose that, "option 2"). Tungsten is always worth it: graphite straight to copper costs 2.5x. Stainless passive is close to copper; tungsten short because the graphite/W joint sits at W's 2500 C limit.
   - Lifetime $/kA is flat within 3.5% over 3-12 kA, so the lead cost and losses scale with current I = P_heater / V; voltage only enters through I.
-  - **In the system optimizer (step 3):** `opt['leads']['table']` = path of a lead table (`build_lead_table`: t_top x block T_max x 2 currents, cached in `opt_runs/_lead_tables` by an input hash). `evaluate_design` interpolates it per design: capex line 'heater leads', lead Joule on the heater supply / interconnect, cooled-copper load on the heat rejection, Joule + storage drain in E_in, rejection fans; the element graphite then covers H_block only. `leads.table: None` = old behaviour.
+  - **In the system optimizer (step 3):** `opt['leads']['table']` = path of a lead table (`build_lead_table`: t_top x block T_max x 2 currents, cached in `opt_runs/_lead_tables` by an input hash). `evaluate_design` interpolates it per design: capex line 'heater leads', lead Joule on the heater supply / interconnect, cooled-copper load on the heat rejection, Joule + storage drain in E_in, rejection fans; the element graphite then covers H_block only. `leads.table: None` = old behavior.
   - Shared helper `optimize.lead_energies` (+ `heater_voltage`) is used by `evaluate_design` and by `cycle.run_cycle`: the full-cycle ledger has a 'heater leads' group (Joule, net heat from the storage) and lead heat on the rejection fans, so the full-cycle check RTE includes the leads (cycle runs made before 2026-11-24 evening do not; the report flags it).
   - Step 4: `HL.lead_for_design(cfg, opt, row, LEAD_INPUTS, LEAD_TABLE, lt=)` = full lead optimization of a design row with the table's settings + table error; notebook cell `opt_lead_detail`. On the p87 pilot best design (6.1 kA, t_top 1.4 m): table within 1.3% of the full optimum per lead.
   - Report: `write_report` runs the optimum's full lead optimization itself (`report.ensure_lead_detail`, ~4 min) when `lead_detail` is missing or for another design, and adds a heater-supply-voltage subsection when the `heater_voltage` cell (`HL.voltage_case`) ran. `opt_run` with `RELOAD_RUN` points `opt` at the run's own `lead_table.json`. p87 pilot optimum: 60 / 120 / 180 V -> RTE 27.00 / 27.47 / 27.60%, objective -$438k / -$530k vs 60 V (lead losses ~1/V; the element hits its 2600 C limit above 60 V).
@@ -257,7 +257,7 @@ The documentation predates these changes. Several of its "Items to review" are n
   - Pilot runs are unchanged, since the YAML was already 60 V. Every NOAK/FOAK run before 2026-12-01 used 60 V.
 - **Square heater cavities (Nate, 2026-12-01).**
   - Heater cavities are squares aligned with the stick squares, both turned 0° or 45°, whichever has the thicker thinnest wall (every pattern; on the checkerboard 0°, faces facing). Only those two orientations are considered (Nate, 2026-12-02: other angles aren't buildable or worth it; the old fine scan picked ~1° tilts for < 1 mm).
-  - Minimum heater cavity: side 2(r_h + arc gap), with the gap at the face centres. The 1-D heater cell uses the perimeter-equivalent radius 4(r_h + gap)/π.
+  - Minimum heater cavity: side 2(r_h + arc gap), with the gap at the face centers. The 1-D heater cell uses the perimeter-equivalent radius 4(r_h + gap)/π.
   - `A_hcav` is the square's plan area.
   - The spacing now uses the true areas: k d² = π(r_out² − r_in²) + S² + ρ S_h². The lattice graphite therefore equals the 1-D stick cell graphite; before this, ~10% more graphite was costed than stored.
   - Reports show the heater cavity as "<side> mm square". Older runs show "mm dia (round)".
@@ -272,6 +272,12 @@ The documentation predates these changes. Several of its "Items to review" are n
     - the hold evens it out completely;
     - hottest graphite 2391 °C at the heater wall vs a 2218 °C block average (T_cap limits the average only);
     - the lattice holds 11% more graphite per stick than the 1-D cell.
+- **Graphite outline (Nate, 2026-12-02, option 3).**
+  - Graphite fills the convex outline of the cluster's lattice cells (`layout.graphite_outline`): unit squares on the checkerboard, hexagons on hex6/hex3, triangles on the honeycomb. That's an octagon for the small checkerboard clusters, so there are no Thermax notches between the perimeter heaters.
+  - The tank model counts it: m_graphite = ρ H (A_outline d² − cavities). The hot-zone circle (`layout.footprint`) now encloses the outline; before, it went through the outermost centers + d/2.
+  - Effect: Pilot 12 + 21 graphite +24%, footprint 7.62 d instead of ~7.3 d. Large plants change by ~5–10%.
+  - It changes optimizer results (cost, tank size, side loss), so earlier runs need a rerun.
+  - The whole-plant 2-D model uses the same outline. Over the hold, the graphite evens to ~28 K (2174–2202 °C) in the test.
 - **Whole-plant 2-D (`thermal/plant2d.py`, 2026-12-02; small plants only, the Pilot).**
   - Switch `RUN_2D_FULL_PLANT` in `[opt_cycle]`; batch setting `run_2D_full_plant`. It adds a report section.
   - The model covers every stick and heater of the layout. The graphite is the sites' lattice cells; Thermax with k(T) fills the rest of the hot-zone circle and the side wall out to r_o; the shell has convection + radiation to ambient. Roof and floor losses come from the tank model's per-area q(T) at each cell.
@@ -279,12 +285,12 @@ The documentation predates these changes. Several of its "Items to review" are n
   - **Emitter temperature (Nate, 2026-12-02):** the stick table is looked up at T_em = (Σ ℓF T_s⁴ / Σ ℓF)^¼ of the cavity wall *surface*. That is exact for an isothermal shade octagon, consistent with the axially uniform liner. Each face's surface temperature comes from a quasi-steady balance each step: conduction over the half cell = radiation to the body. A lagged correction was unstable (radiative h ≈ 2300 vs k/(dx/2) ≈ 400 W/m²K). The Thermax cp is 2000 J/kg·K (Nate), read from `tank.thermax.cp` (added to both YAML cells).
   - **Heaters:** each runs at the cycle's heater power (within the element limit) until its nearest graphite reaches the 1-D T_max. Charge time is an output.
   - Output: per-stick DC, cell flux and wall temperature, and per-heater power, region temperature and element temperature, over time.
-  - Lagged Thermax k (refactorised every 6 h); 3 cycles reach a periodic state (drift 0.1 K).
+  - Lagged Thermax k (refactorized every 6 h); 3 cycles reach a periodic state (drift 0.1 K).
   - Cost: ~10 s per cycle at 100 mm cells, a few minutes at 50 mm.
   - Test on the matched Pilot design (screening fidelity, 100 mm):
     - every stick holds the flux target; DC per stick within 0.2% of the 1-D cell;
-    - the outer sticks end the discharge ~80 K hotter than the centre ones, because the perimeter heaters' extra graphite (62 vs 44 m² in plan) feeds them;
-    - the centre heater needs ~44 h and 10.5 MWh, the perimeter ones ~32 h and 7.5 MWh. The 1-D heater cell (N_ps/N_h graphite) charges in 33 h, so the bulk heaters are under-sized by that averaging;
+    - the outer sticks end the discharge ~80 K hotter than the center ones, because the perimeter heaters' extra graphite (62 vs 44 m² in plan) feeds them;
+    - the center heater needs ~44 h and 10.5 MWh, the perimeter ones ~32 h and 7.5 MWh. The 1-D heater cell (N_ps/N_h graphite) charges in 33 h, so the bulk heaters are under-sized by that averaging;
     - side loss ~69 kW.
 - **Removed features (Nate, 2026-12-01).**
   - Removed: shade W foil (`shade.outer_foil`), `shade.num_conduction_layers`, the tinless block outer-wall loss (`block_heat_loss_bool`, `T_sur`, `storage.th_ins`), and the rod heater (`heater.type: rod`, `heater.side_len`).
@@ -355,7 +361,7 @@ Observations worth knowing:
 
   That is why L_bot became a variable.
 
-## 8. Known simplifications and things not modelled
+## 8. Known simplifications and things not modeled
 
 - All cells run in step: synchronous operation, no edge-cell effects in the grid.
 - No heat loss through the hold-phase door or the roof penetrations (sticks, heaters, shade axles), and no gas-tightness cost for the penetrations.
@@ -405,5 +411,5 @@ optimizer variable; the door and penetration losses.
 | f_3D, f_foot | Column heat-spreading factors: total heat and foot hot spot |
 | screening / DETAILED | Optimizer fidelity levels (§3, §6) |
 | RGF | Rigid graphite felt |
-| CFC | Carbon-fibre-reinforced carbon |
+| CFC | Carbon-fiber-reinforced carbon |
 | Thermax | Tank insulation material (side, top and bottom stack; k(T) in `properties.thermax_tcx`) |

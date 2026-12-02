@@ -1,15 +1,15 @@
 """
 Hot-zone layouts: how powersticks and heaters are arranged in the graphite matrix.
 
-Every stick must have its full ring of heater neighbours (perimeter heaters required), so the
+Every stick must have its full ring of heater neighbors (perimeter heaters required), so the
 plant has N_h != N_ps heaters in general. Four patterns (unit stick-heater spacing d = 1):
 
   checkerboard  sticks and heaters alternate on a square grid; 4 heaters around each stick,
                 4 sticks around each heater; bulk 1 heater per stick
-  hex6          sticks on a triangular lattice, heaters at the triangle centres; 6 heaters around
+  hex6          sticks on a triangular lattice, heaters at the triangle centers; 6 heaters around
                 each stick, 3 sticks around each heater; bulk 2 heaters per stick
   honeycomb     sticks on one honeycomb sublattice, heaters on the other; 3 + 3; bulk 1:1
-  hex3          heaters on a triangular lattice, sticks at the triangle centres; 3 heaters around
+  hex3          heaters on a triangular lattice, sticks at the triangle centers; 3 heaters around
                 each stick, 6 sticks around each heater; bulk 1 heater per 2 sticks
 
 Stick counts (plan(pattern, N_req)):
@@ -17,8 +17,8 @@ Stick counts (plan(pattern, N_req)):
       surrounded, no empty slot enclosed by the heaters, every slot inside the cluster's convex
       hull filled, and at least three mirror axes (D3 / D4 / D6, round). Tier A clusters are
       enumerated once (enumerate_tier_a, saved in layout_tier_a.json) up to TIER_A_NMAX sticks.
-  N_req >= SMALL_N: N = N_req, a round cluster: the N stick sites nearest a high-symmetry centre
-      (the centre giving the fewest heaters), heaters = every heater site next to a stick.
+  N_req >= SMALL_N: N = N_req, a round cluster: the N stick sites nearest a high-symmetry center
+      (the center giving the fewest heaters), heaters = every heater site next to a stick.
 
 Geometry (spacing d): both cavities are squares turned to the same angle (Nate 2026-12-01: the heater
 cavities square too, aligned with the stick cavities). The 1-D cell models describe each square by the
@@ -26,7 +26,9 @@ radius of the circle with the same perimeter, r = 2 S / pi. The plan area per st
 cell's graphite pi (r_out^2 - r_in^2), its square cavity S_s^2 and its bulk share of heater cavities
 rho_bulk S_h^2: A_s = pi (r_out^2 - r_in^2) + S_s^2 + rho_bulk S_h^2 = k d^2 with k the pattern's lattice
 area per stick at unit spacing; so the lattice holds exactly the 1-D stick cell's graphite per stick.
-Hot zone: the circle about the cluster centroid through the outermost cavity centres plus d / 2.
+Graphite (Nate 2026-12-02): the convex outline of the cluster's lattice cells (graphite_outline: an octagon
+for the small checkerboard clusters), less the cavities; Thermax outside it. Hot zone: the circle about the
+cluster centroid that encloses that outline (footprint).
 """
 import itertools
 import json
@@ -63,7 +65,7 @@ def pattern(name):
 # lattices (unit stick-heater spacing)
 # --------------------------------------------------------------------------
 def lattice(name, R=12.0):
-    """Stick and heater sites within radius R, and extra high-symmetry points (symmetry centres).
+    """Stick and heater sites within radius R, and extra high-symmetry points (symmetry centers).
     -> (sticks (n, 2), heaters (m, 2), extra (k, 2), point-group order 4 or 6)"""
     name = pattern(name)
     S, H, X = [], [], []
@@ -92,8 +94,8 @@ def _key(p):
     return (round(float(p[0]) * 1e6), round(float(p[1]) * 1e6))
 
 
-def _neighbours(S, H):
-    """Heater neighbours (unit distance) of each stick -> list of frozensets of heater indices."""
+def _neighbors(S, H):
+    """Heater neighbors (unit distance) of each stick -> list of frozensets of heater indices."""
     out = []
     for p in S:
         d = np.hypot(*(H - p).T)
@@ -122,10 +124,10 @@ def _convex_ok(S, idx, others):
 
 def enumerate_tier_a(name, n_max=TIER_A_NMAX, R=9.0):
     """All Tier A clusters of `name` up to n_max sticks (>= 3 mirror axes about a high-symmetry
-    centre; every stick fully surrounded; no enclosed empty slot; convex). For each N the one
+    center; every stick fully surrounded; no enclosed empty slot; convex). For each N the one
     with the fewest heaters. -> {N: dict(sticks, heaters (unit-spacing xy lists), group)}"""
     S, H, X, order = lattice(name, R)
-    nbh = _neighbours(S, H)
+    nbh = _neighbors(S, H)
     full = max(len(s) for s in nbh)
     inner = [i for i, p in enumerate(S) if np.hypot(*p) <= R - 2 and len(nbh[i]) == full]
     inner_set = set(inner)
@@ -138,20 +140,20 @@ def enumerate_tier_a(name, n_max=TIER_A_NMAX, R=9.0):
     for ss in h2s.values():
         for i in ss:
             share[i] |= ss - {i}
-    # symmetry centres: sites and midpoints near the origin
+    # symmetry centers: sites and midpoints near the origin
     pts = np.vstack([S[np.hypot(*S.T) <= 1.1], H[np.hypot(*H.T) <= 1.1], X[np.hypot(*X.T) <= 1.1]])
     cands = list(pts) + [(a + b) / 2 for a, b in itertools.combinations(pts, 2) if np.hypot(*(a - b)) <= 1.8]
-    centres, seen = [], set()
+    centers, seen = [], set()
     for c in cands:
         if np.hypot(*c) <= 1.1 and _key(c) not in seen:
-            seen.add(_key(c)); centres.append(np.asarray(c, float))
+            seen.add(_key(c)); centers.append(np.asarray(c, float))
     ops = []
     for k in range(order):
         t = 2 * math.pi * k / order
         ops.append(('r', np.array([[math.cos(t), -math.sin(t)], [math.sin(t), math.cos(t)]])))
         ops.append(('m', np.array([[math.cos(t), math.sin(t)], [math.sin(t), -math.cos(t)]])))
     best = {}
-    for c in centres:
+    for c in centers:
         near_s = S[np.hypot(*(S - c).T) <= 3]
         near_h = H[np.hypot(*(H - c).T) <= 3]
         hidx = {_key(p) for p in H}
@@ -258,11 +260,11 @@ def feasible_counts(name, n_max=SMALL_N - 1):
 # round clusters (N >= SMALL_N)
 # --------------------------------------------------------------------------
 def round_cluster(name, N):
-    """N stick sites nearest a high-symmetry centre (the centre with the fewest heaters) and every
+    """N stick sites nearest a high-symmetry center (the center with the fewest heaters) and every
     heater next to them. -> dict(sticks, heaters, group='round')"""
     R = max(6.0, 1.6 * math.sqrt(N * PATTERNS[pattern(name)]['k'] / math.pi) + 4)
     S, H, X, _ = lattice(name, R)
-    nbh = _neighbours(S, H)
+    nbh = _neighbors(S, H)
     full = max(len(s) for s in nbh)
     ok = np.array([len(s) == full for s in nbh])
     cands = list(S[np.hypot(*S.T) <= 1.1]) + list(H[np.hypot(*H.T) <= 1.1]) + list(X[np.hypot(*X.T) <= 1.1])
@@ -282,7 +284,7 @@ def round_cluster(name, N):
 # --------------------------------------------------------------------------
 def plan(name, N_req):
     """Stick count and cluster for at least N_req sticks. -> dict(pattern, N, N_h, sticks, heaters
-    (unit-spacing xy, centred on the cluster centroid), group, tier ('A' or 'round'))"""
+    (unit-spacing xy, centerd on the cluster centroid), group, tier ('A' or 'round'))"""
     name = pattern(name)
     N_req = max(int(N_req), 1)
     if N_req < SMALL_N:
@@ -306,7 +308,7 @@ def square_side(r_eq):
 
 
 def spacing(name, r_out, r_in, A_hcav):
-    """Stick-heater centre spacing d [m]: plan area per stick = the stick cell's graphite
+    """Stick-heater center spacing d [m]: plan area per stick = the stick cell's graphite
     pi (r_out^2 - r_in^2) + its square cavity (pi r_in / 2)^2 + rho x the heater cavity's plan area A_hcav
     = k d^2 (r_in: the stick cavity's perimeter-equivalent radius)."""
     p = PATTERNS[pattern(name)]
@@ -314,10 +316,67 @@ def spacing(name, r_out, r_in, A_hcav):
     return math.sqrt(A_s / p['k'])
 
 
+def _site_dirs(lay):
+    """Per cavity site, the unit-spacing directions [deg] to its neighbors in the infinite pattern: 4 at 90 deg
+    (checkerboard: square lattice), 6 at 60 deg (hex6, hex3: every site on a triangular lattice), 3 at 120 deg
+    alternating between the two sublattices (honeycomb). Oriented from the cluster's own nearest-neighbor
+    pairs. -> (sites (n, 2), list of direction arrays)"""
+    from scipy.spatial import cKDTree
+    P = np.vstack([np.array(lay['sticks'], float), np.array(lay['heaters'], float)])
+    pat = pattern(lay.get('pattern', 'checkerboard'))
+    nb = {i: [] for i in range(len(P))}
+    for a, b in cKDTree(P).query_pairs(1.05):
+        v = P[b] - P[a]
+        if np.hypot(*v) < 0.95:
+            continue
+        t = math.degrees(math.atan2(v[1], v[0]))
+        nb[a].append(t % 360.0)
+        nb[b].append((t + 180.0) % 360.0)
+    obs = [t for ts in nb.values() for t in ts]
+    step = 90.0 if pat == 'checkerboard' else 60.0
+    a0 = (obs[0] % step) if obs else 0.0
+    if pat == 'checkerboard':
+        sets = [a0 + 90.0 * np.arange(4)] * len(P)
+    elif pat in ('hex6', 'hex3'):
+        sets = [a0 + 60.0 * np.arange(6)] * len(P)
+    else:                                            # honeycomb: the site's own sublattice
+        A, B = a0 + 120.0 * np.arange(3), a0 + 60.0 + 120.0 * np.arange(3)
+        close = lambda t, S: np.min(np.abs((np.asarray(S) - t + 180.0) % 360.0 - 180.0)) < 1.0
+        sets = [A if (not nb[i] or close(nb[i][0], A)) else B for i in range(len(P))]
+    return P, [np.sort(np.asarray(S_) % 360.0) for S_ in sets]
+
+
+def graphite_outline(lay):
+    """Graphite outline of a cluster at unit spacing (Nate 2026-12-02): the convex hull of every cavity site's
+    lattice cell (its Voronoi cell in the infinite pattern: a unit square on the checkerboard, a hexagon of
+    inradius 1/2 on hex6 / hex3, a triangle of inradius 1/2 on the honeycomb), about the cluster centroid.
+    Graphite fills it, less the cavities; for the small checkerboard clusters it is an octagon.
+    -> vertices (m, 2), counter-clockwise"""
+    from scipy.spatial import ConvexHull
+    P, sets = _site_dirs(lay)
+    V = []
+    for c, S_ in zip(P, sets):
+        a = np.radians(S_)
+        for i in range(len(a)):                      # cell corners between consecutive neighbor directions
+            a1 = a[(i + 1) % len(a)] + (2 * math.pi if i == len(a) - 1 else 0.0)
+            th = 0.5 * (a1 - a[i])
+            r = 0.5 / math.cos(th)
+            V.append(c + r * np.array([math.cos(a[i] + th), math.sin(a[i] + th)]))
+    V = np.asarray(V)
+    return V[ConvexHull(V).vertices]
+
+
+def outline_area(lay):
+    """Plan area of graphite_outline at unit spacing (x d^2 for the plant)."""
+    V = graphite_outline(lay)
+    x, y = V[:, 0], V[:, 1]
+    return 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+
+
 def footprint(lay, d):
-    """Hot-zone diameter [m]: circle about the cluster centroid through the outermost cavity centres + d / 2."""
-    P = np.vstack([np.array(lay['sticks']), np.array(lay['heaters'])])
-    return 2.0 * (float(np.hypot(*P.T).max()) * d + 0.5 * d)
+    """Hot-zone diameter [m]: the circle about the cluster centroid that encloses the graphite outline
+    (graphite_outline; until 2026-12-02: through the outermost cavity centers + d / 2)."""
+    return 2.0 * float(np.hypot(*graphite_outline(lay).T).max()) * d
 
 
 # --------------------------------------------------------------------------
@@ -362,7 +421,7 @@ def _nearest_vectors(name):
 
 
 def webs(name, S_cav, S_hcav, d, rot=None):
-    """Graphite wall thickness [m] between neighbouring cavities: square stick cavity of side S_cav and
+    """Graphite wall thickness [m] between neighboring cavities: square stick cavity of side S_cav and
     square heater cavity of side S_hcav, both turned `rot` deg (None: the pattern's default; with none
     set, every pattern now, 0 or 45 deg: whichever has the thicker thinnest wall), stick-heater spacing d.
     -> (rot used, {'stick-heater', 'stick-stick', 'heater-heater'})"""

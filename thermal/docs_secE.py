@@ -138,7 +138,7 @@ def sec_heater_leads(doc, ctx):
         "E_block / P_cap with E_block = rho cp V (T_max - T_min) at T_max, takes longer than charge_hr, reject "
         "(violation t / charge_hr - 1).",
         f"Charge at P_cap with the cavity at its minimum: a square of side 2 (element radius + the minimum heater gap), "
-        f"the gap at its face centres, which the 1-D heater cell represents by the perimeter-equivalent radius "
+        f"the gap at its face centers, which the 1-D heater cell represents by the perimeter-equivalent radius "
         f"4 (r_h + gap) / pi; the gap "
         + (f"(geometry.heater_min_gap, fixed at {g['heater_min_gap']} m)" if g.get('heater_min_gap') is not None else
            f"(the arcing clearance of the heater supply voltage: gap = V / {g.get('heater_arc_V_per_in', 7.5):g} V/in, "
@@ -176,7 +176,7 @@ def sec_heater_leads(doc, ctx):
             ['cross-section', f"{el['A_cross'] * 1e4:.1f} cm2", f"density {el['density']:g} kg/m3"],
         ], widths=[1.4, 2.6, 3.1])
     doc.p("Element graphite mass = A x length x density, costed at heater_graphite_per_kg (default the iso-molded "
-          "graphite price) plus heater_fixed per heater. With the heater leads modelled (optimizer input "
+          "graphite price) plus heater_fixed per heater. With the heater leads modeled (optimizer input "
           "leads.table set) the length is the block height only: the leads carry the current through the roof "
           "insulation. Without them the element is taken on up through the top insulation (H_block + t_top), the "
           "older assumption, and its conduction and Joule losses there are not counted.")
@@ -219,13 +219,13 @@ def sec_heater_leads(doc, ctx):
             f"{k}: {v.get('r_fixed', 0):g} micro-ohm cm2 fixed, {v.get('r_actuated', 0):g} actuated, depth "
             f"{v.get('depth_D', 1.5):g} D" for k, v in li['contacts'].items())
         + ". Graphite / tungsten forms a WC bond (r_c ~ 0). The thermal contact resistance is neglected "
-        "(Wiedemann-Franz: > 10 W/K for these contacts against ~0.1 W/K for a metre of bar).",
+        "(Wiedemann-Franz: > 10 W/K for these contacts against ~0.1 W/K for a meter of bar).",
         "Optional idle disconnect (idle_break_after = a material): the joint on the cold side of that zone is "
         "opened while the heater is off (hold and discharge) and closed for charging. The lead table uses the "
         f"{HL.TABLE_DEFAULTS['idle_break_after']} / copper joint, a louver-band plug-in with the actuated "
         f"contact resistance, kept below break_T_max = {li['break_T_max'] - C2K:.0f} C: at the joint while "
         "closed and on the cold socket face while open. The withdrawn pin heats up while open and meets the "
-        "louvers hot on closing (transient not modelled).",
+        "louvers hot on closing (transient not modeled).",
     ])
     doc.review("Heater leads: with the W-Cu joint held at 150 C the withdrawn tungsten pin reaches well over "
                "1000 C while the joint is open (idle), and plugs back into the 150 C louver band at the start of "
@@ -312,7 +312,7 @@ def sec_heater_leads(doc, ctx):
           "cooling mode, differential evolution over x = [D_1..D_n, f_1..f_(n-1)]: body diameters within d_bounds and "
           "length fractions in [0, 1]. Every zone first gets min_zone_len; zone i then takes f_i of the free "
           "length still left and the last zone the rest, so every point of the search box is a valid lead. "
-          f"Settings: Sobol initialisation, popsize {li['de']['popsize']}, maxiter {li['de']['maxiter']}, tol "
+          f"Settings: Sobol initialization, popsize {li['de']['popsize']}, maxiter {li['de']['maxiter']}, tol "
           f"{li['de']['tol']:g}, seed {li['de']['seed']}, no DE polish; then a bounded Nelder-Mead polish, keeping "
           "the better of the two.")
     doc.p(f"heater_leads.optimize_with_skips ({_ref('heater_leads.py', 'def optimize_with_skips')}): when an "
@@ -409,7 +409,7 @@ def sec_heater_leads(doc, ctx):
         doc.fig(fig, f"Example lead ({lab}). Left: section through the top insulation to scale, with the material "
                      "zones, bar diameters, bore gap and Thermax. Middle: temperature along the lead while charging "
                      "and with the heater off, the undisturbed Thermax profile and each zone's limit. Right: heat per "
-                     "metre: Joule heating while charging and exchange with the insulation (< 0: taken from it).",
+                     "meter: Joule heating while charging and exchange with the insulation (< 0: taken from it).",
                 width=6.8, name=_figname())
 
     # ------------------------------------------------------------------ review

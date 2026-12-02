@@ -43,7 +43,7 @@ def test_view_factor_exact_cases():
     assert P2.view_factor(p, n, ('poly', big)) == pytest.approx(1.0, abs=1e-6)
 
 
-def test_corners_see_less_of_the_stick_than_face_centres():
+def test_corners_see_less_of_the_stick_than_face_centers():
     """Wall-length-weighted view factor to the octagon, and lower at the corners of the cavity."""
     g = P2.build_grid('checkerboard', 1.7, 1.0, 0.6, 0.0, dx=0.01, l_oct=0.25, r_heater=0.12)
     k = next(i for i, c in enumerate(g['cavities']) if c['kind'] == 'stick')

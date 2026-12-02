@@ -182,7 +182,7 @@ def flowchart(boxes, arrows, size=(7.0, 6.0), groups=(), fontsize=8.0, title=Non
         half[k] = ((x1 - x0) / 2, (y1 - y0) / 2, (x0 + x1) / 2, (y0 + y1) / 2)
 
     def edge(k, dx, dy, gap=0.04):
-        """Point on box k's edge in direction (dx, dy) from its centre (plus a small gap)."""
+        """Point on box k's edge in direction (dx, dy) from its center (plus a small gap)."""
         hw, hh, cx, cy = half[k]
         n = np.hypot(dx, dy) or 1.0
         ux, uy = dx / n, dy / n

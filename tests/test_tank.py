@@ -188,7 +188,7 @@ def test_heater_cell_matches_stick_and_closes_energy():
 
 
 def test_tube_heater_element_sizing():
-    """Tube element: V^2 / R = P, R = rho_e legs^2 H / A, A = pi D^2 w (1 - w); only the tube is modelled."""
+    """Tube element: V^2 / R = P, R = rho_e legs^2 H / A, A = pi D^2 w (1 - w); only the tube is modeled."""
     from thermal.heater import element
     from thermal.properties import heater_graphite_resistivity
     h = dict(type='tube', voltage=60.0, wall_ratio=0.1, legs=2, density=1850.0, max_temperature=2873.0,

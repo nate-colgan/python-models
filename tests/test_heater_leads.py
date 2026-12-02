@@ -67,7 +67,7 @@ def test_contact_resistance_on_insertion_area():
 
 
 def test_tungsten_minimum_diameter_and_socket():
-    """Tungsten bars >= 25 mm (bounds and make_lead); a thinner neighbour is widened to hold it."""
+    """Tungsten bars >= 25 mm (bounds and make_lead); a thinner neighbor is widened to hold it."""
     ctx = _ctx(zones=['graphite', 'tungsten', 'copper'])
     lead = HL.make_lead(ctx, [0.20, 0.010, 0.020], [0.5, 0.5], False)
     assert lead['d'][1] == pytest.approx(0.025) and lead['d'][2] >= 0.025 - 1e-12

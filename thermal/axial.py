@@ -20,7 +20,7 @@ Surface models
   block ring B_k     gray, T from the conduction solution, ε = gr_emis(T)
   slat faces So/Si   gray RGF faces (ε_s), area f·A_ring; faces of a ring are
                      joined by exact 1-D RGF conduction q = (I(T_o) − I(T_i))/t_sh,
-                     I(T) = ∫k dT (any k(T); no layer discretisation needed)
+                     I(T) = ∫k dT (any k(T); no layer discretization needed)
   liner ring L_k     gray outer face (ε = gr_emis(T_Lo); constant for liner_material grafoil); absorbed flux is
                      conducted through the wall and radiated to the stick in
                      two bands, locally per segment (pre-tabulated vs T_Lo)
@@ -738,7 +738,7 @@ _VANE_ENC_CACHE_MAX = 12             # 3 anchors x a few designs
 
 
 class VaneHybridRadiation:
-    """Rotating-vane shade (square cavity, octagon of 8 centre-pivoted vanes),
+    """Rotating-vane shade (square cavity, octagon of 8 center-pivoted vanes),
     represented by three ray-traced vane positions:
 
         closed : 0 deg (closed octagon with the real corner gaps) -> minimum flux
@@ -787,7 +787,7 @@ class VaneHybridRadiation:
 
     def _angle_curve(self, C):
         """Vane angle vs s from the ray-traced vane table (thermal.correlations.VANE_GRID):
-        in each segment, the normalised table heat fraction between its two anchor
+        in each segment, the normalized table heat fraction between its two anchor
         angles, at this vane's R'' and block H/L (nearly temperature independent:
         ~1-3 deg). Plotting estimate only."""
         import warnings

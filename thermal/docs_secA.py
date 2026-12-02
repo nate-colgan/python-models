@@ -1,4 +1,4 @@
-"""Model documentation, part A: inputs (2), geometry and discretisation (3), storage block
+"""Model documentation, part A: inputs (2), geometry and discretization (3), storage block
 conduction (4.1), powerstick and cells (4.5), material properties (7) and the matching
 alternative options (appendix A).
 
@@ -234,7 +234,7 @@ def sec_inputs_geometry(doc, ctx):
     nR = st.num_rad_segments
     dr = (m.r_out - m.r_in) / nR
     dr_h = (hm.r_out - hm.r_in) / nR
-    doc.h1('3. Geometry and discretisation')
+    doc.h1('3. Geometry and discretization')
     doc.p("Geometry is built by build.build_tinless (stick cell) and build.build_heater (heater cell). All "
           "numbers in this section are for the YAML base case and are computed when the document is generated. "
           "The optimizer's designs change L, H, the liner and stick sides, the vane thickness, the flux and the "
@@ -397,7 +397,7 @@ def sec_inputs_geometry(doc, ctx):
     fig = _rz_figure(m, hm)
     if fig is not None:
         doc.fig(fig, 'Vertical (r-z) sections with the conduction mesh, stick cell (left) and heater cell (right), '
-                     'YAML base case, radial scale exaggerated. Grey lines: ring boundaries; dots: nodes. Blue: '
+                     'YAML base case, radial scale exaggerated. Gray lines: ring boundaries; dots: nodes. Blue: '
                      'stick; black: liner, liner-bottom plate; orange: RGF pad; green dashed: vane ring (octagon '
                      'equivalent); red: heater element.', name='Figure 3.3')
     rows += [['block mesh', 'axial rings (total over H)', f"{s['num_ax_segments']} (YAML); optimizer max(10, round(H/dz))",
@@ -411,7 +411,7 @@ def sec_inputs_geometry(doc, ctx):
     doc.h2('3.7 Heater cell')
     doc.p(f"The plant has N_h heaters for N_ps sticks, set by the layout (section 5.1): the bulk ratio "
           f"N_h / N_ps is 1 (checkerboard, honeycomb), 2 (hex6) or 0.5 (hex3), plus the perimeter heaters, which "
-          f"make N_h / N_ps well above the bulk ratio in small plants. The charge is modelled in a separate cell "
+          f"make N_h / N_ps well above the bulk ratio in small plants. The charge is modeled in a separate cell "
           f"({ref('build.py', 'def build_heater')}). It has the same height, axial edges and radial ring count as the "
           "stick cell, around a round heater cavity, and holds N_ps / N_h of a stick cell's graphite "
           "(heater.cell_graphite_ratio, 1 when absent), because the heaters charge the stick cells' graphite:")
@@ -433,7 +433,7 @@ def sec_inputs_geometry(doc, ctx):
     doc.p("A ValueError is raised if r_h >= r_hc. The heater cell has no liner, stick or vanes; a dummy "
           "PowerStick with liner_bool = False satisfies the simulation constructor. The heater radiation and the "
           "power/temperature control are described in section 4.6.")
-    doc.review(f"The charge and the discharge are modelled in two different adiabatic cells, each starting from a "
+    doc.review(f"The charge and the discharge are modeled in two different adiabatic cells, each starting from a "
                f"uniform temperature: T_min for the heater cell ({ref('build.py', 'initial_temp_distribution=np.full((nA, nR), float(m.T_min))')}) "
                f"and T_max for the stick cell ({ref('build.py', 'initial_temp_distribution=np.full((n_ax_tot')}). In "
                "the real layout, heat from a heater must cross the spacing d to reach a stick cavity, and the "
@@ -506,15 +506,15 @@ def _sec_block(doc, ctx, m, hm):
            r'\qquad r_{in} \leq r \leq r_{out},\;\; 0 \leq z \leq H',
            where='axisymmetric, no internal generation; rho, c_p and k are functions of T through the property '
                  'functions (constants at present, section 7.1).')
-    doc.h3('Finite-volume discretisation')
-    doc.p("Each node is a ring of rectangular r-z section. Its capacity and the conductances to its neighbours are:")
+    doc.h3('Finite-volume discretization')
+    doc.p("Each node is a ring of rectangular r-z section. Its capacity and the conductances to its neighbors are:")
     doc.eq(r'C_{ij} = \rho(T_{ij})\,c_p(T_{ij})\,\pi\,(r_{hi,j}^2 - r_{lo,j}^2)\,\Delta z_i,\qquad '
            r'r_{lo,j} = r_{in} + j\,\Delta r,\;\; r_{hi,j} = r_{lo,j} + \Delta r',
            where=ref('components.py', 'C = _vprop(storage_cp, T)'))
     doc.eq(r'G^{r}_{i,j\rightarrow j+1} = \frac{2\pi\,k\,\Delta z_i}{\ln(r_{c,j+1}/r_{c,j})},\qquad '
            r'G^{z}_{i\rightarrow i+1,\,j} = \frac{k\,\pi\,(r_{hi,j}^2 - r_{lo,j}^2)}{(\Delta z_i + \Delta z_{i+1})/2}',
            where=f"radial: exact steady cylindrical conduction between node radii "
-                 f"({ref('components.py', 'hout_r[:, :-1] =')}); axial: centre-to-centre distance, valid for "
+                 f"({ref('components.py', 'hout_r[:, :-1] =')}); axial: center-to-center distance, valid for "
                  f"non-uniform ring heights ({ref('components.py', 'hout_a[:-1] =')}).")
     doc.p("The k used for each flux is the node's own k(T): the flux leaving node j uses k_j, and the flux "
           "entering node j+1 from j uses k_(j+1). The same applies axially. The two are equal only when k is "
@@ -523,7 +523,7 @@ def _sec_block(doc, ctx, m, hm):
     doc.review(f"The conduction scheme is not conservative when k varies with T. Each node uses its own k for "
                f"both its in- and out-fluxes ({ref('components.py', 'hout_r[:, :-1] =')}, "
                f"{ref('components.py', 'hin_r[:, 1:] =')}), so the heat leaving one node differs from the heat "
-               "entering its neighbour. This is latent today, because storage_tcx is a constant, but it will "
+               "entering its neighbor. This is latent today, because storage_tcx is a constant, but it will "
                "create or destroy energy if the k(T) table is re-enabled. Fix: a face conductivity (mean of the two "
                "nodes, or k at the face T), as _axial_diag already does "
                f"({ref('tinless.py', 'k = np.asarray(storage_tcx(0.5')}). Confidence high.")
@@ -565,7 +565,7 @@ def _sec_block(doc, ctx, m, hm):
           "1e3 W/m-K, far too stiff for an explicit wall flux. The radiation model therefore returns, at the "
           "start-of-step wall temperatures T_w0, both the heat leaving each block ring Q_rad (n_ax values) and its "
           "sensitivity D = dQ_in/dT_w (an n_ax x n_ax matrix, obtained from the Newton system, section 4.2). In "
-          "every sub-step, the wall column (j = 0) is solved with the wall input linearised and treated "
+          "every sub-step, the wall column (j = 0) is solved with the wall input linearized and treated "
           "implicitly, while conduction stays explicit (IMEX):")
     doc.eq(r'\left(\frac{C_w}{\Delta t_s}\,I - D\right)\,T_w^{m+1} = \frac{C_w}{\Delta t_s}\,T_w^m + N^{cond}_w + Q_0 '
            r'- D\,T_{w0},\qquad Q_w = Q_0 + D\,(T_w^{m+1} - T_{w0})',
@@ -573,16 +573,16 @@ def _sec_block(doc, ctx, m, hm):
                  f"solve: {ref('components.py', 'Tw_new = np.linalg.solve')}. Q_w is added to the wall node's net, "
                  "so the explicit formula reproduces T_w^(m+1).")
     doc.p("The radiation solution, the vane position and the sink are evaluated once per macro time step "
-          f"(dt = {cfg['dt_short']}-{cfg['dt_long']} s, doubled in optimizer screening) and held or linearised over "
+          f"(dt = {cfg['dt_short']}-{cfg['dt_long']} s, doubled in optimizer screening) and held or linearized over "
           "its sub-steps. In the charge, the heater flux per ring is computed once per step at the start-of-step "
           "wall temperatures and held constant (explicit; section 4.6).")
-    rows += [['block conduction', 'wall radiation coupling', 'linearised, backward Euler per sub-step (IMEX); '
+    rows += [['block conduction', 'wall radiation coupling', 'linearized, backward Euler per sub-step (IMEX); '
               'radiation evaluated once per macro step', ref('components.py', 'Tw_new = np.linalg.solve')]]
 
     doc.h3('Boundary conditions')
     doc.table(['boundary', 'condition', 'where'], [
         ['inner wall r = r_in', 'Heat input Q_w,i [W] per ring, added to node (i, 0). The radiating surface '
-         'temperature handed to the radiation / heater models is the node-centre temperature T[i, 0].',
+         'temperature handed to the radiation / heater models is the node-center temperature T[i, 0].',
          ref('components.py', 'hin_r[:, 0] = 0.0 if implicit else Q_rad')],
         ['outer wall r = r_out', 'Adiabatic (symmetry line between cells). Optional loss through insulation (off, '
          'see below) or a prescribed per-ring sink on the outer node.', ref('components.py', 'Q_node[:, -1] = Q_out')],
@@ -598,12 +598,12 @@ def _sec_block(doc, ctx, m, hm):
     q_hmax = hm.heater.max_power / (2 * np.pi * hm.r_in * hm.H)
     ch_hr = cfg['heater'].get('charge_hr') or 30
     q_h30 = m.E_req / (ch_hr * 3600) / (2 * np.pi * hm.r_in * hm.H)
-    doc.p("There is no conduction resistance between the wall surface and the first node centre, half a ring "
+    doc.p("There is no conduction resistance between the wall surface and the first node center, half a ring "
           "(dr/2) inside the graphite. For a quasi-steady wall flux q_s the surface differs from the node by about")
     doc.eq(r'\Delta T_s \approx \frac{q_s\,r_{in}}{k}\,\ln\frac{r_{in} + \Delta r/2}{r_{in}}',
            where=f"stick cell: {fac_s * 1e3:.2f} K per kW/m2; heater cell: {fac_h * 1e3:.2f} K per kW/m2 "
                  f"(k = {k0:g} W/m-K)")
-    doc.review(f"Inner-wall half cell missing: the radiation and heater models see the node-centre temperature "
+    doc.review(f"Inner-wall half cell missing: the radiation and heater models see the node-center temperature "
                f"(dr/2 = {dr / 2 * 1e3:.0f} mm into the graphite for the stick cell, {drh / 2 * 1e3:.0f} mm for the "
                f"heater cell) as the wall surface temperature ({ref('components.py', 'hin_r[:, 0] = 0.0 if implicit else Q_rad')}; "
                f"{ref('tinless.py', 'T_h, Q_segs = _solve_T_heater(T[:, 0])')}). Estimated surface-node error: "
@@ -614,7 +614,7 @@ def _sec_block(doc, ctx, m, hm):
                "over-predicted while temperature-limited, and the peak graphite surface temperature is "
                "under-reported. Confidence high; first order in dr, so a num_rad_segments study would show it. "
                "A surface node or half-cell resistance would fix it.")
-    doc.p("The outer radius is adiabatic: it is the symmetry line between a stick cell and its neighbours. Plant "
+    doc.p("The outer radius is adiabatic: it is the symmetry line between a stick cell and its neighbors. Plant "
           "side, roof and floor losses come from the tank model (section 5 and 6.8).")
     doc.review(f"After the stick is removed, run_simulation sets Q_rad = 0 for every ring "
                f"({ref('tinless.py', 'Q_rad   = np.zeros(n_ax)')}), which also switches off ring-to-ring radiation "
@@ -636,18 +636,18 @@ def _sec_block(doc, ctx, m, hm):
           "outer-wall loss, and stores the mean applied wall input in last_Q_wall. Both transient drivers discard "
           "these values: the results keep the start-of-step radiation output Q_rad (discharge) or the explicit "
           "heater input (charge), plus the applied sink. T_inner and T_outer are the dz-weighted means of the "
-          "first and last radial node columns (node centres, not surfaces). Initial conditions: discharge uniform "
+          "first and last radial node columns (node centers, not surfaces). Initial conditions: discharge uniform "
           f"at T_max = {m.T_max:.0f} K; charge uniform at T_min = {m.T_min:.0f} K (section 3.7).")
     doc.review(f"The discharge records Q_rad evaluated at start-of-step wall temperatures "
                f"({ref('tinless.py', 'Q_arr.append(Q_rad.sum())')}), but the block actually loses the "
-               f"linearised implicit flux, whose mean is stored in last_Q_wall "
+               f"linearized implicit flux, whose mean is stored in last_Q_wall "
                f"({ref('components.py', 'self.last_Q_wall =')}) and never read. The update's own energy total is "
                "also discarded. With 1800-3600 s steps, the integral of Q_rad over time can drift from the block "
                "enthalpy change. Check that the cycle ledger uses the temperature field; add a closure check "
                "(sum of rho c_p V dT versus the integral of Q_rad + Q_sink). Confidence high that the two differ; "
                "magnitude not measured.")
     doc.p("Other conduction routines in components.py are not called: _update_temps_reference (the original "
-          "loop version with uniform dz, kept to verify the vectorised one), update_temps_matrix (an unfinished "
+          "loop version with uniform dz, kept to verify the vectorized one), update_temps_matrix (an unfinished "
           "implicit attempt: the axial off-diagonals have no matching diagonal terms) and radial_conduction "
           "(references a non-existent attribute).")
     fig = _update_flowchart()
@@ -1008,7 +1008,7 @@ def sec_properties(doc, ctx):
         ['tac_emis_binned_1eV', 'TaC 2-band', 'linear', '-', 'not used', ref('properties.py', 'def tac_emis_binned_1eV')],
         ['zrc_emis_temp', 'ZrC total', 'linear, clipped', f"{v(P.zrc_emis_temp, T_lo)} / {v(P.zrc_emis_temp, T_hi)}", 'not used', ref('properties.py', 'def zrc_emis_temp')],
         ['zrc_emis_wavelength_temp', 'ZrC spectral', 'linear, clipped', '-', 'zrc liner option (inlined)', ref('properties.py', 'def zrc_emis_wavelength_temp')],
-        ['wc_emis_grey', '"tungsten" grey', 'constant', v(P.wc_emis_grey, T_lo), 'not used', ref('properties.py', 'def wc_emis_grey')],
+        ['wc_emis_gray', '"tungsten" gray', 'constant', v(P.wc_emis_gray, T_lo), 'not used', ref('properties.py', 'def wc_emis_gray')],
         ['w_emis_total', 'W total hemispherical', 'degree-5 polynomial', f"{v(P.w_emis_total, T_lo)} / {v(P.w_emis_total, T_hi)}", 'W-foil options only', ref('properties.py', 'def w_emis_total')],
         ['w_emis_spectral(_vec)', 'W spectral', '2-D table, bilinear', '-', 'W-foil options only', ref('properties.py', 'def w_emis_spectral_vec')],
         ['w_tcx', 'W conductivity', 'piecewise linear', f"{v(P.w_tcx, T_lo)} / {v(P.w_tcx, T_hi)} W/m-K", 'not used', ref('properties.py', 'def w_tcx')],
@@ -1120,7 +1120,7 @@ def sec_properties(doc, ctx):
         ['tac_emis_binned_1eV', '[0.204 + 7.18e-5 T, 0.0685 + 7.58e-5 T] (below / above 1.24 um)', 'none', 'no source', ref('properties.py', 'def tac_emis_binned_1eV')],
         ['zrc_emis_temp', 'eps = 0.77 - 9e-5 T', 'clip [0.35, 1]', 'Shabalin, UHT Materials II, Table A.6', ref('properties.py', 'def zrc_emis_temp')],
         ['zrc spectral', 'eps = 0.70 - 1e-4 T + 0.02 (lambda[um] - 0.665)', 'clip [0, 1]', 'same', ref('properties.py', 'def zrc_emis_wavelength_temp')],
-        ['wc_emis_grey', 'eps = 0.4 (docstring: tungsten)', '-', 'no source', ref('properties.py', 'def wc_emis_grey')],
+        ['wc_emis_gray', 'eps = 0.4 (docstring: tungsten)', '-', 'no source', ref('properties.py', 'def wc_emis_gray')],
         ['w_emis_total', 'degree-5 polynomial in T/1000, Planck-weighted fit to the spectral table, +-0.004', 'clip 200-3100 K', 'from table', ref('properties.py', 'def w_emis_total')],
         ['w_emis_spectral(_vec)', 'table: T in {0, 700, 1600, 2600, 3100} K x 25 wavelengths 0-1000 um; bilinear', 'vec: clamp; scalar: ValueError', 'no source', ref('properties.py', 'def w_emis_spectral_vec')],
         ['w_tcx', '173 (T<300); 173 - 0.03(T-300) (T<1000); 152 - 0.01(T-1000)', 'none', 'no source', ref('properties.py', 'def w_tcx')],

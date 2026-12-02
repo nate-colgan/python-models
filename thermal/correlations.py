@@ -58,7 +58,7 @@ def Rrad(T_sur, T_s, A_s, VF, emis):
     return 1 / (A_s * emis * (T_s ** 2 + T_sur ** 2) * (T_sur + T_s) * sp.constants.sigma)
 
 def Rrad_2surfaces(T_1, T_2, A_1, A_2, emis_1, emis_2, VF_12):
-    #def radiation thermal resistance between 2 grey bodies [K/W]
+    #def radiation thermal resistance between 2 gray bodies [K/W]
     R_rad = ((1 - emis_1) / (A_1 * emis_1) + 1 / (A_1 * VF_12) + (1 - emis_2) /
              (A_2 * emis_2)) / ((T_1 ** 2 + T_2 ** 2) * (T_1 + T_2) * sp.constants.sigma)
     return R_rad
@@ -68,7 +68,7 @@ def Rrad_2surfaces(T_1, T_2, A_1, A_2, emis_1, emis_2, VF_12):
 # Rotating-vane shade: heat fraction vs vane angle and block/stick height ratio
 # =============================================================================
 # Ray-traced study in the real square geometry (square cavity, square liner,
-# octagonal ring of 8 centre-pivoted vanes). Produces the heat fraction
+# octagonal ring of 8 center-pivoted vanes). Produces the heat fraction
 #     phi(theta, H/L) = heat into the stick with vanes at angle theta
 #                       / heat into the stick with no vanes
 # at a fixed block-wall temperature distribution, and fits a correlation.
@@ -131,7 +131,7 @@ def vane_layout_for_liner(liner_side, t_vane, gap, clearance=0.005, S=None):
 
 
 def _vane_boxes(lay, theta_deg):
-    """8 vane boxes (centre, long axis a, thickness axis b, half-length, class)."""
+    """8 vane boxes (center, long axis a, thickness axis b, half-length, class)."""
     l, t, gap = lay['l'], lay['t'], lay['gap']
     shorten = 0.5 * t * np.tan(np.pi / 8) + 0.5 * gap
     th = np.radians(theta_deg)
@@ -771,7 +771,7 @@ def vane_ray_convergence(cfg=None, H=6.0, angles=(5, 30), ray_exps=(14, 15, 16, 
 
 
 # -----------------------------------------------------------------------------
-# Normalised vane position psi (used by the tinless model's vane hybrid)
+# Normalized vane position psi (used by the tinless model's vane hybrid)
 # -----------------------------------------------------------------------------
 #   psi(theta) = (Q(theta) - Q_closed_wall) / (Q(90 deg) - Q_closed_wall)
 # with Q the heat into the stick and Q_closed_wall a solid closed vane ring (no
@@ -828,7 +828,7 @@ VANE_PSI_GRID = None          # filled in below from the study file (see build_v
 
 
 def vane_psi(theta_deg, H_over_L, R_cond, grid=None):
-    """Normalised vane position psi(theta) for vane conduction resistance R'' [m2K/W]."""
+    """Normalized vane position psi(theta) for vane conduction resistance R'' [m2K/W]."""
     gr = VANE_PSI_GRID if grid is None else grid
     if gr is None:
         raise RuntimeError("VANE_PSI_GRID not built: run build_vane_psi()")

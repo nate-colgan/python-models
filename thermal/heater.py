@@ -22,7 +22,7 @@ removed 2026-12-01), outer diameter D, wall t = wall_ratio x D,
             thinner tube with less radiating area, which runs hotter, and the run checks
             it still charges within max_temperature (view factor to the cavity, emissivity).
 
-The element spans the block height. With the heater current leads modelled (optimizer
+The element spans the block height. With the heater current leads modeled (optimizer
 leads.table, thermal/heater_leads.py) the leads carry the current I = P / V up through the
 top insulation and the element graphite is A x H_block x density; without them the element
 is taken on up through the top insulation, A x (H_block + t_top) x density.
@@ -52,7 +52,7 @@ def element(h, H, T_lo, P=None):
             V, R [ohm], I [A], rho_e [ohm m], legs)."""
     P = float(heater_max_power(h, H) if P is None else P)
     if h.get('type') not in (None, 'tube'):
-        raise ValueError(f"heater.type {h.get('type')!r}: only the tube element is modelled (the rod was removed)")
+        raise ValueError(f"heater.type {h.get('type')!r}: only the tube element is modeled (the rod was removed)")
     dens = float(h.get('density', 1850.0))
     V =float(h['voltage'])
     w = float(h['wall_ratio'])

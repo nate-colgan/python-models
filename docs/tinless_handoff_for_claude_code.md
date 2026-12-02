@@ -51,7 +51,7 @@ These were stored as memory on the laptop. Follow them here.
 - **Name notebook cells the way he sees them.** VS Code doesn't show cell ids. Every named code cell in `tinless system optimizer.ipynb` starts with `# [id] Title`.
   - Say "the `[opt_cycle]` cell, 'Full cycle of the top design at detailed settings' (cell 13)", never a bare "opt_cycle".
   - New cells must start with `# [id] Title`.
-  - `tinless system model.ipynb` cells aren't labelled; use their header text plus cell number.
+  - `tinless system model.ipynb` cells aren't labeled; use their header text plus cell number.
 - **Never edit the `.yaml` files directly.** They are written by notebook cells:
   - optimizer physics: the `yaml_content` string in `[opt_yaml]` (cell 2 of `tinless system optimizer.ipynb`), which writes `tinless_optim_input.yaml`;
   - single-design model: cell `a8c3d501` (cell 3 of `tinless system model.ipynb`, the one starting `yaml_content = """`), which writes `tinless_model_input.yaml`;
@@ -150,7 +150,7 @@ Run cells in order from the top. The `[id]` label is the first line of each cell
 | 21+ | `[lead_inputs]`, `[lead_run]`, `[lead_plots]`, `[lead_compare]`, `[lead_table]`, `[heater_voltage]` | Standalone heater-lead optimizer and studies. `[heater_voltage]` re-evaluates the optimum at other voltages; it's the model for a one-at-a-time sensitivity study. |
 
 Notes:
-- The numbers in the table count from 1, with the title markdown cell as 1. Unlabelled empty cells sit between some of them.
+- The numbers in the table count from 1, with the title markdown cell as 1. Unlabeled empty cells sit between some of them.
 - `[opt_setup]` reloads the core modules; `[opt_cycle]` and `[opt_report]` reload their own. Changes to other modules need `[opt_setup]` rerun or a kernel restart.
 - `[opt_setup]` recreates `FIGS`, so rerun the plot cells before `[opt_report]`.
 - A report `.docx` open in Word is locked; the report then saves with `_HHMMSS` appended.
@@ -257,7 +257,7 @@ Each evaluation takes about 19–29 s on one core at screening fidelity, with al
    - The minimum cavity is a **square of side 2 × (r_element + arc gap)**. The 1-D heater cell uses the perimeter-equivalent radius r = 2S/π, so the minimum area ratio is ar_min = 4(r_h + gap)/(π r_h).
    - The cavity grows only if the power cap (53.9 kW/m × H) isn't enough.
    - Heater power is kept as low as possible because the peak charging AC sets the grid interconnect.
-5. **Wall check:** the thinnest graphite wall between neighbouring square cavities must be ≥ 0.30 m (`tank.cavity_webs` → `layout.webs`, at the best rotation).
+5. **Wall check:** the thinnest graphite wall between neighboring square cavities must be ≥ 0.30 m (`tank.cavity_webs` → `layout.webs`, at the best rotation).
 6. **Tank and plant** (`tank.tank_system`), from the stick and heater results: tank, insulation, columns, floor cooling, foundation, losses and capex. Roof and floor insulation losses are applied as a sink on the top and bottom block rings inside the transient runs (`tank.block_axial_losses: true`); side losses are accounted after the run.
 7. **Lifetime-average wear:** a second discharge at twice the lifetime-mean degradation. Performance is the mean of the clean and worn runs, which is exact for performance linear in wear.
 8. **Heater leads:** interpolated from the lead table: capex, Joule heat, storage drain and fans.
@@ -294,7 +294,7 @@ Records are one JSON line per design in `evals_<pid>.jsonl`. Each record include
 - graphite wall ≥ 0.30 m.
 
 **Differential evolution:**
-- scipy with Sobol initialisation and deferred updating;
+- scipy with Sobol initialization and deferred updating;
 - popsize 10, i.e. 100 designs per generation;
 - `maxiter` 40, with a stall stop: after 20 generations, stop once the best has improved less than 0.25 % over 12 generations;
 - 30 % of the first population can be seeded from earlier runs (`SEED_RUNS`, or `seed_previous` in the batch).
@@ -358,7 +358,7 @@ Records are one JSON line per design in `evals_<pid>.jsonl`. Each record include
 - The W–Cu joint is an actuated louver plug-in: 20 µΩ·cm² over π D × 1.5 D, ≤ 150 °C. It is opened when the heater is idle (`idle_break_after='tungsten'`).
 - W diameter ≥ 25 mm.
 - Water-cooled Cu is costed at $5k per heater, as a comparison case only.
-- Open issue: the withdrawn W pin reaches about 1390 °C and plugs back into the 150 °C louver; the transient isn't modelled.
+- Open issue: the withdrawn W pin reaches about 1390 °C and plugs back into the 150 °C louver; the transient isn't modeled.
 
 **Tank and plant**
 - Column creep basis: σ_ref 2.81 MPa at 2400 °C (1 % in 30 yr), n 3.8, Q 50 kcal/mol. Pitch is computed. Rectangular columns, 230 mm thick, width 0.513 → 0.135 m.
@@ -386,7 +386,7 @@ Kept for now: liner W foil, porous shade, local radiation, Monte Carlo view fact
 - **Block:** an annulus from r_in, the perimeter-equivalent radius of the square stick cavity (S = π r / 2), to r_out (adiabatic), over the block height H.
 - **Conduction:** radial × axial conduction in `GraphiteBlock`.
 - **Cavity radiation** (`axial.py`): ring-to-ring enclosure of the block rings, liner outer and inner faces, vanes, liner-bottom plate and RGF pad, plus spectral cell absorption. Two-anchor vane solve.
-- **Wall coupling:** radiation is solved at the wall **surface** temperature, joined to the first node by a half-cell resistance. The discharge uses a linearised implicit update; the charge uses a per-ring Newton solve.
+- **Wall coupling:** radiation is solved at the wall **surface** temperature, joined to the first node by a half-cell resistance. The discharge uses a linearized implicit update; the charge uses a per-ring Newton solve.
 - **Shades:** throttle to hold `avg_flux` on the active cells until fully open. Shade-open sizing makes that happen at 50 h.
 
 ### 9.2 Heater cell (charge)
@@ -456,7 +456,7 @@ Closed-form plant built from the per-stick results:
 - `run_plan2d(cy, frame_dt_h=0.1)`, `summary`, `plot_maps`, `plot_series`.
 - `animate(out, path, relative=False)`:
   - writes MP4 if ffmpeg (or imageio-ffmpeg) is present, otherwise a GIF;
-  - fixed colour scale, one frame per 0.1 h of the final cycle, about 1688 frames, about 2.5 min to render;
+  - fixed color scale, one frame per 0.1 h of the final cycle, about 1688 frames, about 2.5 min to render;
   - the `relative=True` variant shows T minus the cell mean.
 
 **Switches**
@@ -600,7 +600,7 @@ The NOAK runs `*_p87_noak_all`, `*_p150_noak_all` and `*_p250_noak_all` (2026-11
 1. **Storage block properties are not inputs.** ρ, c_p and k are hard-coded constants.
    - ρ·c_p sets the block volume, so it is probably the most influential input not yet varied.
    - Where they are used:
-     - `components.py` conduction (vectorised via `_vprop`) and the legacy loops;
+     - `components.py` conduction (vectorized via `_vprop`) and the legacy loops;
      - `build.py:189` (energy density);
      - `optimize.py:531`;
      - `cycle.py:133`;
@@ -701,7 +701,7 @@ The NOAK runs `*_p87_noak_all`, `*_p150_noak_all` and `*_p250_noak_all` (2026-11
 | `e3c3a03a` | Initial upload |
 | `6d167a05` | Axial tinless model, system-scale steel tank, heater cell model |
 | `98564445` | System optimizer, shade-open block sizing, full-cycle loss ledger |
-| `ccf0a6b3` | Heater spec as max power per metre; optimizer sizes heater power |
+| `ccf0a6b3` | Heater spec as max power per meter; optimizer sizes heater power |
 | `aa514849` | Weekly cycle, interconnect cost, cavity wall constraint |
 | `cfb1f23c` | New variable bounds, H_max, module reloads |
 | `ca392810` | Run report, model documentation, liner/shade costs, life-average wear |
@@ -734,6 +734,6 @@ The NOAK runs `*_p87_noak_all`, `*_p150_noak_all` and `*_p250_noak_all` (2026-11
 | f_3D, f_foot | Column heat factors: total heat; foot hot spot |
 | screening / DETAILED | Optimizer fidelity levels (§5.4) |
 | Tier A | Symmetric small-plant stick counts allowed below 20 sticks |
-| RGF / CFC | Rigid graphite felt / carbon-fibre-reinforced carbon |
+| RGF / CFC | Rigid graphite felt / carbon-fiber-reinforced carbon |
 | Thermax | Tank insulation (side, top, bottom stack) |
 | Pilot / FOAK / NOAK | Cost scenarios: 2027 pilot, 2028 first-of-a-kind, 2034 nth-of-a-kind |

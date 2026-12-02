@@ -8,7 +8,7 @@ from .properties import (gr_emis, gr_tcx, ins_tcx, panel_efficiency, cell_effici
 
 class HeatingElement:
     """
-    Cylindrical resistive heating element at the centre of the graphite annulus.
+    Cylindrical resistive heating element at the center of the graphite annulus.
     """
     def __init__(self, diameter, max_temperature, max_power, emissivity):
         self.diameter        = float(diameter)
@@ -536,12 +536,12 @@ class TinlessSimulation:
         t_ps_removed = None
 
         # Wall surface vs first-node temperature: the radiation sees the cavity SURFACE,
-        # half a radial cell (dr/2) outboard of the first node centre, through the
+        # half a radial cell (dr/2) outboard of the first node center, through the
         # half-cell conduction resistance R_w (StorageModule.wall_half_resistance):
         #   T_s = T_c - R_w Q_out(T_s).
         # Each step the radiation is solved at a surface estimate from the previous step's
         # wall heat (T_g = T_c - R_w Q_prev; the vane control acts there) and the series
-        # coupling is solved with the radiation linearised about T_g:
+        # coupling is solved with the radiation linearized about T_g:
         #   (I + R_w D) T_s = T_c - R_w Q0 + R_w D T_g,   Q_wall = Q0 + D (T_s - T_g),
         #   dQ_wall/dT_c = D (I + R_w D)^-1      (D = dQ_out/dT_wall of the radiation solve)
         # Q_wall and its sensitivity go to the implicit wall update (axial model only).
@@ -738,7 +738,7 @@ class TinlessSimulation:
         eps_h    = heater.emissivity
 
         # The heater radiates to the cavity SURFACE, half a radial cell (dr/2) inboard of the
-        # first node centre T_c: T_s = T_c + R_w Q (R_w = StorageModule.wall_half_resistance,
+        # first node center T_c: T_s = T_c + R_w Q (R_w = StorageModule.wall_half_resistance,
         # held per step). Per ring, Newton on f(T_s) = T_s - T_c - R_w G (T_h^4 - T_s^4) = 0
         # with G = sigma A_h / R_enc (graphite emissivity at T_c).
         _R_w = [None]

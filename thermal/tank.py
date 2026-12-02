@@ -306,7 +306,7 @@ class HotZone:
 
 
 def cavity_webs(r_in, r_out, r_hcav, rot=None, layout='checkerboard'):
-    """Graphite wall ('web') thickness between neighbouring cavities of the layout (thermal/layout.py):
+    """Graphite wall ('web') thickness between neighboring cavities of the layout (thermal/layout.py):
     stick-heater spacing d from the plan area per stick (layout.spacing). Stick and heater cavities are
     squares of side pi r / 2 (r_in, r_hcav: their perimeter-equivalent radii in the 1-D models), both
     turned `rot` deg (None: 0 or 45 deg, whichever has the thicker thinnest wall).
@@ -320,10 +320,12 @@ def cavity_webs(r_in, r_out, r_hcav, rot=None, layout='checkerboard'):
 def size_hot_zone(st, P_rated, duration_hr, A_hcav, layout='checkerboard'):
     """Plant layout: N_ps = the smallest feasible stick count >= ceil(P_rated / P_stick) of the
     pattern (layout.plan: Tier A clusters below 20 sticks, round clusters above), N_h its heaters
-    (every stick fully surrounded). Spacing d from the plan area per stick, hot zone = circle about
-    the cluster through the outermost cavity centres + d / 2 (the tank footprint and its losses).
-    Graphite (cost, load): every cavity's lattice cell, (N_ps + N_h) k d^2 / (1 + rho), less the
-    cavities, so the perimeter heaters carry their graphite and the rest of the circle is insulation;
+    (every stick fully surrounded). Spacing d from the plan area per stick, hot zone = the circle about
+    the cluster that encloses the graphite (the tank footprint and its losses).
+    Graphite (cost, load; Nate 2026-12-02): the convex outline of the cavities' lattice cells
+    (layout.graphite_outline: an octagon for the small checkerboard clusters) less the cavities, so the
+    perimeter heaters carry their graphite and the notches between them are filled; the rest of the circle
+    is insulation;
     the stick cells' graphite (N_ps x V_block) is the part that swings (E_th, fill -> the roof / floor
     sink spread over the cells)."""
     from . import layout as LY
@@ -335,8 +337,8 @@ def size_hot_zone(st, P_rated, duration_hr, A_hcav, layout='checkerboard'):
     A_hot = math.pi * D ** 2 / 4
     S = math.pi * st.r_in / 2.0
     p = LY.PATTERNS[lay['pattern']]
-    a_site = p['k'] * d * d / (1.0 + p['rho'])                 # lattice plan area per cavity site
-    V_all = max((N + N_h) * a_site - N * S ** 2 - N_h * A_hcav, 0.0) * st.H_block
+    A_out = LY.outline_area(lay) * d * d                       # graphite outline (convex hull of the lattice cells)
+    V_all = max(A_out - N * S ** 2 - N_h * A_hcav, 0.0) * st.H_block
     V_swing = N * st.V_block
     return HotZone(N_ps=N, N_h=N_h, D_hot=D, H_block=st.H_block, m_graphite=max(V_all, V_swing) * st.rho_g,
                    E_th=N * st.E_stick_th, A_c=A_hot / N, pitch=d, fill=V_swing / (A_hot * st.H_block),
@@ -772,7 +774,7 @@ def _system(hz, c, T_max, hist=None, stick=None):
         warn.append(f"floor max {fl['T_floor_max']:.0f} C > {T_lim:.0f} C (floor design limit)")
     if fl['T_floor_col'] > T_lim:
         warn.append(f"column spot {fl['T_floor_col']:.0f} C > {T_lim:.0f} C (floor design limit; "
-                    "known fix: concentrate fins under column lines; not modelled)")
+                    "known fix: concentrate fins under column lines; not modeled)")
     peak = losses(T_max, T_max, T_max, geo, hz, cd, c)
 
     def loss_fn(T_hot, T_top=None, T_bot=None):

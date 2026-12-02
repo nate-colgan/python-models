@@ -16,12 +16,12 @@ Model
   Cavities stick and heater cavities are squares of side pi r / 2 (r: the 1-D cells' perimeter-
            equivalent radii), turned together by `rot` deg. Inside: the stick's shade-vane octagon
            (regular, side l = shade_side_len / (1 + sqrt2), faces parallel to the cavity's) and the
-           heater's round element (radius r_h), both centred. Staircase walls on a uniform grid;
+           heater's round element (radius r_h), both centerd. Staircase walls on a uniform grid;
            each wall face carries its true wall length 1 / (|n_x| + |n_y|) of its face length
            (n = the true wall normal), so heat per wall length is exact.
   View     every wall face's view factor to the inner body, exact for a 2-D convex body seen from a
            point: F = (sin phi_2 - sin phi_1) / 2, phi = the angles of the two tangent lines from
-           the normal. Corners see less of the stick or heater than face centres.
+           the normal. Corners see less of the stick or heater than face centers.
   Boundary heat flows, from the 1-D runs of the same cycle (one-way: the 1-D run is not corrected):
            discharge  each stick cavity loses Q_rad(t) / H [W/m] (stick run) by radiation to the shade
                       octagon: q_i = sigma kappa ell_i F_i (T_i^4 - T_b^4) per wall face, T_b the octagon
@@ -39,7 +39,7 @@ Model
            Each face exchanges with the cavity's wall-mean temperature (well-mixed enclosure) at
            h = 4 eps sigma T_ref^3 over the part of its view that is other wall, ell (1 - F) while
            the stick / hot heater is in, ell when the cavity is empty. eps = gr_emis(T_ref), T_ref
-           = mid-swing; linearised (h within ~+-30 % over the swing).
+           = mid-swing; linearized (h within ~+-30 % over the swing).
   Graphite since the layout counts the true square cavities (layout.spacing), the lattice holds the
            1-D stick cell's graphite per stick; match_1d_swing scales the stick / heater heat by any
            remaining ratio (runs made before that: ~1.11) so the 2-D mean follows the 1-D swing.
@@ -47,7 +47,7 @@ Model
            discharge); results from the last cycle. frame_dt_h: also keep the temperature field
            every frame_dt_h hours of the last cycle (animate()).
 
-Not modelled: axial variation, the 2-D wall temperature's effect on the 1-D totals, the shade
+Not modeled: axial variation, the 2-D wall temperature's effect on the 1-D totals, the shade
 position (the vane octagon is taken as the stick's envelope throughout), temperature-dependent
 properties, the perimeter cells of the plant.
 """
@@ -99,7 +99,7 @@ def _in_square(X, Y, c, S, rot):
 
 
 def _normal(px, py, c, rot):
-    """Unit normal of the square cavity centred at c (turned rot) at a wall point, pointing into the
+    """Unit normal of the square cavity centerd at c (turned rot) at a wall point, pointing into the
     graphite."""
     dx_, dy_ = px - c[0], py - c[1]
     t = math.radians(rot)
@@ -118,7 +118,7 @@ def octagon(l, rot):
 
 def view_factor(p, n_in, body):
     """2-D view factor from a wall point p (unit normal n_in into the cavity) to a convex body:
-    ('poly', vertices) or ('circle', centre, radius), the body in front of the point.
+    ('poly', vertices) or ('circle', center, radius), the body in front of the point.
     F = (sin phi_2 - sin phi_1) / 2, phi = the tangent-line angles from the normal."""
     t = np.array([-n_in[1], n_in[0]])                        # tangent direction
     if body[0] == 'circle':
@@ -168,7 +168,7 @@ def build_grid(pattern, d, S_cav, S_hcav, rot, dx=None, min_wall=None, l_oct=Non
     oct0 = octagon(l_oct, rot) if l_oct else None
     walls = {k: {} for k in range(len(cavities))}
     for (di, dj), flen in (((0, 1), hy), ((0, -1), hy), ((1, 0), hx), ((-1, 0), hx)):
-        nb = np.roll(np.roll(cav_id, -di, axis=0), -dj, axis=1)       # neighbour in direction (di, dj)
+        nb = np.roll(np.roll(cav_id, -di, axis=0), -dj, axis=1)       # neighbor in direction (di, dj)
         for i, j in zip(*np.nonzero(solid & (nb >= 0))):
             k = int(nb[i, j])
             cav = cavities[k]
@@ -328,13 +328,13 @@ def _wall_series(rd):
 # solver
 # --------------------------------------------------------------------------
 def run_plan2d(res, rotations=None, dx=None, dt=300.0, n_cycles=3, cavity_radiation=True, match_1d_swing=True,
-               frame_dt_h=None, verbose=True):
+               frame_dt_h=None, hold_frame_dt_h=1.0, verbose=True):
     """2-D plan-view transient of the cycle `res` (cycle.run_cycle result of the optimum), for each
     cavity rotation in `rotations` [deg] (None: the layout's own and the alternative 45 deg away).
     match_1d_swing: scale the stick and heater heat by the lattice cell's graphite / the 1-D cell's so
     the 2-D mean follows the 1-D swing (1 for designs sized with the true square cavities).
     frame_dt_h: keep the field every frame_dt_h hours of the last cycle (for animate(); the time step
-    is shortened to divide it).
+    is shortened to divide it), every hold_frame_dt_h hours during the hold (Nate: 1 h).
     -> dict(cases {rot: case}, info) with per case: grid, snapshots (T fields [C], NaN in the
     cavities), series (time [h], phase, mean / min / max [C], stick and heater wall min / max [C]),
     metrics, frames (t_h, phase, fields float32 [C]) if asked, seconds."""
@@ -434,11 +434,12 @@ def run_plan2d(res, rotations=None, dx=None, dt=300.0, n_cycles=3, cavity_radiat
             ser['heater_wall_min'].append(T[wh].min() - C2K)
             ser['heater_wall_max'].append(T[wh].max() - C2K)
             ser['T_body'].append(body[0] - C2K)
-            if fr['on'] and clock[0] - fr['t0'] >= fr['next'] - 1e-6:
-                fr['t_h'].append((clock[0] - fr['t0']) / 3600)
+            if fr['on'] and (clock[0] - fr['t0'] >= fr['next'] - 1e-6 or (phase != fr.get('last') and phase != 'hold')):
+                fr['t_h'].append((clock[0] - fr['t0']) / 3600)          # every frame_dt_h; the hold every hold_frame_dt_h
                 fr['phase'].append(phase)
                 fr['fields'].append(field(np.float32))
-                fr['next'] += frame_dt_h * 3600
+                fr['next'] = clock[0] - fr['t0'] + (max(hold_frame_dt_h, frame_dt_h) if phase == 'hold' else frame_dt_h) * 3600
+            fr['last'] = phase
 
         def advance(phase, q, h):
             nonlocal T
@@ -594,7 +595,7 @@ def _outline(ax, g, color='k'):
 
 
 def plot_maps(out, keys=('end of charge', 'end of discharge')):
-    """Temperature maps of the last cycle, one row per rotation, shared colour scale per column."""
+    """Temperature maps of the last cycle, one row per rotation, shared color scale per column."""
     import matplotlib.pyplot as plt
     rots = list(out['cases'])
     fig, axes = plt.subplots(len(rots), len(keys), figsize=(4.2 * len(keys), 3.9 * len(rots)), squeeze=False)
@@ -656,7 +657,7 @@ def plot_series(out):
 
 
 def animate(out, path, fps=30, dpi=80, vmin=None, vmax=None, relative=False):
-    """Animation of the last cycle's temperature field, the rotations side by side, one fixed colour
+    """Animation of the last cycle's temperature field, the rotations side by side, one fixed color
     scale for the whole cycle (default: the min / max over every frame of every rotation). relative:
     show each frame's deviation from its own cell mean instead (fixed symmetric scale), which makes
     the spread visible when the swing is much larger. Needs run_plan2d(..., frame_dt_h=...). Writes

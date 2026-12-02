@@ -106,7 +106,7 @@ def test_cell_flux_control(tall):
 
 def test_axial_H_equals_L_close_to_local_model():
     """§6.2 (single step): axial-on at block_height == L vs the local model,
-    unshaded (no shade-transmission modelling difference): ends only, < 1%."""
+    unshaded (no shade-transmission modeling difference): ends only, < 1%."""
     leg = _build(H=None, nax=10, shaded=False, axial=False)
     ax = _build(H=None, nax=10, shaded=False, axial=True)
     T = np.full_like(leg.storage.block.temp_dist, 2000.0)
@@ -143,7 +143,7 @@ def test_kirchhoff_exact_and_layered_limit():
 
 def test_transient_stable_tall_block():
     """Explicit wall flux is unstable with ring-to-ring exchange; the implicit
-    (linearised) wall coupling in update_temps must keep a tall-block run smooth."""
+    (linearized) wall coupling in update_temps must keep a tall-block run smooth."""
     m = _build(H=6.0, nax=20)
     kw = dict(m.run_kwargs, end_time=6 * 3600, stop_at_cutoff=True)
     r = m.sim.run_simulation(**kw)
