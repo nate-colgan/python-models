@@ -309,7 +309,7 @@ def cavity_webs(r_in, r_out, r_hcav, rot=None, layout='checkerboard'):
     """Graphite wall ('web') thickness between neighbouring cavities of the layout (thermal/layout.py):
     stick-heater spacing d from the plan area per stick (layout.spacing). Stick and heater cavities are
     squares of side pi r / 2 (r_in, r_hcav: their perimeter-equivalent radii in the 1-D models), both
-    turned `rot` deg (None: the rotation with the thickest thinnest wall).
+    turned `rot` deg (None: 0 or 45 deg, whichever has the thicker thinnest wall).
     -> (d, {'stick-heater', 'stick-stick', 'heater-heater'} [m])"""
     from . import layout as LY
     S_h = LY.square_side(r_hcav)

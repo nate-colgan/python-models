@@ -49,7 +49,7 @@ Treat everything marked as Nate's decision as settled unless he reopens it.
 These were stored as memory on the laptop. Follow them here.
 
 - **Name notebook cells the way he sees them.** VS Code doesn't show cell ids. Every named code cell in `tinless system optimizer.ipynb` starts with `# [id] Title`.
-  - Say "the `[opt_cycle]` cell, 'Full cycle of the top design at detailed settings' (cell 12)", never a bare "opt_cycle".
+  - Say "the `[opt_cycle]` cell, 'Full cycle of the top design at detailed settings' (cell 13)", never a bare "opt_cycle".
   - New cells must start with `# [id] Title`.
   - `tinless system model.ipynb` cells aren't labelled; use their header text plus cell number.
 - **Never edit the `.yaml` files directly.** They are written by notebook cells:
@@ -137,16 +137,17 @@ Run cells in order from the top. The `[id]` label is the first line of each cell
 | 4 | `[opt_inputs]` | `DESIGN_VARS` (bounds) and `OPT_INPUTS` (economics, costs, tank_costs, geometry limits, sizing, layout, fidelity); `opt = O.build_opt(OPT_INPUTS)`. Prints the values the scenario changes. |
 | 5 | `[opt_leads]` | Lead inputs (`LEAD_INPUTS`, `LEAD_TABLE`, `USE_LEAD_TABLE`, `REBUILD_LEAD_TABLE`); builds or loads the lead table. |
 | 6 | `[opt_batch]` | Batch runner: `RUN_BATCH`, `DETACH`, `BATCH_CASES`, `BATCH_SETTINGS` (§10). |
-| 7 | `[opt_run]` | Single differential-evolution run, or `RELOAD_RUN = 'opt_runs/<folder>'` to load a finished run. With RELOAD_RUN set, RUN_DE is turned off and the run's own `inputs.json` and `lead_table.json` are used. |
-| 8 | `[opt_results]` | Best designs (`best`), capex–efficiency front. |
-| 9 | `[opt_scatter]` | Each variable vs objective. |
-| 10 | `[opt_flux]` | Cell-flux band of a design. |
-| 11 | `[opt_verify]` | Top designs at `O.DETAILED` fidelity. |
-| 12 | `[opt_cycle]` | Full cycle of `best[CYCLE_RANK]` at DETAILED, 10–20 min. Then, if switched on, the 2-D plan view and its animation. Switches: `RUN_2D_THERMAL_DISTRIBUTION`, `MAKE_2D_ANIMATION`, `PLAN2D_RELATIVE`. |
-| 13 | `[opt_lead_detail]` | Full lead optimization of the optimum plus a check against the table. |
-| 15 | `[opt_report]` | Word report `report_<SCENARIO>_<MW>MW_p<price>_<YYYYMMDD>.docx` in the run folder. |
-| 17 | `[opt_docs]` | Regenerates the model documentation .docx. |
-| 20+ | `[lead_inputs]`, `[lead_run]`, `[lead_plots]`, `[lead_compare]`, `[lead_table]`, `[heater_voltage]` | Standalone heater-lead optimizer and studies. `[heater_voltage]` re-evaluates the optimum at other voltages; it's the model for a one-at-a-time sensitivity study. |
+| 7 | `[opt_matched]` | Matched case (added 2026-12-02): a Pilot-scale plant built from the NOAK optimum, with Pilot costs and performance; only the insulation is optimized. Its report compares it with the best Pilot plant. Runs as a batch case. See `thermal/matched.py` and `docs/model_guide_for_claude.md` §6. |
+| 8 | `[opt_run]` | Single differential-evolution run, or `RELOAD_RUN = 'opt_runs/<folder>'` to load a finished run. With RELOAD_RUN set, RUN_DE is turned off and the run's own `inputs.json` and `lead_table.json` are used. |
+| 9 | `[opt_results]` | Best designs (`best`), capex–efficiency front. |
+| 10 | `[opt_scatter]` | Each variable vs objective. |
+| 11 | `[opt_flux]` | Cell-flux band of a design. |
+| 12 | `[opt_verify]` | Top designs at `O.DETAILED` fidelity. |
+| 13 | `[opt_cycle]` | Full cycle of `best[CYCLE_RANK]` at DETAILED, 10–20 min. Then, if switched on, the 2-D plan view and its animation. Switches: `RUN_2D_THERMAL_DISTRIBUTION`, `MAKE_2D_ANIMATION`, `PLAN2D_RELATIVE`. |
+| 14 | `[opt_lead_detail]` | Full lead optimization of the optimum plus a check against the table. |
+| 16 | `[opt_report]` | Word report `report_<SCENARIO>_<MW>MW_p<price>_<YYYYMMDD>.docx` in the run folder. |
+| 18 | `[opt_docs]` | Regenerates the model documentation .docx. |
+| 21+ | `[lead_inputs]`, `[lead_run]`, `[lead_plots]`, `[lead_compare]`, `[lead_table]`, `[heater_voltage]` | Standalone heater-lead optimizer and studies. `[heater_voltage]` re-evaluates the optimum at other voltages; it's the model for a one-at-a-time sensitivity study. |
 
 Notes:
 - The numbers in the table count from 1, with the title markdown cell as 1. Unlabelled empty cells sit between some of them.
@@ -347,7 +348,7 @@ Records are one JSON line per design in `evals_<pid>.jsonl`. Each record include
 - Minimum gap = arc clearance V / 7.5 V/in.
 - Heater cost = `heater_fixed` + element graphite mass × iso $/kg.
 - **Square heater cavities aligned with the stick cavities** (2026-12-01, "whole model", knowingly shifting optimizer results):
-  - both turn by the rotation with the thickest thinnest wall, which is 0° on the checkerboard;
+  - both turn 0° or 45° (only those two are considered), whichever has the thicker thinnest wall: 0° on the checkerboard;
   - the spacing counts the true areas, k d² = π(r_out² − r_in²) + S_stick² + ρ S_heater²;
   - lattice graphite now equals the 1-D stored graphite (before, about 10–11 % extra was costed but never stored).
 

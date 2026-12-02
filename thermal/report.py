@@ -422,12 +422,28 @@ def _variables(doc, b, opt):
         if xv is not None and hi > lo:
             u = (xv - lo) / (hi - lo)
             at = 'at lower bound' if u < 0.02 else 'at upper bound' if u > 0.98 else ''
-        rows.append([name, desc, f"{lo:g} - {hi:g}" + (' (integer)' if integer else ''), _fmt(xv),
+        rows.append([name, desc, (f"{lo:g} - {hi:g}" if hi > lo else f"pinned {lo:g}") + (' (integer)' if integer else ''),
+                     _fmt(xv),
                      format(d[key] * sc, f) + ' ' + unit if key in d else '-',
                      (at, {'bold': True, 'color': WARN}) if at else ''])
     doc.table(['variable', 'description', 'range searched', 'optimum (search value)', 'optimum (physical)', ''],
               rows, widths=[0.8, 2.3, 0.9, 0.9, 1.3, 0.9])
     h = b.get('heater', {})
+    pin = opt.get('pinned') or {}
+    if pin:
+        doc.h2('Sizing and heater (pinned to the source optimum, not sized for this plant)')
+        doc.kv([
+            ('T_min (pinned)', f"{b['T_min_C']:.0f} C"),
+            ('Swing', f"{b['swing']:.0f} C"),
+            ('Block volume factor (pinned)', f"{b['volume_factor']:.3f}"),
+            ('Heater power (pinned)', f"{h.get('P_heater', np.nan) / 1e3:,.0f} kW at "
+                                      f"{(pin.get('heater') or {}).get('voltage', np.nan):g} V"),
+            ('Heater cavity (pinned)', f"{_hcav(b)} (perimeter-equivalent radius / element radius "
+                                       f"{b['heater_area_ratio']:.2f})"),
+            ('Charge time (output: the heater power is pinned)', f"{b['t_charge_hr']:.1f} h"),
+        ] + ([('Heater element', f"{_heater_describe(h['element'])}; {b.get('m_heater_kg', np.nan):,.0f} kg graphite at "
+                                 f"${b.get('heater_per_kg', np.nan):.2f}/kg")] if h.get('element') else []))
+        return
     doc.h2('Sizing outputs (not search variables)')
     doc.kv([
         ('T_min (from shade-open sizing)', f"{b['T_min_C']:.0f} C"),
@@ -448,7 +464,7 @@ def _design(doc, b):
     doc.kv([
         ('Liner', f"{d['liner_side'] * 1e3:.0f} mm square"),
         ('Powerstick', f"{d['ps_side'] * 1e3:.0f} mm square x {d['L']:.2f} m"),
-        ('Stick cavity (equiv. radius) / analysis outer radius', f"{b['r_in']:.3f} m / {b['r_out']:.3f} m"),
+        ('Stick cavity', f"{math.pi * b['r_in'] / 2 * 1e3:.0f} mm square (1-D analysis cell outer radius {b['r_out']:.3f} m)"),
         ('Shade', f"RGF, {d['shade_thickness'] / INCH:.3f} in thick, octagonal vanes, full block height"),
         ('Block height', f"{d['H_block']:.2f} m"),
         ('Heater cavity', _hcav(b)),
@@ -508,9 +524,10 @@ def _cycle(doc, cy):
         ('AC in / net out per cycle', f"{A * J:,.0f} / {cy.net * J:,.0f} MWh"),
         ('Cycle', f"{cy.cycle_hr:.0f} h = charge {cy.t_charge_hr:.1f} + hold {cy.t_hold_hr:.1f} + "
                   f"discharge {cy.t_discharge_hr:.1f} h"),
-        ('Block', f"{cy.T_min_C:.0f} - {cy.T_max_C:.0f} C, r {cy.m.r_in:.3f} - {cy.m.r_out:.3f} m x "
+        ('Block', f"{cy.T_min_C:.0f} - {cy.T_max_C:.0f} C, stick cavity {math.pi * cy.m.r_in / 2 * 1e3:.0f} mm square, "
+                  f"cell outer radius {cy.m.r_out:.3f} m x "
                   f"{cy.m.H_block:.2f} m (volume factor {float(s.get('volume_factor', 1) or 1):.3f})"),
-        ('Heater', f"{cy.hm.heater.max_power / 1e3:,.0f} kW, cavity {2 * cy.hm.r_in * 1e3:.0f} mm, "
+        ('Heater', f"{cy.hm.heater.max_power / 1e3:,.0f} kW, cavity {math.pi * cy.hm.r_in / 2 * 1e3:.0f} mm square, "
                    f"element {_heater_describe(cy.hm.element)}"),
         ('Sticks / heaters', f"{cy.N} / {getattr(cy, 'N_h', cy.N)} ({getattr(cy, 'layout', 'checkerboard')} layout)"),
     ] + ([('Heater leads', f"{cy.lead['n']} leads at {cy.lead['I'] / 1e3:.2f} kA (lead table, heater power as run): "
@@ -1010,6 +1027,77 @@ def _plan2d(doc, p2, out_dir, opt):
                "max - min (right).", 'Plan view over the cycle')
 
 
+def _plant2d(doc, p, out_dir):
+    """Whole-plant 2-D transient (thermal/plant2d.py): every stick and heater, edge effects."""
+    from . import plant2d as PL
+    i, mt, st, he = p['info'], p['metrics'], p['sticks'], p['heaters']
+    cal = mt['calibration']
+    doc.para(f"The 1-D cells are adiabatic, so every stick and heater in them behaves the same. This section solves "
+             f"transient conduction across the whole plant in plan: all {i['N_ps']} sticks and {i['N_h']} heaters of "
+             f"the {i['pattern']} layout (cavities at {i['rot']:g} deg), the graphite of their lattice cells "
+             f"({mt['graphite_m2']:.1f} m2 in plan; the 1-D stick cells hold {mt['graphite_1d_m2']:.1f} m2, the rest is "
+             f"the perimeter heaters' graphite), Thermax in the rest of the hot-zone circle and in the side wall out to "
+             f"r = {i['R_o']:.2f} m (k(T), {i['rho_ins']:g} kg/m3, cp {i['cp_ins']:g} J/kgK), and the shell to "
+             f"{i['T_amb']:g} C. Averaged over the block height; the roof and floor losses act at each cell's own "
+             f"temperature. Each stick has its own shades: it draws the 1-D stick model's heat for its own emitter "
+             f"temperature (the target flux while the shades can hold it, fully open below that), and its DC power "
+             f"and cell flux follow. The emitter temperature is the view-weighted T^4 mean of the cavity's wall "
+             f"surface temperatures, i.e. the uniform wall that sends the shade octagon (taken at one temperature, "
+             f"like the liner) the same radiation as the actual distribution around the perimeter; each wall face "
+             f"then gives up heat in proportion to its view of the octagon and its own T^4. Each heater runs at the cycle's heater power ({i['P_heater_kW']:,.0f} kW, "
+             f"within the element's temperature limit) until the graphite nearest to it reaches "
+             f"{i['T_target_C']:.0f} C (the 1-D charge's end), so the charge time is an output. Cell size "
+             f"{mt['dx'] * 1e3:.0f} mm, {i['dt']:g} s steps, {i['n_cycles']} cycles (the last shown; drift over it "
+             f"{mt['cycle_drift']:+.1f} K).")
+    rel = st['E_elec_kWh'] / st['E_elec_1d_kWh']
+    ctr, edge = st['r'] <= st['r'].min() + 1e-6, st['r'] >= st['r'].max() - 1e-6
+    opened = np.isfinite(st['t_shade_open_h'])
+    doc.bullets([
+        f"Sticks: DC per discharge {st['E_elec_kWh'].min():,.0f} - {st['E_elec_kWh'].max():,.0f} kWh against "
+        f"{st['E_elec_1d_kWh']:,.0f} kWh for the 1-D cell; centre {np.mean(rel[ctr]) * 100:.1f}%, outermost "
+        f"{np.mean(rel[edge]) * 100:.1f}% of it. Plant DC per cycle {mt['E_dc_MWh']:,.2f} MWh "
+        f"({(mt['E_dc_ratio'] - 1) * 100:+.1f}% vs {i['N_ps']} 1-D cells).",
+        (f"{int(opened.sum())} stick(s) reach fully open shades (cell flux below the {mt['flux_target']:.2f} W/cm2 "
+         f"target), the first after {np.nanmin(st['t_shade_open_h']):.1f} h; lowest cell flux "
+         f"{np.nanmin(st['flux_min']):.2f} W/cm2." if opened.any() else
+         f"Every stick holds the {mt['flux_target']:.2f} W/cm2 target to the end of the discharge."),
+        f"Emitter temperature at the end of discharge: {np.nanmin(st['T_em_end_C']):.0f} - "
+        f"{np.nanmax(st['T_em_end_C']):.0f} C (centre {np.mean(st['T_em_end_C'][ctr]):.0f} C, outermost "
+        f"{np.mean(st['T_em_end_C'][edge]):.0f} C); wall surface spread around one cavity up to "
+        f"{np.nanmax(st['dT_perim_max']):.0f} K during the discharge ({np.nanmax(st['dT_perim_end']):.0f} K at the end).",
+        f"Heaters: {he['E_kWh'].min():,.0f} - {he['E_kWh'].max():,.0f} kWh per charge, on for {he['t_on_h'].min():.1f} - "
+        f"{he['t_on_h'].max():.1f} h; the plant charge takes {mt['t_charge_h']:.1f} h (1-D heater cell "
+        f"{mt['t_charge_1d_h']:.1f} h: it holds N_ps / N_h of a stick cell's graphite, while a heater in the bulk "
+        f"serves a whole stick's). Hottest element {np.nanmax(he['T_el_max_C']):.0f} C.",
+        f"Losses per cycle: side wall {mt['E_side_MWh']:.2f} MWh (mean {mt['Q_side_mean_kW']:.0f} kW; shell face "
+        f"{mt['T_ins_out_mean']:.0f} C), roof + floor {mt['E_roof_floor_MWh']:.2f} MWh. Graphite {mt['T_low']:.0f} - "
+        f"{mt['T_peak']:.0f} C over the cycle.",
+        f"Stick model table: offset {cal['offset_K']:+.0f} K from a uniform wall to the 1-D run's mean wall, block "
+        f"heat x {cal['scale']:.3f} (the 1-D shades end the discharge {cal['s_end_1d'] / 2 * 100:.0f}% open).",
+    ] + list(mt['notes']) + ([f"Animation: {os.path.basename(p['animation'])} in the run folder."] if p.get('animation') else []))
+    o = np.argsort(st['r'])
+    doc.table(['stick', 'from centre [m]', 'DC per discharge [kWh]', '% of 1-D cell', 'shades fully open after [h]',
+               'min cell flux [W/cm2]', 'emitter at end [C]', 'perimeter spread at end [K]'],
+              [[f"S{j + 1}", f"{st['r'][j]:.2f}", f"{st['E_elec_kWh'][j]:,.0f}", f"{rel[j] * 100:.1f}",
+                f"{st['t_shade_open_h'][j]:.1f}" if np.isfinite(st['t_shade_open_h'][j]) else 'never',
+                f"{st['flux_min'][j]:.2f}", f"{st['T_em_end_C'][j]:.0f}", f"{st['dT_perim_end'][j]:.0f}"] for j in o],
+              widths=[0.5, 0.8, 1.0, 0.8, 1.1, 0.9, 0.9, 0.9], size=8)
+    o = np.argsort(he['r'])
+    doc.table(['heater', 'from centre [m]', 'energy per charge [kWh]', 'hours on', 'last off [h into charge]',
+               'element max [C]', 'graphite around it at the end [C]'],
+              [[f"H{j + 1}", f"{he['r'][j]:.2f}", f"{he['E_kWh'][j]:,.0f}", f"{he['t_on_h'][j]:.1f}",
+                f"{he['t_off_h'][j]:.1f}", f"{he['T_el_max_C'][j]:.0f}", f"{he['T_region_end_C'][j]:.0f}"] for j in o],
+              widths=[0.6, 0.9, 1.1, 0.8, 1.2, 1.0, 1.3], size=8)
+    doc.figure(_png(PL.plot_maps(p), out_dir, 'plant2d_maps'),
+               "Graphite and insulation temperature at the end of charge and of discharge (last cycle), "
+               "one colour scale. S: stick cavities (shade octagon), H: heater cavities (element); dotted circles: "
+               "hot zone and insulation outer face.", 'Whole plant')
+    doc.figure(_png(PL.plot_series(p), out_dir, 'plant2d_series'),
+               "Every stick through the discharge (DC power, cell flux, emitter temperature) and every heater through the "
+               "charge (power, mean graphite temperature around it); colour = distance from the plant centre. "
+               "Bottom right: energy per stick and per heater vs distance from the centre.", 'Whole plant over the cycle')
+
+
 def _png(fig, out_dir, fname):
     """Render a report-made figure to PNG (also saved to <run dir>/figures) and close it."""
     import matplotlib.pyplot as plt
@@ -1309,7 +1397,7 @@ def as_run_cfg(base_cfg, best, opt):
         if k in DESIGN_KEYS and not (k == 'tank.L_bot' and 'L_bot' not in best['design']):
             src[k] = 'design variable'
         elif k in SIZED_KEYS:
-            src[k] = 'sizing output'
+            src[k] = 'pinned (source optimum)' if opt.get('pinned') else 'sizing output'
         elif k not in base_flat or base_flat[k] != v:
             src[k] = 'optimizer input'
             o = (opt.get('_sources') or {})
@@ -1362,6 +1450,110 @@ def _model_settings(doc, cfg, src=None):
 # --------------------------------------------------------------------------
 # Report
 # --------------------------------------------------------------------------
+def _src_label(m):
+    sc = m.get('source_scenario')
+    return f"{sc.upper() if sc else 'source'} {float(m.get('source_P_rated') or 0) / 1e6:g} MW"
+
+
+def _matched(doc, b, m, opt):
+    """Matched case (thermal/matched.py): this plant beside the source optimum (re-evaluated) and, if given,
+    the optimum of a comparison run (e.g. the Pilot optimization)."""
+    from . import optimize as O
+    ref, cmp_ = m.get('ref') or {}, m.get('compare_row')
+    sc = (O.scenario_name(opt) or 'custom').upper()
+    pin = opt.get('pinned') or {}
+    free = pin.get('free_vars') or []
+    ph = pin.get('heater') or {}
+    doc.para(f"This {opt['P_rated'] / 1e6:g} MW plant is not optimized for its rating: it is built from the "
+             f"optimum of {m['source_run']} ({_src_label(m)}) with the {sc} cost and performance assumptions "
+             f"(costs, cell efficiency, inverter efficiency, parasitic loads) at {opt['P_rated'] / 1e6:g} MW. Kept "
+             f"from the source: stick and liner size, stick length, stick cavity (liner + shade), block height, flux "
+             f"target, shade thickness, block T_max and T_min, graphite per stick (so the stick-heater spacing), the "
+             f"heater power and cavity size, and the layout pattern; "
+             + (f"the heater element too, at the source's {ph.get('source_voltage', float('nan')):g} V supply. "
+                if ph.get('voltage_from', 'case') == 'source' or ph.get('voltage') == ph.get('source_voltage') else
+                f"the heater element is re-sized for that power at this plant's {ph.get('voltage', float('nan')):g} V "
+                f"supply (source {ph.get('source_voltage', float('nan')):g} V). ")
+             + f"The stick count follows from the rating (smallest feasible count of the pattern). "
+             + (f"Optimized for this plant: {', '.join(free)}." if free else "Nothing was optimized for this plant.")
+             + " The source optimum was re-evaluated with the current model first; those are the values below "
+               "(its logged values may differ if the model changed since that run).")
+    cols = [f"{_src_label(m)} optimum (re-evaluated)", f"this plant ({sc} {opt['P_rated'] / 1e6:g} MW, matched)"]
+    if cmp_:
+        cols.append(f"{(cmp_.get('_scenario') or '').upper()} {float(cmp_.get('_P_rated') or 0) / 1e6:g} MW optimum "
+                    f"({os.path.basename(os.path.normpath(m.get('compare_run') or ''))})")
+    recs = [ref, b] + ([cmp_] if cmp_ else [])
+    P = [float(m.get('source_P_rated') or np.nan), float(opt['P_rated'])] + (
+        [float(cmp_.get('_P_rated') or np.nan)] if cmp_ else [])
+
+    def g(r, k, sc_=1.0, f='.2f', unit=''):
+        v = r.get(k, (r.get('design') or {}).get(k))
+        return '-' if v is None else format(float(v) * sc_, f) + unit
+
+    def hp(r):
+        h = r.get('heater') or {}
+        el = h.get('element') or {}
+        return (f"{h.get('P_heater', np.nan) / 1e3:,.0f} kW" + (f", tube OD {el['D'] * 1e3:.0f} mm" if el.get('D') else '')
+                + (f", {el['V']:g} V" if el.get('V') else ''))
+
+    lines = [
+        ('Cost scenario', [str(m.get('source_scenario') or '-').upper(), sc, (cmp_ or {}).get('_scenario', '-').upper()]),
+        ('Rating', [f"{p / 1e6:g} MW" for p in P]),
+        ('Sticks + heaters (layout)', [f"{r.get('N_ps')} + {r.get('N_h')} ({r.get('layout', '-')})" for r in recs]),
+        ('Stick side x length', [f"{r['design']['ps_side'] * 1e3:.0f} mm x {r['design']['L']:.2f} m" for r in recs]),
+        ('Liner side', [g(r, 'liner_side', 1e3, '.0f', ' mm') for r in recs]),
+        ('Shade thickness', [g(r, 'shade_thickness', 1 / INCH, '.3f', ' in') for r in recs]),
+        ('Flux target', [g(r, 'avg_flux', 1, '.1f', ' W/cm2') for r in recs]),
+        ('Block height', [g(r, 'H_block', 1, '.2f', ' m') for r in recs]),
+        ('Block T_min - T_max', [f"{r['T_min_C']:.0f} - {r['design']['T_max_C']:.0f} C" for r in recs]),
+        ('Stick cavity', [f"{math.pi * r.get('r_in', np.nan) / 2 * 1e3:.0f} mm square" for r in recs]),
+        ('1-D analysis cell outer radius', [f"{r.get('r_out', np.nan):.3f} m" for r in recs]),
+        ('Heater cavity', [_hcav(r) if (r.get('heater_cavity_side') or r.get('heater_cavity_D')) else '-' for r in recs]),
+        ('Stick-heater spacing', [g(r, 'pitch', 1, '.3f', ' m') for r in recs]),
+        ('Thinnest graphite wall', [g(r, 'min_wall', 1e3, '.0f', ' mm') for r in recs]),
+        ('Heater', [hp(r) for r in recs]),
+        ('Charge time', [g(r, 't_charge_hr', 1, '.1f', ' h') for r in recs]),
+        ('Insulation side / top / bottom stack', [f"{r['design']['t_side']:.2f} / {r['design']['t_top']:.2f} / "
+                                                  f"{r['design'].get('L_bot', np.nan):.2f} m" for r in recs]),
+        ('Tank', [f"{r.get('D_tank', np.nan):.1f} m dia x {r.get('H_tank', np.nan):.1f} m" for r in recs]),
+        ('Insulation losses', [g(r, 'loss_pct_day', 1, '.2f', ' %/day') for r in recs]),
+        ('Energy per stick per discharge (clean)', [g(r, 'E_stick_fresh_kWh', 1, ',.0f', ' kWh') for r in recs]),
+        ('Average cell efficiency (life average)', [g(r, 'eta_cell', 100, '.1f', '%') for r in recs]),
+        ('Net RTE (life average)', [g(r, 'RTE', 100, '.2f', '%') for r in recs]),
+        ('Grid interconnect', [g(r, 'interconnect_kW', 1e-3, '.2f', ' MW') for r in recs]),
+        ('Lifetime capex', [g(r, 'capex_total', 1e-6, ',.1f', ' $M') for r in recs]),
+        ('Lifetime capex per kW rated', [f"${r['capex_total'] / (p / 1e3):,.0f}/kW" if r.get('capex_total') and p == p else '-'
+                                         for r, p in zip(recs, P)]),
+        ('Value of energy lost (life)', [g(r, 'loss_cost', 1e-6, ',.1f', ' $M') for r in recs]),
+        ('Lifetime cost (objective)', [g(r, 'lifetime_cost', 1e-6, ',.1f', ' $M') for r in recs]),
+        ('Lifetime cost per kW rated', [f"${r['lifetime_cost'] / (p / 1e3):,.0f}/kW" if r.get('lifetime_cost') and p == p else '-'
+                                        for r, p in zip(recs, P)]),
+    ]
+    doc.table(['quantity'] + cols, [[k] + v[:len(cols)] for k, v in lines],
+              widths=[1.9] + [(7.0 - 1.9) / len(cols)] * len(cols), size=8)
+    if not ref.get('feasible', True):
+        doc.para(f"The source optimum is not feasible under the current model (violations {ref.get('violations')}); "
+                 f"its sizing and heater were still used.", color=WARN)
+    if cmp_:
+        if not cmp_.get('heater_cavity_side'):
+            doc.para("The comparison run was made before the square heater cavities (2026-12-01); re-run it for a "
+                     "like-for-like comparison.", color=WARN)
+        same_price = abs(float((opt.get('economics') or {}).get('elec_price') or 0) - float(cmp_.get('_elec_price') or -1)) < 1e-6
+        dc, dl, dr = b['capex_total'] - cmp_['capex_total'], b['lifetime_cost'] - cmp_['lifetime_cost'], b['RTE'] - cmp_['RTE']
+        doc.h2('Cost of building the pilot from the full-scale design')
+        doc.bullets([
+            f"Net RTE {b['RTE'] * 100:.2f}% vs {cmp_['RTE'] * 100:.2f}% for the best {sc} plant ({dr * 100:+.2f} points).",
+            f"Lifetime capex ${b['capex_total'] / 1e6:,.1f}M vs ${cmp_['capex_total'] / 1e6:,.1f}M "
+            f"({dc / 1e6:+,.1f}M, {dc / cmp_['capex_total'] * 100:+.0f}%).",
+            f"Lifetime cost (capex + energy lost) ${b['lifetime_cost'] / 1e6:,.1f}M vs ${cmp_['lifetime_cost'] / 1e6:,.1f}M "
+            f"({dl / 1e6:+,.1f}M, {dl / cmp_['lifetime_cost'] * 100:+.0f}%)"
+            + ('' if same_price else ' (the comparison run used a different electricity price: compare capex and RTE '
+                                     'rather than lifetime cost)') + '.',
+            f"Plant: {b['N_ps']} sticks + {b.get('N_h')} heaters vs {cmp_['N_ps']} + {cmp_.get('N_h')} "
+            f"({cmp_.get('layout', '-')}); tank {b['D_tank']:.1f} m vs {cmp_['D_tank']:.1f} m diameter.",
+        ])
+
+
 def report_filename(opt, out_dir=None):
     """report_<SCENARIO>_<MW>MW_p<price>_<YYYYMMDD>.docx, e.g. report_NOAK_25MW_p250_20261201.docx. The date
     is the run's (its folder name starts with YYYYMMDD_), else today; no cost scenario -> 'custom'."""
@@ -1373,7 +1565,9 @@ def report_filename(opt, out_dir=None):
     m = re.match(r'(\d{8})_', os.path.basename(os.path.normpath(str(out_dir or ''))))
     date = m.group(1) if m else _dt.datetime.now().strftime('%Y%m%d')
     label = {'pilot': 'Pilot', 'foak': 'FOAK', 'noak': 'NOAK'}.get(sc, sc or 'custom')
-    return f"report_{label}_{mw:g}MW_p{price:.0f}_{date}.docx"
+    pin = (opt.get('pinned') or {})
+    tag = f"_{pin.get('label', 'pinned')}" if pin else ''          # matched case: report_Pilot_1MW_p250_matched_<date>
+    return f"report_{label}_{mw:g}MW_p{price:.0f}{tag}_{date}.docx"
 
 
 def write_report(out_dir, ctx):
@@ -1409,9 +1603,20 @@ def write_report(out_dir, ctx):
         _key_results(doc, best[0], ctx)
     else:
         doc.para('No feasible design in this run.', color=WARN)
+    matched = ctx.get('matched')
+    if matched is None and opt.get('pinned') and os.path.exists(os.path.join(out_dir, 'matched.json')):
+        with open(os.path.join(out_dir, 'matched.json')) as fh:
+            matched = json.load(fh)
+    if best and matched:
+        doc.h1(f"{next(sec)}. Built from the {_src_label(matched)} optimum")
+        _matched(doc, best[0], matched, opt)
 
     doc.h1(f"{next(sec)}. What was optimized")
-    doc.para(f"A {opt['P_rated'] / 1e6:.0f} MW, {opt['duration_hr']:.0f} h thermal battery: a graphite block heated by "
+    if opt.get('pinned'):
+        doc.para("Matched case: the design, sizing, heater and layout are pinned to the source optimum (previous "
+                 "section); the optimizer searched only " + (', '.join((opt['pinned'].get('free_vars') or [])) or 'nothing')
+                 + ". The rest of this section describes the model as for an optimization run.", color=WARN)
+    doc.para(f"A {opt['P_rated'] / 1e6:g} MW, {opt['duration_hr']:.0f} h thermal battery: a graphite block heated by "
              f"resistive heaters and discharged through thermophotovoltaic powersticks behind rotating RGF "
              f"shades, in an insulated steel tank. The optimizer picks the design with the lowest lifetime capex plus "
              f"value of the electricity lost, which pushes toward high round-trip efficiency.")
@@ -1462,6 +1667,9 @@ def write_report(out_dir, ctx):
         if ctx.get('plan2d'):
             doc.h1(f"{next(sec)}. Plan-view temperature distribution (2-D)")
             _plan2d(doc, ctx['plan2d'], out_dir, opt)
+        if ctx.get('plant2d'):
+            doc.h1(f"{next(sec)}. Whole plant in 2-D: centre vs edge sticks and heaters")
+            _plant2d(doc, ctx['plant2d'], out_dir)
         doc.h1(f"{next(sec)}. Round-trip efficiency vs cell efficiency")
         _cell_efficiency(doc, b, cy, rows, cy.cfg if cy is not None else ctx['base_cfg'], out_dir,
                          fixed=(opt.get('cells') or {}).get('efficiency'))

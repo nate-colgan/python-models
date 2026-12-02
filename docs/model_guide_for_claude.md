@@ -256,7 +256,7 @@ The documentation predates these changes. Several of its "Items to review" are n
   - The voltage study sets `heater.voltage_override`, which wins over the scenario value.
   - Pilot runs are unchanged, since the YAML was already 60 V. Every NOAK/FOAK run before 2026-12-01 used 60 V.
 - **Square heater cavities (Nate, 2026-12-01).**
-  - Heater cavities are squares aligned with the stick squares, both turned by the rotation with the thickest thinnest wall (every pattern, including the checkerboard; that's usually 0° now, faces facing).
+  - Heater cavities are squares aligned with the stick squares, both turned 0° or 45°, whichever has the thicker thinnest wall (every pattern; on the checkerboard 0°, faces facing). Only those two orientations are considered (Nate, 2026-12-02: other angles aren't buildable or worth it; the old fine scan picked ~1° tilts for < 1 mm).
   - Minimum heater cavity: side 2(r_h + arc gap), with the gap at the face centres. The 1-D heater cell uses the perimeter-equivalent radius 4(r_h + gap)/π.
   - `A_hcav` is the square's plan area.
   - The spacing now uses the true areas: k d² = π(r_out² − r_in²) + S² + ρ S_h². The lattice graphite therefore equals the 1-D stick cell graphite; before this, ~10% more graphite was costed than stored.
@@ -272,6 +272,20 @@ The documentation predates these changes. Several of its "Items to review" are n
     - the hold evens it out completely;
     - hottest graphite 2391 °C at the heater wall vs a 2218 °C block average (T_cap limits the average only);
     - the lattice holds 11% more graphite per stick than the 1-D cell.
+- **Whole-plant 2-D (`thermal/plant2d.py`, 2026-12-02; small plants only, the Pilot).**
+  - Switch `RUN_2D_FULL_PLANT` in `[opt_cycle]`; batch setting `run_2D_full_plant`. It adds a report section.
+  - The model covers every stick and heater of the layout. The graphite is the sites' lattice cells; Thermax with k(T) fills the rest of the hot-zone circle and the side wall out to r_o; the shell has convection + radiation to ambient. Roof and floor losses come from the tank model's per-area q(T) at each cell.
+  - **Sticks:** each runs on its own shades. The heat draw comes from the 1-D stick model (`sim.axial_model.solve(control=True)` at a uniform wall T, tabulated). It is calibrated so a +13 K offset gives the 1-D mean wall, and so it reproduces the 1-D setpoint heat.
+  - **Emitter temperature (Nate, 2026-12-02):** the stick table is looked up at T_em = (Σ ℓF T_s⁴ / Σ ℓF)^¼ of the cavity wall *surface*. That is exact for an isothermal shade octagon, consistent with the axially uniform liner. Each face's surface temperature comes from a quasi-steady balance each step: conduction over the half cell = radiation to the body. A lagged correction was unstable (radiative h ≈ 2300 vs k/(dx/2) ≈ 400 W/m²K). The Thermax cp is 2000 J/kg·K (Nate), read from `tank.thermax.cp` (added to both YAML cells).
+  - **Heaters:** each runs at the cycle's heater power (within the element limit) until its nearest graphite reaches the 1-D T_max. Charge time is an output.
+  - Output: per-stick DC, cell flux and wall temperature, and per-heater power, region temperature and element temperature, over time.
+  - Lagged Thermax k (refactorised every 6 h); 3 cycles reach a periodic state (drift 0.1 K).
+  - Cost: ~10 s per cycle at 100 mm cells, a few minutes at 50 mm.
+  - Test on the matched Pilot design (screening fidelity, 100 mm):
+    - every stick holds the flux target; DC per stick within 0.2% of the 1-D cell;
+    - the outer sticks end the discharge ~80 K hotter than the centre ones, because the perimeter heaters' extra graphite (62 vs 44 m² in plan) feeds them;
+    - the centre heater needs ~44 h and 10.5 MWh, the perimeter ones ~32 h and 7.5 MWh. The 1-D heater cell (N_ps/N_h graphite) charges in 33 h, so the bulk heaters are under-sized by that averaging;
+    - side loss ~69 kW.
 - **Removed features (Nate, 2026-12-01).**
   - Removed: shade W foil (`shade.outer_foil`), `shade.num_conduction_layers`, the tinless block outer-wall loss (`block_heat_loss_bool`, `T_sur`, `storage.th_ins`), and the rod heater (`heater.type: rod`, `heater.side_len`).
   - The tube element is the only heater, so `heater.type` can be omitted. `TinlessSimulation` no longer takes these arguments.
@@ -288,6 +302,13 @@ The documentation predates these changes. Several of its "Items to review" are n
   - Checked identical to the full YAML on the Pilot $250 optimum: same lifetime cost and the same lead-table keys.
   - `tinless_model_input.yaml` (model notebook) is unchanged.
 - **Plant rating per scenario in the batch (2026-12-01).** Set by `BATCH_SETTINGS['rated_MW']` = {'Pilot': 1, 'NOAK': 25}, with `OPT_INPUTS['P_rated']` as the fallback. NOAK batch runs before 2026-12-01 were 1 MW by mistake. Run folders are now named `..._<MW>MW`.
+- **Matched case (2026-12-02, `thermal/matched.py`, cell `[opt_matched]`).** Nate's question: how much worse is a pilot built as a slice of the NOAK design than the best pilot?
+  - A batch case given as a dict: `dict(scenario='Pilot', price=250, P_rated_MW=1, match=<NOAK run>, free_vars=['t_side', 't_top', 'L_bot'], compare=<Pilot run>)`.
+  - The source optimum is re-evaluated with the current code first (`matched.reference`). Its design variables (except `free_vars`), T_min, block volume factor, heater power and cavity size, layout pattern, targets and geometry rules are then pinned (`opt['pinned']`; pinned variables have lower = upper bound, and `run_de` searches only the free ones).
+  - `evaluate_design` uses `pinned_discharge` (no shade-open sizing) and `pinned_heater` (one charge run; the charge time is an output). `plant_counts` uses the pinned cavity. `O.cycle_setup` gives the full-cycle config for normal and pinned runs; it's used by the batch and `[opt_cycle]`.
+  - The supply voltage stays the case's own (Pilot 60 V; Nate, 2026-12-02), so the element is re-sized for the pinned power inside the pinned cavity (`pinned.heater.r_cav`, `O.pinned_area_ratio`).
+  - Output: `opt_runs/<time>_p<price>_pilot_<MW>MW_matched/report_Pilot_1MW_p250_matched_<date>.docx`, plus `matched.json`. Report section 1 compares this plant with the source optimum and the comparison optimum.
+  - Test (2 generations, leads off): 12 sticks + 21 heaters, 33 h charge. With the NOAK insulation the floor fails, so the insulation must stay free.
 - **`print_outputs_bool`** only controls printing; it doesn't affect optimizer runtime.
 - **Screening vs detailed fidelity:** the optimizer ranks designs at screening fidelity. The verify and cycle cells re-run the top designs at `O.DETAILED` (1/3 m rings, 2^14 rays, full timestep), and the report tabulates the difference.
   - In a timestep study on one design, screening stick energy was within about 1% of detailed (see §9 for the known step-size errors).

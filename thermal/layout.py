@@ -364,7 +364,7 @@ def _nearest_vectors(name):
 def webs(name, S_cav, S_hcav, d, rot=None):
     """Graphite wall thickness [m] between neighbouring cavities: square stick cavity of side S_cav and
     square heater cavity of side S_hcav, both turned `rot` deg (None: the pattern's default; with none
-    set, every pattern now, the rotation with the thickest thinnest wall), stick-heater spacing d.
+    set, every pattern now, 0 or 45 deg: whichever has the thicker thinnest wall), stick-heater spacing d.
     -> (rot used, {'stick-heater', 'stick-stick', 'heater-heater'})"""
     name = pattern(name)
     vsh, vss, vhh = (v * d for v in _nearest_vectors(name))
@@ -377,10 +377,12 @@ def webs(name, S_cav, S_hcav, d, rot=None):
         return {'stick-heater': sh, 'stick-stick': ss, 'heater-heater': hh}
     if rot is None:
         rot = PATTERNS[name]['stick_rot']
-    if rot is None:                     # thickest thinnest wall: 2 deg scan, then 0.25 deg about the best
-        r0 = max(np.arange(0.0, 90.0, 2.0), key=lambda r: min(walls(r).values()))
-        rot = float(max(np.arange(r0 - 2.0, r0 + 2.01, 0.25) % 90.0, key=lambda r: min(walls(r).values())))
+    if rot is None:                     # 0 or 45 deg, whichever has the thicker thinnest wall (0 on a tie)
+        rot = max(ROTATIONS, key=lambda r: min(walls(r).values()))
     return rot, walls(rot)
+
+
+ROTATIONS = (0.0, 45.0)                 # deg: the cavity orientations considered (buildable)
 
 
 # --------------------------------------------------------------------------

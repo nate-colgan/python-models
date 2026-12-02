@@ -54,12 +54,35 @@ SETTINGS_DEFAULTS = dict(
     # also an animation of its last cycle (frame every 0.1 h, both orientations; ~2-3 min, ~10 MB GIF or a
     # small MP4 with ffmpeg / imageio-ffmpeg) in the run folder: plan2d_<scenario>_<MW>MW_p<price>_<date>
     plan2d_animation=False,
+    # whole plant in 2-D (thermal/plant2d.py: every stick and heater, edge effects); small plants only (skipped
+    # above plant2d.MAX_STICKS sticks); ~0.5 min per cycle at 100 mm cells
+    run_2D_full_plant=False, plant2d_dx=0.05, plant2d_cycles=3,
     yaml_path='tinless_optim_input.yaml', notebook='tinless system optimizer.ipynb',
 )
 
 
-def case_name(scenario, price, P_rated=None):
-    return f"{scenario or 'inputs'} " + (f"{P_rated / 1e6:g} MW " if P_rated else '') + f"${price:g}/MWh"
+def case_name(scenario, price, P_rated=None, match=None):
+    return (f"{scenario or 'inputs'} " + (f"{P_rated / 1e6:g} MW " if P_rated else '') + f"${price:g}/MWh"
+            + (f" matched to {os.path.basename(os.path.normpath(match))}" if match else ''))
+
+
+def as_case(c):
+    """A batch case as a dict: (scenario, price) -> dict(scenario, price); a dict as given. Dict keys:
+    scenario, price, P_rated_MW (optional: overrides settings['rated_MW']), match (run folder: a matched
+    case built from that run's optimum, thermal/matched.py), free_vars (matched case: the design variables
+    still searched, default matched.FREE_VARS), heater_voltage (matched case: 'source' = the source's
+    supply voltage, same heater element, default; 'case' = the case's scenario voltage), compare (run folder whose optimum the matched case's
+    report compares against, e.g. the Pilot optimization)."""
+    if isinstance(c, dict):
+        return dict(c)
+    scenario, price = c
+    return dict(scenario=scenario, price=float(price))
+
+
+def case_label(c, opt_inputs, settings=None):
+    c = as_case(c)
+    P = float(c['P_rated_MW']) * 1e6 if c.get('P_rated_MW') else case_P_rated(c['scenario'], opt_inputs, settings)
+    return case_name(c['scenario'], c['price'], P, c.get('match'))
 
 
 def case_P_rated(scenario, opt_inputs, settings=None):
@@ -84,7 +107,8 @@ def _run_dir(opt):
     return os.path.join('opt_runs', time.strftime('%Y%m%d_%H%M%S') + f"_p{opt['economics']['elec_price']:.0f}"
                         + (f"_{O.scenario_name(opt)}" if O.scenario_name(opt) else '')
                         + f"_{opt['P_rated'] / 1e6:g}MW"
-                        + ('' if p == 'checkerboard' else '_' + (p if isinstance(p, str) else '-'.join(p))))
+                        + ('' if p == 'checkerboard' else '_' + (p if isinstance(p, str) else '-'.join(p)))
+                        + (f"_{O.pinned(opt)['label']}" if O.pinned(opt) else ''))
 
 
 def _figures(figs, opt, rows, best, base_cfg, say):
@@ -162,16 +186,20 @@ def _figures(figs, opt, rows, best, base_cfg, say):
 
 
 def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, settings=None, seed_rows=None,
-             log=None):
-    """One case of the batch (see the module docstring). -> dict(log_dir, report, best, error per step)"""
+             log=None, P_rated=None, match=None, free_vars=None, compare=None, heater_voltage=None):
+    """One case of the batch (see the module docstring). P_rated [W]: overrides settings['rated_MW'].
+    match: run folder: a matched case (thermal/matched.py): the plant built from that run's optimum (its
+    design except free_vars, its sizing, heater and layout pinned), free_vars searched by the optimizer;
+    compare: a run folder whose optimum the report sets beside it.
+    -> dict(log_dir, report, best, error per step)"""
     import matplotlib
     import matplotlib.pyplot as plt
     from . import optimize as O
     from . import heater_leads as HL
     from . import report as R
     st = dict(SETTINGS_DEFAULTS, **(settings or {}))
-    P_rated = case_P_rated(scenario, opt_inputs, st)
-    name = case_name(scenario, price, P_rated)
+    P_rated = float(P_rated) if P_rated else case_P_rated(scenario, opt_inputs, st)
+    name = case_name(scenario, price, P_rated, match)
     out = dict(case=name, errors={})
     inputs = O.merge(opt_inputs, {'P_rated': P_rated,
                                   'economics': {'cost_scenario': scenario, 'elec_price': float(price)}})
@@ -191,6 +219,28 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
         finally:
             plt.close('all')
 
+    # matched case: the source run's optimum re-evaluated with today's code, then its design / sizing /
+    # heater / layout pinned in the inputs
+    matched = None
+    if match:
+        from . import matched as MT
+        ref = step('source optimum re-evaluated (matched case)', lambda: MT.reference(match, base_cfg))
+        if ref is None:
+            return out
+        r_ = ref['ref']
+        _say(log, f"[{name}] source {match}: {r_.get('N_ps')} sticks + {r_.get('N_h')} heaters ({r_.get('layout')}), "
+                  f"T_min {r_['T_min_C']:.0f} C, heater {r_['heater']['P_heater'] / 1e3:,.0f} kW, "
+                  f"RTE {r_.get('RTE', float('nan')) * 100:.1f}% (logged {ref['row']['RTE'] * 100:.1f}%)")
+        inputs = step('matched-case inputs', lambda: MT.matched_inputs(
+            inputs, ref, base_cfg, free_vars=MT.FREE_VARS if free_vars is None else free_vars,
+            heater_voltage=heater_voltage or MT.HEATER_VOLTAGE))
+        if inputs is None:
+            return out
+        matched = dict(source_run=match, source_row=ref['row'], ref=ref['ref'],
+                       source_scenario=O.scenario_name(ref['opt']), source_P_rated=ref['opt']['P_rated'],
+                       compare_run=compare, compare_row=MT.compare_row(compare))
+        seed_rows = None                             # the source run's designs do not fit the pinned bounds
+
     # 1-2. inputs and heater lead table
     opt = O.build_opt(inputs)
     if st['use_lead_table']:
@@ -204,6 +254,9 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
     log_dir = _run_dir(opt)
     os.makedirs(log_dir, exist_ok=True)
     out['log_dir'] = log_dir
+    if matched:
+        with open(os.path.join(log_dir, 'matched.json'), 'w') as fh:
+            json.dump(matched, fh, indent=1, default=str)
     if lt is not None:
         lt_path = os.path.join(log_dir, 'lead_table.json')
         with open(lt_path, 'w') as fh:
@@ -277,16 +330,13 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
             from .cycle import run_cycle, plot_layout, plot_timeseries, plot_losses
             top = best[0]
             opt_det = O.merge(opt, {'fidelity': st['detailed_fidelity'] or O.DETAILED})
-            cfg_top = O.design_cfg(base_cfg, dict(top['design'], T_min_guess_C=top['T_min_C']), opt_det)
-            sz = opt_det['sizing']
-            c = run_cycle(cfg_top, opt=opt_det, cycle_hr=st['cycle_hr'], charge_hr=opt_det['charge_hr'],
-                          resize_block=True, size_heater_cavity=True, verbose=False,
-                          resize_kw=dict(tol_T=sz['tol_T'], tol_t=sz['tol_t'], max_iter=sz['max_iter'],
-                                         T_min_floor=opt_det['geometry']['T_min_floor_C'] + C2K))
+            cfg_top, kw = O.cycle_setup(base_cfg, top, opt_det)     # sized as the optimizer (or pinned)
+            c = run_cycle(cfg_top, opt=opt_det, cycle_hr=st['cycle_hr'], verbose=False, **kw)
             for fn, key, cap in (
                     (plot_layout, 'cycle_layout', 'Optimum to scale: plan (sticks in square cavities with liner and '
-                     'shade vanes, heaters in round cavities, in the run\'s layout pattern) and a vertical section '
-                     'through a stick and its nearest heater; dashed circles = the annular cells the model analyses.'),
+                     'shade vanes, heaters in square cavities turned with them, in the run\'s layout pattern) and a '
+                     'vertical section through a stick and its nearest heater; dashed circles = the annular cells the '
+                     'model analyses.'),
                     (plot_timeseries, 'cycle_timeseries', 'One week cycle of the optimum (detailed settings, clean '
                      'cells): temperatures, powers per stick / heater, and cell flux with the shade position during '
                      'discharge.'),
@@ -314,6 +364,19 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
                 for c_ in plan2d['cases'].values():            # frames are large: not kept in memory
                     c_.pop('frames', None)
 
+    # 6c. whole plant in 2-D (small plants)
+    plant2d = None
+    if cy is not None and st.get('run_2D_full_plant'):
+        from . import plant2d as PL
+        if cy.N > PL.MAX_STICKS:
+            _say(log, f"[{name}] whole-plant 2-D skipped: {cy.N} sticks > {PL.MAX_STICKS}")
+        else:
+            plant2d = step('2-D whole plant', lambda: PL.run_plant2d(cy, dx=st['plant2d_dx'], n_cycles=st['plant2d_cycles'],
+                                                                     verbose=False))
+            if plant2d:
+                for ln in PL.summary(plant2d).splitlines():
+                    _say(log, f"[{name}] {ln}")
+
     # 7. heater leads of the optimum
     lead_detail = None
     if st['run_lead_detail'] and O.lead_table(opt) is not None:
@@ -331,6 +394,7 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
             run=dict(RUN_DE=True, WORKERS=st['workers'], POPSIZE=st['popsize'], MAXITER=st['maxiter'], SEED=st['seed'],
                      BATCH_CASE=name),
             de=de, verified=verified or None, cycle=cy, plan2d=plan2d, lead_detail=lead_detail, lead_inputs=lead_inputs,
+            matched=matched, plant2d=plant2d,
             lead_table_settings=lead_table, yaml_path=st['yaml_path'], notebook=st['notebook']))
     out['report'] = step('report', report)
     b = best[0]
@@ -352,8 +416,7 @@ def run_cases(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings=Non
     st = dict(SETTINGS_DEFAULTS, **(settings or {}))
     log = log or os.path.join('opt_runs', time.strftime('batch_%Y%m%d_%H%M%S.log'))
     os.makedirs(os.path.dirname(log) or '.', exist_ok=True)
-    _say(log, f"batch of {len(cases)} cases: "
-         + ', '.join(case_name(s, p, case_P_rated(s, opt_inputs, st)) for s, p in cases) + f"; log {log}")
+    _say(log, f"batch of {len(cases)} cases: " + ', '.join(case_label(c, opt_inputs, st) for c in cases) + f"; log {log}")
     base_seed = [r for run in st['seed_runs'] for r in O.load_log(run)]
     results = []
     t0 = time.perf_counter()
@@ -381,17 +444,22 @@ def _keep_awake(on):
 
 def _run_all(cases, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log):
     from . import optimize as O
-    for k, (scenario, price) in enumerate(cases, 1):
-        name = case_name(scenario, price, case_P_rated(scenario, opt_inputs, st))
+    for k, c in enumerate(cases, 1):
+        c = as_case(c)
+        name = case_label(c, opt_inputs, st)
         _say(log, f"=== case {k}/{len(cases)}: {name} ===")
         seed_rows = list(base_seed)
-        if st['seed_previous']:                      # same scenario (and so the same rating)
+        if st['seed_previous'] and not c.get('match'):    # same scenario (and so the same rating)
             for prev in results:
-                if prev.get('log_dir') and prev['case'].rsplit(' $', 1)[0] == name.rsplit(' $', 1)[0]:
+                if prev.get('log_dir') and ' matched to ' not in prev['case'] \
+                        and prev['case'].rsplit(' $', 1)[0] == name.rsplit(' $', 1)[0]:
                     seed_rows += O.load_log(prev['log_dir'])
         try:
-            results.append(run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, st,
-                                    seed_rows=seed_rows, log=log))
+            results.append(run_case(c['scenario'], c['price'], base_cfg, opt_inputs, lead_inputs, lead_table, st,
+                                    seed_rows=seed_rows, log=log,
+                                    P_rated=float(c['P_rated_MW']) * 1e6 if c.get('P_rated_MW') else None,
+                                    match=c.get('match'), free_vars=c.get('free_vars'), compare=c.get('compare'),
+                                    heater_voltage=c.get('heater_voltage')))
         except Exception as e:                       # noqa: BLE001
             _say(log, f"case {name} FAILED: {type(e).__name__}: {e}\n{traceback.format_exc()}")
             results.append(dict(case=name, errors={'case': repr(e)}))
@@ -420,7 +488,7 @@ def launch(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings=None, 
     log = os.path.join('opt_runs', f'batch_{stamp}.log')
     os.makedirs('opt_runs', exist_ok=True)
     with open(path, 'w') as fh:
-        json.dump(dict(cases=[list(c) for c in cases], base_cfg=base_cfg, opt_inputs=opt_inputs,
+        json.dump(dict(cases=[as_case(c) for c in cases], base_cfg=base_cfg, opt_inputs=opt_inputs,
                        lead_inputs=lead_inputs, lead_table=lead_table, settings=settings or {}, log=log),
                   fh, indent=1, default=str)
     flags = 0
@@ -542,5 +610,5 @@ if __name__ == '__main__':
     warnings.simplefilter('ignore')
     with open(sys.argv[1]) as fh:
         a = json.load(fh)
-    run_cases([tuple(c) for c in a['cases']], a['base_cfg'], a['opt_inputs'], a['lead_inputs'], a['lead_table'],
+    run_cases([c if isinstance(c, dict) else tuple(c) for c in a['cases']], a['base_cfg'], a['opt_inputs'], a['lead_inputs'], a['lead_table'],
               a.get('settings'), log=a.get('log'))

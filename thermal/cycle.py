@@ -123,7 +123,7 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
             say(f"WARNING: heater search failed ({hs.get('reason')}); YAML heater cavity used")
     if hs is not None and hs['ok']:
         hm, rc, ch = _charge(m, c, end_hr, P=hs['P_heater'])
-        say(f"heater sized: {hs['P_heater']/1e3:,.0f} kW, cavity Ø{2*hm.r_in*1e3:.0f} mm "
+        say(f"heater sized: {hs['P_heater']/1e3:,.0f} kW, cavity {np.pi * hm.r_in / 2 * 1e3:.0f} mm square "
             f"(area_ratio {hs['ar']:.2f}), charge {ch['t_charge']/3600:.1f} h; element {describe_heater(hm.element)}")
     else:
         hm, rc, ch = _charge(m, c, end_hr)                   # at the power cap
@@ -243,13 +243,14 @@ def report(res):
     """Printable ledger (str)."""
     A = res.AC_in
     s_ = res.cfg['storage']
-    L = [f"Design as run: block r {res.m.r_in:.3f}-{res.m.r_out:.3f} m x {res.m.H_block:.2f} m "
+    L = [f"Design as run: stick cavity {np.pi * res.m.r_in / 2 * 1e3:.0f} mm square, cell outer radius {res.m.r_out:.3f} m, "
+         f"block {res.m.H_block:.2f} m tall "
          f"(volume_factor {float(s_.get('volume_factor', 1.0) or 1.0):.4f}"
          f"{', shade-open sized' if res.sizing is not None else ''}); heater {res.hm.heater.max_power/1e3:,.0f} kW, "
-         f"cavity Ø{2*res.hm.r_in*1e3:.0f} mm (area_ratio {res.hm.area_ratio:.2f}"
+         f"cavity {np.pi * res.hm.r_in / 2 * 1e3:.0f} mm square (area_ratio {res.hm.area_ratio:.2f}"
          f"{', searched' if res.heater_sizing is not None and res.heater_sizing['ok'] else ''})",
          f"Grid: pitch {res.pitch:.3f} m, graphite walls " + ', '.join(f"{k} {v*1e3:.0f}" for k, v in res.webs.items())
-         + " mm (square cavities, the rotation with the thickest thinnest wall)",
+         + " mm (square cavities at 0 or 45 deg, whichever has the thicker thinnest wall)",
          f"Plant: {res.N} sticks + {getattr(res, 'N_h', res.N)} heaters ({getattr(res, 'layout', 'checkerboard')}); block {res.T_min_C:.0f}-{res.T_max_C:.0f} C; cycle "
          f"{res.cycle_hr:.1f} h = charge {res.t_charge_hr:.1f} + hold {res.t_hold_hr:.1f} + discharge "
          f"{res.t_discharge_hr:.1f} h" + ('' if res.charge_done else '  (CHARGE INCOMPLETE)'),
@@ -453,7 +454,7 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
 
     leg = [Patch(fc=col['graphite'], ec='k', label=f"graphite matrix, block height {H:.2f} m"),
            Patch(fc=col['stick'], ec='k', label=f"powerstick {ps*1e3:.0f} mm square, L {L:.2f} m (top of the block)"),
-           Patch(fc='white', ec='k', label=f"stick cavity {S*1e3:.0f} mm square; heater cavity Ø{2*r_hc*1e3:.0f} mm")]
+           Patch(fc='white', ec='k', label=f"stick cavity {S*1e3:.0f} mm square; heater cavity {np.pi * r_hc / 2 * 1e3:.0f} mm square")]
     if liner:
         leg.append(Patch(fc=col['liner'], ec='k', label=f"liner {liner*1e3:.0f} mm square, {t_l*1e3:.0f} mm wall"
                                                          + (f"; bottom {t_lb*1e3:.0f} mm + RGF pad {t_rgf*1e3:.0f} mm" if t_rgf else '')))

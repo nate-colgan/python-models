@@ -650,8 +650,8 @@ def sec_tank(doc, ctx):
     doc.p("Graphite walls between cavities (tank.cavity_webs -> layout.webs; the optimizer constraint is min wall "
           ">= geometry.min_wall). Both cavities are squares (Nate 2026-12-01: heater cavities square too, aligned "
           "with the stick cavities): sides S = pi r_in / 2 and S_h = pi r_hc / 2, each with the perimeter of its "
-          "1-D cell's circle, turned together by the rotation that gives the thickest thinnest wall (2 deg scan, "
-          "then 0.25 deg). On the checkerboard that is usually 0 deg, faces of stick and heater facing each other:")
+          "1-D cell's circle, turned together by 0 or 45 deg, whichever gives the thicker thinnest wall (the only buildable "
+          "orientations considered). On the checkerboard that is 0 deg, faces of stick and heater facing each other:")
     doc.eq(r'w_{sh} = d - (S + S_h)/2,\quad w_{ss} = \sqrt{2}\,(d - S),\quad w_{hh} = \sqrt{2}\,(d - S_h)'
            r'\qquad (45^\circ:\ w_{sh} = d - (S + S_h)/\sqrt{2},\ w_{ss} = \sqrt{2}\,d - S)')
     doc.p("In general the walls are the exact square-to-square distances to the nearest neighbours of each kind. "
@@ -1037,7 +1037,7 @@ def alternatives(doc, ctx):
         "losses(..., T_air=x) evaluates any loss state with another floor-air inlet; the design-day call uses "
         "T_air_design. The shell and roof always use T_amb.",
         "cavity_webs(..., rot=angle): the walls with both squares turned a fixed angle. The optimizer and cycle use "
-        "rot=None: the rotation with the thickest thinnest wall.",
+        "rot=None: 0 or 45 deg, whichever has the thicker thinnest wall.",
         "tank_system_reference(cfg, D_hot, H_block, m_graphite, E_th, T_min, T_max): the plant with the hot zone "
         "given directly; the cycle average is a uniform linear sweep T_max -> T_min.",
         "calibrate_f3d(...): re-fits f_3D to an FEA bottom heat (defaults: the v3 point).",

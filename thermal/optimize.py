@@ -200,17 +200,35 @@ def design_vars(opt):
     if sorted(names) != sorted(VAR_NAMES):
         raise ValueError(f"design_vars must name each of {VAR_NAMES} once, got {names}")
     for name, lo, hi, *_ in dv:
-        if not lo < hi:
-            raise ValueError(f"design_vars {name}: lower {lo} must be below upper {hi}")
+        if not lo <= hi:
+            raise ValueError(f"design_vars {name}: lower {lo} must not be above upper {hi}")
     return dv
 
 
 def var_bounds(opt):
+    """[(lo, hi)] of every design variable (lo == hi: pinned at that value, not searched)."""
     return [(float(v[1]), float(v[2])) for v in design_vars(opt)]
 
 
 def var_integrality(opt):
     return np.array([bool(v[3]) for v in design_vars(opt)])
+
+
+def free_mask(opt):
+    """True for the searched design variables, False for pinned ones (lower bound == upper bound)."""
+    return np.array([hi > lo for lo, hi in var_bounds(opt)])
+
+
+def _span(lo, hi):
+    """Bound widths for normalising x (1 for pinned variables)."""
+    return np.where(np.asarray(hi) > np.asarray(lo), np.asarray(hi) - np.asarray(lo), 1.0)
+
+
+def pinned(opt):
+    """opt['pinned']: a run whose sizing and heater are fixed instead of searched, e.g. a Pilot plant built
+    from the NOAK optimum (thermal/matched.py): dict(label, source_run, sizing=dict(T_min_C, volume_factor),
+    heater=dict(P_heater, area_ratio)); {} = a normal run."""
+    return (opt or {}).get('pinned') or {}
 
 
 def merge(base, over):
@@ -567,6 +585,76 @@ def heater_search(m, cfg, opt):
     return dict(ok=True, violation=0.0, min_gap=gap, **c_hi)
 
 
+def pinned_discharge(cfg, opt, T_max_C):
+    """Pinned run (opt['pinned']['sizing']): the clean discharge with T_min and the block volume factor as
+    given instead of the shade-open sizing. -> the fields of sizing.shade_open_resize's result that
+    evaluate_design uses."""
+    p = pinned(opt)['sizing']
+    c = copy.deepcopy(cfg)
+    s = c['storage']
+    T_lo = float(p['T_min_C'])
+    s['T_min'], s['block_temp_range'] = T_lo + C2K, float(T_max_C) - T_lo
+    s['volume_factor'] = float(p['volume_factor'])
+    m, r = run_discharge(c, **_run_kw(c, opt))
+    return SimpleNamespace(cfg=c, m=m, r=r, T_min=T_lo + C2K, swing=float(T_max_C) - T_lo,
+                           volume_factor=s['volume_factor'], converged=True, below_floor=False, T_open=np.nan,
+                           history=[dict(it=0, T_min=T_lo + C2K, volume_factor=s['volume_factor'], r_out=float(m.r_out),
+                                         pinned=True)])
+
+
+def pinned_area_ratio(ph, h, H, T_min):
+    """Heater cavity / element radius ratio of a pinned heater: from its pinned cavity radius r_cav [m]
+    (perimeter-equivalent; the element sized for the pinned power at this run's supply voltage, so the
+    cavity keeps its size when the element changes), else its pinned area_ratio."""
+    if ph.get('r_cav'):
+        return float(ph['r_cav']) / heater_element(h, H, float(T_min), P=float(ph['P_heater']))['r_h']
+    return float(ph['area_ratio'])
+
+
+def pinned_heater(m, cfg, opt):
+    """Pinned run (opt['pinned']['heater']): the heater power and cavity (r_cav, else area ratio) as given,
+    the element sized for that power at the run's supply voltage; one charge
+    run of the heater cell (cell_graphite_ratio set by the caller) instead of the heater search. The charge
+    time is an output (no charge_hr constraint; the cycle-time constraint still applies).
+    -> dict like heater_search's (ok, violation, ar, t_charge, P_heater, element, E_sink, r_cav, ...)."""
+    ph = pinned(opt)['heater']
+    h = cfg['heater']
+    P, ar = float(ph['P_heater']), pinned_area_ratio(ph, h, m.H_block, float(m.T_min))
+    if h['max_temperature'] <= m.T_max + 1.0:
+        return dict(ok=False, violation=(m.T_max + 1.0 - h['max_temperature']) / 100.0,
+                    reason='heater max temperature <= block T_max')
+    gap = heater_gap(opt, cfg)
+    r_h = heater_element(h, m.H_block, float(m.T_min), P=P)['r_h']
+    c = _charge(m, cfg, ar, 2.0 * opt['charge_hr'], opt['fidelity']['dt_scale'], P=P)
+    if not np.isfinite(c['t_charge']):
+        return dict(c, ok=False, violation=1.0, min_gap=gap, pinned=True,
+                    reason=f"pinned heater: charge not finished within {2 * opt['charge_hr']:g} h")
+    return dict(c, ok=True, violation=0.0, min_gap=gap, pinned=True,
+                gap_ok=bool(math.pi * c['r_cav'] / 2 >= 2.0 * (r_h + gap) - 1e-6))
+
+
+def cycle_setup(base_cfg, row, opt_det):
+    """Config and run_cycle keyword arguments for the full-cycle check of a logged design (row) at the
+    fidelity in opt_det: sized as the optimizer sized it (shade-open sizing from the row's T_min, then the
+    heater search for charge_hr), or for a pinned run with its pinned T_min, block volume factor, heater
+    power and cavity (no sizing, no heater search). -> (cfg, kwargs)"""
+    d = dict(row['design'], T_min_guess_C=row['T_min_C'])
+    cfg = design_cfg(base_cfg, d, opt_det)
+    p = pinned(opt_det)
+    if p:
+        s, h = cfg['storage'], cfg['heater']
+        T_lo = float(p['sizing']['T_min_C'])
+        s['T_min'], s['block_temp_range'] = T_lo + C2K, d['T_max_C'] - T_lo
+        s['volume_factor'] = float(p['sizing']['volume_factor'])
+        h['max_power'] = float(p['heater']['P_heater'])
+        h['area_ratio'] = pinned_area_ratio(p['heater'], h, float(s['block_height']), float(s['T_min']))
+        return cfg, dict(charge_hr=None, resize_block=False, size_heater_cavity=False)
+    sz = opt_det['sizing']
+    return cfg, dict(charge_hr=opt_det['charge_hr'], resize_block=True, size_heater_cavity=True,
+                     resize_kw=dict(tol_T=sz['tol_T'], tol_t=sz['tol_t'], max_iter=sz['max_iter'],
+                                    T_min_floor=opt_det['geometry']['T_min_floor_C'] + C2K))
+
+
 def _run_kw(cfg, opt):
     """Screening run settings for sizing.run_discharge."""
     dts = opt['fidelity']['dt_scale']
@@ -646,6 +734,12 @@ def plant_counts(st, m, cfg, opt, n_iter=4):
     from .layout import PATTERNS, pattern
     h = cfg['heater']
     eo = opt['economics']['eta_out']
+    ph = pinned(opt).get('heater')
+    if ph:                               # pinned heater: its cavity as given
+        r_h = heater_element(h, m.H_block, float(m.T_min), P=float(ph['P_heater']))['r_h']
+        A = (math.pi * pinned_area_ratio(ph, h, m.H_block, float(m.T_min)) * r_h / 2) ** 2
+        _, tank, _ = _plant(dataclasses.replace(st, A_hcav_default=A), cfg, eo)
+        return tank.hz.N_ps, tank.hz.N_h
     gap = heater_gap(opt, cfg)
     ratio = 1.0 / PATTERNS[pattern(cfg['tank'].get('layout'))]['rho']
     counts = None
@@ -686,11 +780,16 @@ def evaluate_design(d, base_cfg, opt):
     out = dict(design=d)
     viol = {}
     g, sz = opt['geometry'], opt['sizing']
+    pin_sz = pinned(opt).get('sizing')
     # 1. shade-open sizing on the clean discharge: T_min and block volume (deposition per
-    #    cycle from the final run; the stick is in only during discharge)
+    #    cycle from the final run; the stick is in only during discharge). Pinned run: T_min and the
+    #    block volume factor given (one clean discharge to that T_min instead of the sizing)
     try:
-        so = shade_open_resize(cfg, tol_T=sz['tol_T'], tol_t=sz['tol_t'], max_iter=sz['max_iter'],
-                               T_min_floor=g['T_min_floor_C'] + C2K, verbose=False, **_run_kw(cfg, opt))
+        if pin_sz:
+            so = pinned_discharge(cfg, opt, d['T_max_C'])
+        else:
+            so = shade_open_resize(cfg, tol_T=sz['tol_T'], tol_t=sz['tol_t'], max_iter=sz['max_iter'],
+                                   T_min_floor=g['T_min_floor_C'] + C2K, verbose=False, **_run_kw(cfg, opt))
     except FluxUnreachable:
         out.update(violations={'flux': 1.0}, feasible=False,
                    heater={'reason': 'target flux not reached even with the shades fully open'})
@@ -757,7 +856,13 @@ def evaluate_design(d, base_cfg, opt):
         eo = eco['eta_out']
         counts = plant_counts(st_f, m0, cfg, opt)
         tank = pf = None
-        for _ in range(2):
+        if pinned(opt).get('heater'):               # pinned heater: its power and cavity, one charge run
+            cfg['heater']['cell_graphite_ratio'] = counts[0] / counts[1]
+            hs = pinned_heater(m0, cfg, opt)
+            if hs['ok']:
+                st_f = dataclasses.replace(st_f, A_hcav_default=(math.pi * hs['r_cav'] / 2) ** 2)
+                _, tank, pf = _plant(st_f, cfg, eo)
+        for _ in range(0 if pinned(opt).get('heater') else 2):
             cfg['heater']['cell_graphite_ratio'] = counts[0] / counts[1]
             hs = heater_search(m0, cfg, opt)
             if not hs['ok']:
@@ -1046,7 +1151,7 @@ class Objective:
         if not rows:
             return None
         lo, hi = np.array(var_bounds(self.opt)).T
-        u = (np.asarray(x, float) - lo) / (hi - lo)
+        u = (np.asarray(x, float) - lo) / _span(lo, hi)
         U = np.array([r['u'] for r in rows])
         dist = np.sqrt(((U - u) ** 2).sum(axis=1))
         k = int(np.argmin(dist))
@@ -1061,7 +1166,7 @@ class Objective:
         if not (self.log_dir and res.get('sizing_converged') and np.isfinite(res.get('swing', np.nan))):
             return
         lo, hi = np.array(var_bounds(self.opt)).T
-        u = ((np.asarray(x, float) - lo) / (hi - lo)).tolist()
+        u = ((np.asarray(x, float) - lo) / _span(lo, hi)).tolist()
         with open(os.path.join(self.log_dir, f'warm_{os.getpid()}.jsonl'), 'a') as fh:
             fh.write(json.dumps(dict(u=u, swing=float(res['swing']), volume_factor=float(res['volume_factor']))) + '\n')
 
@@ -1134,7 +1239,7 @@ def seed_population(opt, popsize, seed_rows, seed_frac=0.3, x0=None, seed=0):
             break
         x = encode(r['design'], opt)
         x[integ] = np.round(x[integ])
-        key = tuple(np.round((x - b[:, 0]) / (b[:, 1] - b[:, 0]), 3))
+        key = tuple(np.round((x - b[:, 0]) / _span(b[:, 0], b[:, 1]), 3))
         if key not in seen:
             seen.add(key)
             X.append(x)
@@ -1160,7 +1265,7 @@ def write_warm_seed(opt, log_dir, seed_rows):
             if not (r.get('sizing_converged') and r.get('design') and r.get('swing') is not None):
                 continue
             try:
-                u = ((encode(r['design'], opt) - lo) / (hi - lo)).tolist()
+                u = ((encode(r['design'], opt) - lo) / _span(lo, hi)).tolist()
             except (KeyError, TypeError, ValueError):
                 continue
             fh.write(json.dumps(dict(u=u, swing=float(r['swing']), volume_factor=float(r['volume_factor']))) + '\n')
@@ -1172,8 +1277,12 @@ def population_diversity(pop, opt):
     """Spread of a DE population in normalised design variables (each variable scaled to its
     bounds): mean over the variables of the population's standard deviation. A uniform random
     population is ~0.29; a collapsed one -> 0."""
-    lo, hi = np.array(var_bounds(opt), float).T
-    z = (np.asarray(pop, float) - lo) / np.where(hi > lo, hi - lo, 1.0)
+    b = np.array(var_bounds(opt), float)
+    pop = np.asarray(pop, float)
+    if pop.shape[-1] != len(b):                     # population of the searched variables only (pinned run)
+        b = b[free_mask(opt)]
+    lo, hi = b.T
+    z = (pop - lo) / _span(lo, hi)
     return float(np.mean(np.std(z, axis=0)))
 
 
@@ -1213,6 +1322,21 @@ def _accepts_info(cb):
         return False
 
 
+class _Pinned:
+    """Objective over the free design variables only: fills in the pinned values (picklable)."""
+
+    def __init__(self, f, x_pinned, free):
+        self.f, self.x_pinned, self.free = f, np.asarray(x_pinned, float), np.asarray(free, bool)
+
+    def full(self, x):
+        xf = self.x_pinned.copy()
+        xf[self.free] = x
+        return xf
+
+    def __call__(self, x):
+        return self.f(self.full(x))
+
+
 def run_de(base_cfg, opt, log_dir, maxiter=30, popsize=10, workers=20, seed=0, x0=None, tol=1e-3,
            callback=None, seed_rows=None, seed_frac=0.3, stall_gens=12, stall_tol=0.0025, min_gen=20):
     """differential_evolution over the run's design_vars (opt['design_vars'], else DESIGN_VARS)
@@ -1231,13 +1355,24 @@ def run_de(base_cfg, opt, log_dir, maxiter=30, popsize=10, workers=20, seed=0, x
         os.environ[k] = '1'
     opt = apply_scenario(opt)
     obj = Objective(base_cfg, opt, log_dir)
+    stall = StallStop(opt, stall_gens or 0, stall_tol, min_gen)
+    # pinned variables (lower == upper bound): the search runs over the free ones only
+    b = np.array(var_bounds(opt), float)
+    free = free_mask(opt)
+    if not free.any():                              # nothing to search: the one design
+        x = b[:, 0].copy()
+        f = obj(x)
+        return SimpleNamespace(x=x, fun=f, nit=0, nfev=1, population=x[None, :], stall=stall,
+                               message='every design variable pinned: one evaluation')
+    fun = obj if free.all() else _Pinned(obj, b[:, 0], free)
     init = 'sobol'
     if seed_rows:
-        init = seed_population(opt, popsize, seed_rows, seed_frac, x0=x0, seed=seed)
+        init = seed_population(opt, popsize, seed_rows, seed_frac, x0=x0, seed=seed)[:, free]
         x0 = None                                   # already in the population
         if opt['sizing'].get('warm_start', True):
             write_warm_seed(opt, log_dir, seed_rows)
-    stall = StallStop(opt, stall_gens or 0, stall_tol, min_gen)
+    if x0 is not None:
+        x0 = np.asarray(x0, float)[free]
     with_info = callback is not None and _accepts_info(callback)
 
     def _gen(intermediate_result):                 # scipy >= 1.12: the whole population each generation
@@ -1249,10 +1384,13 @@ def run_de(base_cfg, opt, log_dir, maxiter=30, popsize=10, workers=20, seed=0, x
         return info['stop'] or user_stop
     try:
         with mp.get_context('spawn').Pool(workers) as pool:
-            res = differential_evolution(obj, var_bounds(opt), integrality=var_integrality(opt), maxiter=maxiter,
-                                         popsize=popsize,
+            res = differential_evolution(fun, [tuple(v) for v in b[free]], integrality=var_integrality(opt)[free],
+                                         maxiter=maxiter, popsize=popsize,
                                          seed=seed, x0=x0, tol=tol, polish=False, updating='deferred',
                                          workers=pool.map, init=init, callback=_gen)
+        if not free.all():                          # full design vector (pinned values filled in)
+            res.x_free = res.x
+            res.x = fun.full(res.x)
         res.stall = stall
         if stall.reason:
             res.message = stall.reason
@@ -1283,7 +1421,7 @@ def summary(res):
     ff = res['flux_fresh']
     L += [
         f"Plant: {res['N_ps']} sticks + {res.get('N_h', res['N_ps'])} heaters ({res.get('layout', 'checkerboard')}), hot zone {res['D_hot']:.1f} m, tank {res['D_tank']:.1f} x {res['H_tank']:.1f} m; "
-        f"block r {res['r_in']:.3f}-{res['r_out']:.3f} m, T {res['T_min_C']:.0f}-{d['T_max_C']:.0f} C (shade-open sizing: "
+        f"stick cavity {math.pi * res['r_in'] / 2 * 1e3:.0f} mm square, cell outer radius {res['r_out']:.3f} m, T {res['T_min_C']:.0f}-{d['T_max_C']:.0f} C (shade-open sizing: "
         f"volume x{res['volume_factor']:.3f}, {res['sizing_runs']} runs{'' if res['sizing_converged'] else ', NOT converged'}); heater {res['heater'].get('P_heater', 0)/1e3:,.0f} kW, cavity {res.get('heater_cavity_side', res['heater_cavity_D'])*1e3:.0f} mm square "
         f"(area_ratio {res['heater_area_ratio']:.2f})"
         + (f"; element {describe_heater(h['element'])}, {res.get('m_heater_kg', np.nan):,.0f} kg" if h.get('element') else ''),

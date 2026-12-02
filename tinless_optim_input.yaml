@@ -63,7 +63,7 @@ tank:
     cellular_glass_t: 0.20   # m  (PLACEHOLDER)
     rho_cellular_glass: 120.0
     hung_kg_per_pair: 1500.0 # kg per stick + heater pair hung from the deck (PLACEHOLDER)
-  thermax: {rho: 640.0}     # kg/m3; k(T) in properties.thermax_tcx
+  thermax: {rho: 640.0, cp: 2000.0}     # kg/m3, J/kgK (cp: whole-plant 2-D only); k(T) in properties.thermax_tcx
   columns:
     thickness: 0.23         # m  graphite column thickness
     w_max: 0.513            # m  width at the hot face
