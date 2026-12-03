@@ -661,8 +661,8 @@ def animate(out, path, fps=30, dpi=80, vmin=None, vmax=None, relative=False):
     scale for the whole cycle (default: the min / max over every frame of every rotation). relative:
     show each frame's deviation from its own cell mean instead (fixed symmetric scale), which makes
     the spread visible when the swing is much larger. Needs run_plan2d(..., frame_dt_h=...). Writes
-    MP4 if ffmpeg is available (matplotlib, or the imageio-ffmpeg package), else a GIF next to
-    `path`. -> path written"""
+    MP4 (ffmpeg from the imageio-ffmpeg package, in requirements.txt; Nate: MP4), else a GIF next to
+    `path` with a warning. -> path written"""
     import os
     import matplotlib
     import matplotlib.pyplot as plt
@@ -720,8 +720,9 @@ def animate(out, path, fps=30, dpi=80, vmin=None, vmax=None, relative=False):
     if animation.writers.is_available('ffmpeg'):
         path = os.path.splitext(path)[0] + '.mp4'
         anim.save(path, writer=animation.FFMpegWriter(fps=fps, bitrate=2400), dpi=dpi)
-    else:
+    else:                                                             # no ffmpeg: pip install imageio-ffmpeg
         path = os.path.splitext(path)[0] + '.gif'
+        print("WARNING: no ffmpeg (pip install imageio-ffmpeg): writing a GIF instead of the MP4", flush=True)
         anim.save(path, writer=animation.PillowWriter(fps=fps), dpi=dpi)
     plt.close(fig)
     return path

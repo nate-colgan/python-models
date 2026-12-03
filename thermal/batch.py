@@ -51,8 +51,8 @@ SETTINGS_DEFAULTS = dict(
     # 2-D plan-view conduction of the optimum's full cycle (thermal/plan2d.py; needs run_cycle): ~5-10 s
     # per cavity orientation (the layout's and 45 deg away)
     run_2D_thermal_distribution=True,
-    # also an animation of its last cycle (frame every 0.1 h, both orientations; ~2-3 min, ~10 MB GIF or a
-    # small MP4 with ffmpeg / imageio-ffmpeg) in the run folder: plan2d_<scenario>_<MW>MW_p<price>_<date>
+    # also an animation of its last cycle (frame every 0.1 h, hourly in the hold, both orientations; ~2-3 min) as
+    # an MP4 (imageio-ffmpeg) in the run folder: plan2d_<scenario>_<MW>MW_p<price>_<date>.mp4
     plan2d_animation=False,
     # whole plant in 2-D (thermal/plant2d.py: every stick and heater, edge effects); small plants only (skipped
     # above plant2d.MAX_STICKS sticks); ~0.5 min per cycle at 100 mm cells

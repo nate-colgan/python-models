@@ -38,7 +38,7 @@ Treat everything marked as Nate's decision as settled unless he reopens it.
    - Python 3.12 (developed on 3.12.7, Anaconda 2024.10). Install with `python -m pip install -r requirements.txt`.
    - The file has minimal pins: numpy 1.26.4, scipy 1.13.1, matplotlib 3.9.2, pillow 10.4.0, PyYAML 6.0.1, python-docx 1.2.0, pymupdf 1.28.2, CoolProp 6.6.0, thermo 0.4.1, ipykernel 6.28.0, ipython 8.27.0, pytest 7.4.4.
    - It is saved as UTF-16 with a BOM. pip reads that fine; re-save as UTF-8 only if some tool complains.
-   - Optional: `pip install imageio-ffmpeg`, so the 2-D animation writes a small MP4 instead of a ~10 MB GIF.
+   - `imageio-ffmpeg` (in requirements.txt) supplies ffmpeg: the 2-D animations are saved as MP4 (Nate's choice); without it they fall back to GIF with a warning.
 4. **Check the install:** `python -m pytest -q tests`. 96 tests passed on the laptop. `test_viewfactors::test_cache_roundtrip` is a timing test and can fail at random; ignore it.
 5. **Workers:** the notebook and batch use `workers=20`, sized for the laptop. On the tower, set `WORKERS` (`[opt_run]`) and `BATCH_SETTINGS['workers']` (`[opt_batch]`) to about the number of physical cores. Each worker is one design evaluation on one core.
 
@@ -455,7 +455,7 @@ Closed-form plant built from the per-stick results:
 **API**
 - `run_plan2d(cy, frame_dt_h=0.1)`, `summary`, `plot_maps`, `plot_series`.
 - `animate(out, path, relative=False)`:
-  - writes MP4 if ffmpeg (or imageio-ffmpeg) is present, otherwise a GIF;
+  - writes an MP4 (ffmpeg from imageio-ffmpeg; GIF with a warning if it is missing); frames hourly during the hold;
   - fixed color scale, one frame per 0.1 h of the final cycle, about 1688 frames, about 2.5 min to render;
   - the `relative=True` variant shows T minus the cell mean.
 
