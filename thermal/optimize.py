@@ -1327,7 +1327,7 @@ class Objective:
         if self.log_dir:
             os.makedirs(self.log_dir, exist_ok=True)
             with open(os.path.join(self.log_dir, f'evals_{os.getpid()}.jsonl'), 'a') as fh:
-                fh.write(json.dumps(_jsonable(res)) + '\n')
+                fh.write(json.dumps(_jsonable(res), default=str) + '\n')   # never let the log stop a run
         return f
 
 
@@ -1336,7 +1336,7 @@ def _jsonable(o):
         return {k: _jsonable(v) for k, v in o.items()}
     if isinstance(o, (list, tuple)):
         return [_jsonable(v) for v in o]
-    if isinstance(o, (np.floating, np.integer)):
+    if isinstance(o, np.generic):                # numpy float / int / bool scalars (np.bool_ broke the log)
         return o.item()
     if isinstance(o, np.ndarray):
         return o.tolist()

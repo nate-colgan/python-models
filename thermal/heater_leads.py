@@ -1306,7 +1306,7 @@ class LeadTable:
             p.append(float(np.clip(w, self.axes[3][0], self.axes[3][-1])))
             clamped = clamped or p[3] != w
         out = {key: float(f(p)[0]) * I_kA for key, f in self._f.items()}
-        out.update(I_kA=I_kA, clamped=clamped, w=p[3] if self.has_w else None)
+        out.update(I_kA=I_kA, clamped=bool(clamped), w=p[3] if self.has_w else None)
         return out
 
     def summary(self):

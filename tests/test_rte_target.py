@@ -376,7 +376,8 @@ def test_reuse_runs(monkeypatch, tmp_path):
         d = tmp_path / f"2026120{k}_run_rte{t * 1000:.0f}"
         d.mkdir()
         opt = O.merge(opt, {'leads': {'table': str(d / 'lead_table.json')}})
-        (d / 'inputs.json').write_text(json.dumps(dict(opt=opt, batch_case=B.case_name('NOAK', None, 25e6, None, t))))
+        (d / 'inputs.json').write_text(json.dumps(dict(opt=opt, batch_case=B.case_name('NOAK', None, 25e6, None, t),
+                                                       de=dict(nit=12))))
         row = dict(RTE=t - 0.003, feasible=False, violations={'rte': 0.01}, capex_total=1e8)
         (d / 'evals_1.jsonl').write_text(json.dumps(row) + '\n')
         if kind == 'optimum':
@@ -406,3 +407,10 @@ def test_reuse_runs(monkeypatch, tmp_path):
     # another input changed: not reused
     other = dict(oi_wk, limits={'D_tank_max': 70.0})
     assert B.find_reusable(cases[0], base, other, {}, {}, st, B._reuse_pool(st)) is None
+
+
+def test_log_numpy_scalars():
+    """np.bool_ (e.g. the lead table's clamped flag) and other numpy scalars go into the evaluation log."""
+    import json
+    rec = O._jsonable({'clamped': np.bool_(True), 'x': [np.float64(1.5), np.int64(2)], 'n': float('nan')})
+    assert json.loads(json.dumps(rec)) == {'clamped': True, 'x': [1.5, 2], 'n': 'nan'}

@@ -289,6 +289,8 @@ def find_reusable(c, base_cfg, opt_inputs, lead_inputs, lead_table, st, pool):
                 inp['_key'] = ''
         if inp['_key'] != key:
             continue
+        if (inp.get('de') or {}).get('nit') is None:     # its optimizer failed or was stopped: not a result
+            continue
         if inp.get('cfg_hash') not in (None, cfg_h) or inp.get('lead_hash') not in (None, lead_h):
             continue
         note = ('' if inp.get('cfg_hash') else
@@ -707,8 +709,10 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
                                diversity=[] if de is None or not hasattr(de, 'stall') else de.stall.diversity)),
                   fh, indent=1, default=str)
 
-    if de is not None:
-        _say(log, f"[{name}] optimizer ended after {de.nit} generations: {de.message}")
+    if de is None:                                   # a partial search is not a result: no trim, report or reuse
+        _say(log, f"[{name}] the optimizer failed (see above): case stopped, no results from a partial search")
+        return out
+    _say(log, f"[{name}] optimizer ended after {de.nit} generations: {de.message}")
 
     # 4. results and figures
     rows = O.load_log(log_dir)
