@@ -54,7 +54,7 @@ DESC = {
     'charge_hr': ('h', 1, 'design charge time: heater power, then heater cavity, sized to meet it'),
     'economics.eta_out': ('-', 1, 'DC -> AC inverter efficiency'),
     'economics.eta_in': ('-', 1, 'AC -> heater supply efficiency'),
-    'economics.cycles_per_year': ('1/yr', 1, 'cycles per year (1-week cycle: charge + hold + discharge)'),
+    'economics.cycles_per_year': ('1/yr', 1, 'cycles per year (8760 h / cycle length; cycle = charge + hold + discharge)'),
     'economics.lifetime_yr': ('yr', 1, 'plant life'),
     'economics.soft_cost_frac': ('-', 1, 'soft costs (tax, freight, EPC) added to all capex'),
     'economics.elec_price': ('$/MWh', 1, 'one price for charge and discharge: values the energy lost'),
@@ -170,8 +170,10 @@ ASSUMPTIONS = [
     "Charge: heater power is the smallest that charges in charge_hr with the cavity at its minimum gap (the "
     "cavity grows only if the power cap, max_power_per_m x block height, is not enough). Grid interconnect is "
     "sized on max(all heaters at full power, peak output).",
-    "Steady weekly cycle: charge, hold at T_max (heaters make up all losses, stick retracted and a door closed; "
-    "door loss not modeled), discharge with the stick inserted. No deposition while the stick is retracted.",
+    "Steady cycle (length 8760 h / cycles per year): charge, hold at T_max (heaters make up all losses, stick "
+    "retracted and a door closed; door loss not modeled), discharge with the stick inserted until the cutoff. No "
+    "deposition while the stick is retracted. When the cycle leaves less than charge_hr after the discharge (a "
+    "short or zero hold), the heaters are sized to charge in the time left.",
     "Degradation: deposition per cycle from the clean discharge; cells replaced and bare areas cleaned at the "
     "set thresholds. Performance is the average over every cycle of the life.",
     "Objective = lifetime capex (initial + replacements + cleanings, all incl. soft costs) + value of the "

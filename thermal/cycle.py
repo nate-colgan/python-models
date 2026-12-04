@@ -103,6 +103,13 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
     E_rad = float(np.sum((rd['Q_rad'][1:] * dt_d)[on]))      # heat into the stick
     E_cell = float(np.sum((rd['Q_cell'][1:] * dt_d)[on]))    # absorbed by the active cells
     E_e = st.E_stick_e                                        # DC
+    # charge window: charge_hr, or what the cycle leaves after the discharge when that is shorter (as the optimizer)
+    if charge_hr:
+        t_win = O.charge_window(O.merge(opt, {'charge_hr': charge_hr}), t_dis / 3600, cycle_hr)
+        if 0 < t_win < charge_hr:
+            say(f"charge window {t_win:.2f} h: the {cycle_hr:g} h cycle minus the {t_dis / 3600:.2f} h discharge "
+                f"(< charge_hr {charge_hr:g} h)")
+            charge_hr = t_win
     # stick / heater counts of the layout: the heater cell holds N_ps / N_h of a stick cell's graphite
     o_cnt = O.merge(opt, {'charge_hr': charge_hr or opt['charge_hr']})
     counts = O.plant_counts(st, m, c, o_cnt)

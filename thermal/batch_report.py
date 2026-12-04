@@ -157,6 +157,8 @@ def _design_rows(c):
     d = b['design']
     P = float(opt.get('P_rated') or 0.0)
     dur = float(opt.get('duration_hr') or 0.0)
+    cpy = float((opt.get('economics') or {}).get('cycles_per_year') or 0.0)
+    cyc = 8760.0 / cpy if cpy else 0.0
     hs = b.get('heater') or {}
     rows = [
         (None, 'Results'),
@@ -171,6 +173,12 @@ def _design_rows(c):
         ('Lifetime capex per kWh stored [$/kWh]', _f(b['capex_total'] / (P * dur / 1e3), ',.0f') if P and dur else '-'),
         ('Cell replacements / bare cleanings', f"{b.get('n_rep', '-')} / {b.get('n_clean', '-')}"),
         ('Energy lost over the life [GWh]', _f(b.get('E_lost_life_MWh', np.nan) / 1e3, ',.0f')),
+        (None, 'Operation'),
+        ('Cycle [h] (cycles per year)', f"{_f(cyc, 'g')} ({_f(8760.0 / cyc if cyc else np.nan, '.1f')})"),
+        ('Charge / hold / discharge, set [h]',
+         f"{_f(opt.get('charge_hr'), 'g')} / {_f(max(cyc - float(opt.get('charge_hr') or 0) - dur, 0.0), 'g')} / {_f(dur, 'g')}"),
+        ('Charge / hold / discharge to cutoff, optimum [h]',
+         f"{_f(b.get('t_charge_hr'), '.1f')} / {_f(b.get('t_hold_hr'), '.1f')} / {_f(b.get('t_discharge_hr'), '.1f')}"),
         (None, 'Plant'),
         ('Layout', str(b.get('layout') or d.get('layout') or '-')),
         ('Powersticks / heaters', f"{b.get('N_ps', '-')} / {b.get('N_h', '-')}"),
@@ -294,11 +302,12 @@ def write_batch_report(log, out_path=None):
     done = [c for c in cases if c['b'] is not None]
 
     # capex vs RTE
-    tab = RC.collect([c['run'] for c in done])
+    names = {c['run']: c['name'] for c in cases if c['run']}     # reused runs: this batch's case names
+    tab = RC.collect([c['run'] for c in done], names=names)
     if tab:
         doc.h1('Lifetime capex vs round-trip efficiency')
         fig = RC.plot(tab, y='capex_total', fronts=RC.fronts([c['run'] for c in cases
-                                                              if c['run'] and os.path.isdir(c['run'])]))
+                                                              if c['run'] and os.path.isdir(c['run'])], names=names))
         ax = fig.axes[0]
         setups = list(dict.fromkeys(r['setup'] for r in tab))
         for k, s in enumerate(setups):        # unreachable targets without a maximum-RTE case: highest RTE seen

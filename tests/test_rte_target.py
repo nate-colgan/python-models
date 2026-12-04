@@ -207,7 +207,7 @@ def test_batch_skips_and_runs_max_rte(monkeypatch, tmp_path):
     cases = [dict(scenario='NOAK', P_rated_MW=25, rte_target=t) for t in (0.44, 0.46, 0.48, 0.50)]
     cases.append(dict(scenario='NOAK', P_rated_MW=25, rte_target=0.48, tag='other'))   # another setup: runs
     results = []
-    st = dict(B.SETTINGS_DEFAULTS)
+    st = dict(B.SETTINGS_DEFAULTS, reuse_runs=False)
     B._run_all(cases, None, {'P_rated': 25e6}, {}, {}, st, [], results, str(tmp_path / 'b.log'))
     assert calls == [0.44, 0.46, 'max', 0.48, 'max']
     assert [bool(r.get('skipped')) for r in results] == [False, False, False, True, True, False, False]
@@ -333,3 +333,76 @@ def test_front_line(tmp_path):
     assert fr['NOAK 25 MW']['RTE'] == [0.4570, 0.4595, 0.45985] and fr['NOAK 25 MW']['n'] == 4
     fig = RC.plot(RC.collect([str(run)]), fronts=fr)
     assert len(fig.axes[0].lines) >= 3
+
+
+def test_operating_modes():
+    oi = {'P_rated': 25e6}
+    daily = dict(scenario='NOAK', P_rated_MW=25, rte_target=0.44, cycle_hr=24, duration_hr=12, charge_ratio=1.0,
+                 tag='daily')
+    monthly = dict(daily, cycle_hr=720, duration_hr=50)
+    h = B.cycle_hours(daily, oi)
+    assert (h['cycle'], h['charge'], h['hold'], h['discharge']) == (24, 12, 0, 12)
+    assert B.cycle_hours(monthly, oi)['hold'] == pytest.approx(620)
+    assert B.cycle_hours({}, oi)['hold'] == pytest.approx(68)                 # the inputs' weekly cycle
+    assert '0 h hold' in B.cycle_text(daily, oi)
+    with pytest.raises(ValueError):
+        B.check_cases([daily, dict(daily, charge_ratio=1.5)], oi)             # 18 + 12 h > 24 h
+    with pytest.raises(ValueError):
+        B.cycle_hours(dict(daily, charge_hr=12), oi)                          # charge_hr and charge_ratio
+    c = B.as_case(dict(monthly, charge_ratio=0.5))
+    opt = O.build_opt(B.case_inputs(oi, 'NOAK', None, 25e6, 0.44, B.case_setup(c)))
+    assert opt['charge_hr'] == 25 and opt['duration_hr'] == 50
+    assert opt['economics']['cycles_per_year'] == pytest.approx(8760 / 720)
+    assert B.case_label(c, oi) == 'NOAK 25 MW RTE 44% 720 h cycle 50 h discharge charge:discharge 0.5:1 [daily]'
+    assert '_cyc720h_dur50h_cd0.5_daily' in B._run_dir(opt, B.case_setup(c))
+    assert B.setup_key(dict(c, charge_ratio=1.0), oi) != B.setup_key(c, oi)
+    # charge window: the cycle minus the discharge to its cutoff when that is shorter than charge_hr
+    od = O.build_opt(B.case_inputs(oi, 'NOAK', None, 25e6, 0.44, B.case_setup(B.as_case(daily))))
+    assert O.charge_window(od, 12.5) == pytest.approx(11.5)
+    assert O.charge_window(opt, 51.0) == pytest.approx(25.0)                  # monthly: charge_hr
+    assert O.charge_window(od, 24.5) < 0
+
+
+def test_reuse_runs(monkeypatch, tmp_path):
+    """Earlier finished runs with the same effective inputs stand in for cases (optimum and no-feasible), under
+    the new batch's case names; the batch's own logic (skip, maximum-RTE case) carries on from them."""
+    import json
+    from thermal import rte_curve as RC
+    oi = {'P_rated': 25e6}
+    base = {'heater': {'max_power_per_m': 250e3}}
+    old = [(0.44, 'optimum'), (0.46, 'none')]
+    for k, (t, kind) in enumerate(old):
+        opt = O.build_opt(B.case_inputs(oi, 'NOAK', 250.0, 25e6, t, {}))       # ran without setup keys, a price
+        d = tmp_path / f"2026120{k}_run_rte{t * 1000:.0f}"
+        d.mkdir()
+        opt = O.merge(opt, {'leads': {'table': str(d / 'lead_table.json')}})
+        (d / 'inputs.json').write_text(json.dumps(dict(opt=opt, batch_case=B.case_name('NOAK', None, 25e6, None, t))))
+        row = dict(RTE=t - 0.003, feasible=False, violations={'rte': 0.01}, capex_total=1e8)
+        (d / 'evals_1.jsonl').write_text(json.dumps(row) + '\n')
+        if kind == 'optimum':
+            (d / 'optimum.json').write_text(json.dumps(dict(RTE=t + 0.0005, capex_total=103e6, capex0=90e6, obj_cost=103e6,
+                                                            lifetime_cost=103e6, objective_mode='min_capex',
+                                                            trim_status='in band', N_ps=100, N_h=110, layout='hex3')))
+    calls = []
+
+    def fake_run_case(scenario, price, *a, rte_target=None, setup=None, **k):
+        calls.append(rte_target)
+        return dict(case='max', log_dir=None, best=dict(RTE=0.455))
+
+    monkeypatch.setattr(B, 'run_case', fake_run_case)
+    wk = dict(scenario='NOAK', P_rated_MW=25, cycle_hr=168, duration_hr=50, charge_ratio=1.0, tag='weekly')
+    cases = [dict(wk, rte_target=t) for t in (0.44, 0.46, 0.48)] + [dict(wk, rte_target=0.44, cycle_hr=24, duration_hr=12)]
+    st = dict(B.SETTINGS_DEFAULTS, reuse_runs=[str(tmp_path / '2026*')])
+    results, log = [], str(tmp_path / 'b.log')
+    oi_wk = dict(oi, duration_hr=50.0, charge_hr=50.0, economics={'cycles_per_year': 8760.0 / 168})
+    B._run_all(cases, base, oi_wk, {}, {}, st, [], results, log)
+    assert calls == ['max', 0.44]                                             # max-RTE of weekly; the daily case runs
+    assert [bool(r.get('reused')) for r in results] == [True, True, False, False, False]
+    assert results[3].get('skipped')                                          # 48%: above the unreachable 46%
+    assert results[0]['best']['RTE'] == pytest.approx(0.4405) and results[1]['no_feasible']['max_RTE'] == pytest.approx(0.457)
+    names = RC.names_from_log(log)
+    tab = RC.collect([results[0]['log_dir']], names=names)
+    assert tab[0]['setup'] == 'NOAK 25 MW 168 h cycle 50 h discharge charge:discharge 1:1 [weekly]'
+    # another input changed: not reused
+    other = dict(oi_wk, limits={'D_tank_max': 70.0})
+    assert B.find_reusable(cases[0], base, other, {}, {}, st, B._reuse_pool(st)) is None

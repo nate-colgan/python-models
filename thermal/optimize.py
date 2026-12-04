@@ -624,6 +624,14 @@ def heater_gap(opt, cfg):
     return V / float(g.get('heater_arc_V_per_in', 7.5)) * 0.0254
 
 
+def charge_window(opt, t_dis_hr, cycle_hr=None):
+    """Time the heaters get per cycle [h]: charge_hr, or the cycle minus the discharge (stick in until the
+    cutoff, which runs past the rated duration) when that is shorter, e.g. 24 h cycle, 12 h charge, 12 h
+    discharge reaching its cutoff after 12.5 h -> 11.5 h. <= 0: the discharge fills the cycle."""
+    cyc = float(cycle_hr) if cycle_hr else 8760.0 / opt['economics']['cycles_per_year']
+    return min(float(opt['charge_hr']), cyc - float(t_dis_hr))
+
+
 def heater_search(m, cfg, opt):
     """Heater power and cavity for t_charge <= charge_hr. The power cap is YAML
     heater.max_power_per_m x heater length (= block height).
@@ -963,7 +971,16 @@ def evaluate_design(d, base_cfg, opt):
         #    with the searched cavity and the search repeated once if the counts changed
         m0 = build_tinless(cfg, geometry_only=True)
         eo = eco['eta_out']
-        counts = plant_counts(st_f, m0, cfg, opt)
+        # charge window: charge_hr, or less when the cycle leaves less (cycle - discharge to the cutoff;
+        # a short-hold cycle, e.g. 12 h charge + 12 h discharge in 24 h): the heater is sized for that
+        t_win = charge_window(opt, st_f0.t_discharge / 3600)
+        if t_win <= 0:
+            out.update(violations={'cycle_time': -t_win / opt['charge_hr'] + 0.01}, feasible=False,
+                       heater={'reason': 'the discharge fills the cycle: no time left to charge'})
+            return out
+        opt_h = opt if t_win >= opt['charge_hr'] else merge(opt, {'charge_hr': t_win})
+        out['charge_window_hr'] = t_win
+        counts = plant_counts(st_f, m0, cfg, opt_h)
         tank = pf = None
         if pinned(opt).get('heater'):               # pinned heater: its power and cavity, one charge run
             cfg['heater']['cell_graphite_ratio'] = counts[0] / counts[1]
@@ -973,7 +990,7 @@ def evaluate_design(d, base_cfg, opt):
                 _, tank, pf = _plant(st_f, cfg, eo)
         for _ in range(0 if pinned(opt).get('heater') else 2):
             cfg['heater']['cell_graphite_ratio'] = counts[0] / counts[1]
-            hs = heater_search(m0, cfg, opt)
+            hs = heater_search(m0, cfg, opt_h)
             if not hs['ok']:
                 break
             st_f = dataclasses.replace(st_f, A_hcav_default=(math.pi * hs['r_cav'] / 2) ** 2)   # searched (square)

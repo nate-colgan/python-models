@@ -31,6 +31,8 @@ depend on the notebook kernel:
 where the json holds dict(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings).
 """
 import copy
+import glob
+import hashlib
 import json
 import os
 import sys
@@ -70,6 +72,10 @@ SETTINGS_DEFAULTS = dict(
     # batch summary report at the end (thermal/batch_report.py): opt_runs/batch_<time>_summary.docx with the capex
     # vs RTE plot, the case outcomes and the optimal designs side by side
     batch_report=True,
+    # RTE-target / maximum-RTE cases: an earlier finished run with the same inputs (find_reusable: effective
+    # optimizer inputs; also the YAML and lead inputs for runs that recorded them) stands in for the case, not
+    # run again. True = search opt_runs/*; a list of folders / glob patterns; False = always run
+    reuse_runs=True,
     # 2-D plan-view conduction of the optimum's full cycle (thermal/plan2d.py; needs run_cycle): ~5-10 s
     # per cavity orientation (the layout's and 45 deg away)
     run_2D_thermal_distribution=True,
@@ -83,7 +89,7 @@ SETTINGS_DEFAULTS = dict(
 )
 
 
-SETUP_KEYS = ('cycle_hr', 'charge_hr', 'duration_hr', 'overrides', 'tag')
+SETUP_KEYS = ('cycle_hr', 'charge_hr', 'duration_hr', 'charge_ratio', 'overrides', 'tag')
 
 
 def _setup_text(setup):
@@ -96,6 +102,8 @@ def _setup_text(setup):
         out += f" {float(setup['charge_hr']):g} h charge"
     if setup.get('duration_hr'):
         out += f" {float(setup['duration_hr']):g} h discharge"
+    if setup.get('charge_ratio'):
+        out += f" charge:discharge {float(setup['charge_ratio']):g}:1"
     if setup.get('tag'):
         out += f" [{setup['tag']}]"
     elif setup.get('overrides'):
@@ -134,6 +142,10 @@ def as_case(c):
       cycle_hr     cycle length [h] (cycles_per_year = 8760 / cycle_hr, and the full-cycle check)
       charge_hr    design charge time [h]
       duration_hr  discharge duration at the rated power [h]
+      charge_ratio charge time / discharge duration (charge_hr = charge_ratio x duration_hr; not with charge_hr)
+                   hold = cycle - charge - discharge >= 0 is checked before the batch starts (cycle_hours);
+                   a short or zero hold: the heaters are sized to charge in what the cycle leaves after the
+                   discharge (optimize.charge_window)
       overrides    dict merged into the optimizer inputs after the scenario, e.g.
                    {'costs': {'cell_per_cm2': 0.5}, 'cells': {'efficiency': 0.50}}
       tag          short label for the case name and run folder, e.g. 'cell0.5' (recommended with overrides)"""
@@ -148,6 +160,176 @@ def as_case(c):
 def case_setup(c):
     """The setup keys of a case (dict)."""
     return {k: c[k] for k in SETUP_KEYS if c.get(k) not in (None, '', {})}
+
+
+def cycle_hours(c, opt_inputs):
+    """A case's operating cycle [h]: dict(cycle, charge, hold, discharge, cycles_per_year), the setup keys on
+    top of opt_inputs (overrides of charge_hr / duration_hr / economics included). ValueError: charge_hr with
+    charge_ratio, or charge + discharge longer than the cycle."""
+    from . import optimize as O
+    c = as_case(c)
+    base = O.merge(O.merge(O.OPT_DEFAULTS, opt_inputs or {}), (opt_inputs or {}).get('overrides') or {})
+    base = O.merge(base, c.get('overrides') or {})
+    cyc = float(c['cycle_hr']) if c.get('cycle_hr') else 8760.0 / float(base['economics']['cycles_per_year'])
+    dis = float(c.get('duration_hr') or base['duration_hr'])
+    if c.get('charge_hr') and c.get('charge_ratio'):
+        raise ValueError(f"case {c}: give charge_hr or charge_ratio, not both")
+    ch = (float(c['charge_ratio']) * dis if c.get('charge_ratio')
+          else float(c.get('charge_hr') or base['charge_hr']))
+    hold = cyc - ch - dis
+    if hold < -1e-9:
+        raise ValueError(f"case {c}: charge {ch:g} h + discharge {dis:g} h is longer than the {cyc:g} h cycle")
+    return dict(cycle=cyc, charge=ch, hold=max(hold, 0.0), discharge=dis, cycles_per_year=8760.0 / cyc)
+
+
+def cycle_text(c, opt_inputs):
+    """'168 h cycle = 50 h charge + 68 h hold + 50 h discharge (52.1 cycles/yr)'"""
+    h = cycle_hours(c, opt_inputs)
+    return (f"{h['cycle']:g} h cycle = {h['charge']:g} h charge + {h['hold']:g} h hold + {h['discharge']:g} h "
+            f"discharge ({h['cycles_per_year']:.1f} cycles/yr)")
+
+
+def check_cases(cases, opt_inputs):
+    """Every case's cycle (cycle_hours) before a batch starts: ValueError on the first bad one."""
+    for c in cases:
+        cycle_hours(c, opt_inputs)
+
+
+# ---- reuse of earlier runs with the same inputs (settings['reuse_runs']) --------------------------------------
+def _norm(v):
+    """v with numbers as floats to 10 significant digits (50 == 50.0, 8760/168 computed either way)."""
+    if isinstance(v, dict):
+        return {str(k): _norm(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_norm(x) for x in v]
+    if isinstance(v, bool) or v is None or isinstance(v, str):
+        return v
+    try:
+        return float(f"{float(v):.10g}")
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _hash(obj):
+    return hashlib.sha1(json.dumps(_norm(obj), sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _lead_settings(lead_table, no_price):
+    """The lead table settings a case builds with (the loss-weight axis added in the capex modes)."""
+    from . import heater_leads as HL
+    lt_set = dict(lead_table or {})
+    if no_price and not lt_set.get('w'):
+        lt_set['w'] = list(HL.LEAD_W_GRID)
+    return lt_set
+
+
+def _lead_hash(st, lead_inputs, lead_table, no_price):
+    return _hash(dict(use=bool(st['use_lead_table']), inputs=lead_inputs,
+                      table=_lead_settings(lead_table, no_price) if st['use_lead_table'] else None))
+
+
+def inputs_key(opt):
+    """The optimizer inputs that decide a run's result, as text: opt with the cost scenario and case overrides
+    applied, without the run's bookkeeping (lead table file -> whether there is one, lead_w bounds taken from
+    the table, value sources) and, in the capex modes, without the (unused) electricity price."""
+    from . import optimize as O
+    o = O.apply_scenario(copy.deepcopy(opt))
+    for k in ('_sources', 'overrides'):
+        o.pop(k, None)
+    o['leads'] = dict(o.get('leads') or {}, table=bool((o.get('leads') or {}).get('table')))
+    o['design_vars'] = [list(v) for v in O.design_vars(o) if v[0] != 'lead_w']
+    if O.capex_modes(o):
+        (o.get('economics') or {}).pop('elec_price', None)
+    return json.dumps(_norm(o), sort_keys=True, default=str)
+
+
+def _reuse_pool(st):
+    """Run folders that may stand in for a case: [(run, inputs.json dict)] of RTE-target / maximum-RTE runs
+    (not matched cases), newest first. reuse_runs: True = every opt_runs/* folder; a list of folders / glob
+    patterns; False = none."""
+    from . import optimize as O
+    spec = st.get('reuse_runs')
+    if not spec:
+        return []
+    pats = ['opt_runs/*'] if spec is True else ([spec] if isinstance(spec, str) else list(spec))
+    dirs = sorted({d for p in pats for d in glob.glob(p) if os.path.isfile(os.path.join(d, 'inputs.json'))},
+                  key=lambda d: os.path.basename(os.path.normpath(d)), reverse=True)
+    pool = []
+    for d in dirs:
+        try:
+            with open(os.path.join(d, 'inputs.json')) as fh:
+                inp = json.load(fh)
+            if O.capex_modes(inp.get('opt') or {}) and not os.path.exists(os.path.join(d, 'matched.json')):
+                pool.append((d, inp))
+        except (OSError, ValueError):
+            continue
+    return pool
+
+
+def find_reusable(c, base_cfg, opt_inputs, lead_inputs, lead_table, st, pool):
+    """An earlier finished run of an RTE-target / maximum-RTE case with the same inputs (inputs_key; and the
+    same YAML and lead table inputs when the run recorded them, runs from 2026-12-04 on) ->
+    (run, 'optimum' | 'no_feasible', note) or None. Finished = optimum.json, or (RTE-target run) its optimizer
+    finished without a feasible design; a run still going or stopped part way is not used."""
+    from . import optimize as O
+    c = as_case(c)
+    if not pool or c.get('match') or c.get('rte_target') is None:
+        return None
+    P = float(c['P_rated_MW']) * 1e6 if c.get('P_rated_MW') else case_P_rated(c['scenario'], opt_inputs, st)
+    opt = O.build_opt(case_inputs(opt_inputs, c['scenario'], c.get('price'), P, c['rte_target'], case_setup(c)))
+    opt = O.merge(opt, {'leads': {'table': 'lead_table.json' if st['use_lead_table'] else None}})   # as run_case
+    key = inputs_key(opt)
+    cfg_h = _hash(base_cfg)
+    lead_h = _lead_hash(st, lead_inputs, lead_table, True)
+    for run, inp in pool:
+        if inp.get('_key') is None:
+            try:
+                inp['_key'] = inputs_key(inp['opt'])
+            except Exception:                        # noqa: BLE001
+                inp['_key'] = ''
+        if inp['_key'] != key:
+            continue
+        if inp.get('cfg_hash') not in (None, cfg_h) or inp.get('lead_hash') not in (None, lead_h):
+            continue
+        note = ('' if inp.get('cfg_hash') else
+                ' (an older run: its YAML and lead inputs were not recorded, so they were not compared)')
+        if os.path.exists(os.path.join(run, 'optimum.json')):
+            return run, 'optimum', note
+        if O.objective_mode(inp['opt']) == 'min_capex' and not any(r.get('feasible') for r in O.load_log(run)):
+            return run, 'no_feasible', note
+    return None
+
+
+def _reused_result(run, kind, note, name, log):
+    """The batch result of a reused run (as run_case returns it), with the log lines the batch report and the
+    curves read."""
+    from . import optimize as O
+    _say(log, f"[{name}] reused: {run} ran these inputs before{note}; not run again")
+    _say(log, f"[{name}] run folder {run}")
+    out = dict(case=name, log_dir=run, reused=True, errors={})
+    with open(os.path.join(run, 'inputs.json')) as fh:
+        opt = json.load(fh)['opt']
+    if kind == 'no_feasible':
+        rows = O.load_log(run)
+        top = max((r for r in rows if r.get('RTE') is not None and set(r.get('violations') or {}) <= {'rte'}),
+                  key=lambda r: r['RTE'], default=None)
+        out['errors']['results'] = 'no feasible design'
+        out['no_feasible'] = dict(target=O.rte_floor(opt), max_RTE=top['RTE'] if top else None)
+        _say(log, f"[{name}] no design reaches RTE {O.rte_floor(opt) * 100:.2f}%"
+             + (f" (highest {top['RTE'] * 100:.2f}% among designs that meet every other constraint)" if top else ''))
+        return out
+    with open(os.path.join(run, 'optimum.json'), encoding='utf-8-sig') as fh:
+        b = json.load(fh)
+    reps = sorted(glob.glob(os.path.join(run, 'report_*.docx')))
+    out['report'] = reps[-1] if reps else None
+    out['best'] = dict(lifetime_cost=b.get('lifetime_cost'), obj_cost=O.obj_cost(b), capex_total=b['capex_total'],
+                       capex0=b['capex0'], RTE=b['RTE'], N_ps=b.get('N_ps'), N_h=b.get('N_h'), layout=b.get('layout'),
+                       RTE_cycle=None, rte_target=O.rte_floor(opt) if O.objective_mode(opt) == 'min_capex' else None,
+                       trim_status=b.get('trim_status'), mode=O.objective_mode(opt))
+    _say(log, f"[{name}] case done (reused): best ${O.obj_cost(b) / 1e6:,.2f}M (lifetime capex), "
+              f"RTE {b['RTE'] * 100:.2f}%" + (f" ({b['trim_status']})" if b.get('trim_status') else '')
+              + f"; report {out['report']}")
+    return out
 
 
 def case_label(c, opt_inputs, settings=None):
@@ -184,6 +366,11 @@ def case_inputs(opt_inputs, scenario, price, P_rated, rte_target=None, setup=Non
     for k in ('charge_hr', 'duration_hr'):
         if setup.get(k):
             ov[k] = float(setup[k])
+    if setup.get('charge_ratio'):                    # charge = ratio x the case's (or the inputs') duration
+        if setup.get('charge_hr'):
+            raise ValueError("give charge_hr or charge_ratio, not both")
+        dis = float(setup.get('duration_hr') or O.merge(O.merge(O.OPT_DEFAULTS, inputs), inputs.get('overrides') or {})['duration_hr'])
+        ov['charge_hr'] = float(setup['charge_ratio']) * dis
     if ov:
         inputs = O.merge(inputs, {'overrides': ov})
     return inputs
@@ -214,6 +401,8 @@ def _run_dir(opt, setup=None):
     head = (f"_rte{O.rte_floor(opt) * 1000:.0f}" if mode == 'min_capex' else '_rtemax' if mode == 'max_rte'
             else f"_p{opt['economics']['elec_price']:.0f}")
     tail = ''.join(f"_{k[:3]}{float(setup[k]):g}h" for k in ('cycle_hr', 'charge_hr', 'duration_hr') if setup.get(k))
+    if setup.get('charge_ratio'):
+        tail += f"_cd{float(setup['charge_ratio']):g}"
     tag = str(setup.get('tag') or '').strip()
     if tag:
         tail += '_' + ''.join(ch if ch.isalnum() or ch in '.-' else '-' for ch in tag)
@@ -446,11 +635,9 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
     if max_rte:
         _say(log, f"[{name}] objective: maximum net RTE with a very weak capex weight "
                   f"(${1 / O.MAX_RTE_CAPEX_W / 1e6:,.0f}M = 1 point of RTE)")
+    lead_table_in = lead_table
     if st['use_lead_table']:
-        lt_set = dict(lead_table or {})
-        if no_price and not lt_set.get('w'):         # the leads' capex vs loss range: no electricity price
-            lt_set['w'] = list(HL.LEAD_W_GRID)
-        lead_table = lt_set
+        lead_table = _lead_settings(lead_table, no_price)   # the leads' capex vs loss range: no electricity price
         lt = step('lead table', lambda: HL.build_lead_table(base_cfg, inputs, lead_inputs, lead_table,
                                                             force=st['rebuild_lead_table']))
         if lt is None:
@@ -511,6 +698,7 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
                                              nofeas_gens=st.get('nofeas_gens', 0) if min_capex else 0))
     with open(os.path.join(log_dir, 'inputs.json'), 'w') as fh:
         json.dump(dict(opt=opt, base_yaml=st['yaml_path'], batch_case=name, case_setup=setup, rte_target=rte_target,
+                       cfg_hash=_hash(base_cfg), lead_hash=_lead_hash(st, lead_inputs, lead_table_in, no_price),
                        de=dict(fun=None if de is None else float(de.fun),
                                x=[] if de is None else [float(v) for v in de.x],
                                nit=None if de is None else int(de.nit),
@@ -587,7 +775,7 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
                      'shade vanes, heaters in square cavities turned with them, in the run\'s layout pattern) and a '
                      'vertical section through a stick and its nearest heater; dashed circles = the annular cells the '
                      'model analyses.'),
-                    (plot_timeseries, 'cycle_timeseries', 'One week cycle of the optimum (detailed settings, clean '
+                    (plot_timeseries, 'cycle_timeseries', f"One {st['cycle_hr']:g} h cycle of the optimum (detailed settings, clean "
                      'cells): temperatures, powers per stick / heater, and cell flux with the shade position during '
                      'discharge.'),
                     (plot_losses, 'cycle_losses', 'Where the electricity bought in one cycle goes, as % of AC in '
@@ -668,6 +856,7 @@ def run_cases(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings=Non
         matplotlib.use('Agg', force=False)
     from . import optimize as O
     st = dict(SETTINGS_DEFAULTS, **(settings or {}))
+    check_cases(cases, opt_inputs)                   # every case's cycle before anything runs
     log = log or os.path.join('opt_runs', time.strftime('batch_%Y%m%d_%H%M%S.log'))
     os.makedirs(os.path.dirname(log) or '.', exist_ok=True)
     _say(log, f"batch of {len(cases)} cases: " + ', '.join(case_label(c, opt_inputs, st) for c in cases) + f"; log {log}")
@@ -707,6 +896,9 @@ def _run_all(cases, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed
     cases with a target at or above it are skipped, and (run_max_rte) a maximum-RTE case of the setup runs
     right after it (once per setup, also when the list holds one)."""
     capped, maxed = {}, set()                        # setup key -> lowest unreachable target; max-RTE done
+    pool = _reuse_pool(st)                           # earlier runs that may stand in for a case (reuse_runs)
+    if pool:
+        _say(log, f"reuse_runs: {len(pool)} earlier RTE-target / maximum-RTE run folders checked for the same inputs")
     for k, c in enumerate(cases, 1):
         c = as_case(c)
         name = case_label(c, opt_inputs, st)
@@ -722,7 +914,7 @@ def _run_all(cases, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed
             _say(log, f"[{name}] skipped: the setup's maximum-RTE case already ran")
             results.append(dict(case=name, setup_key=key, skipped=True, errors={'skipped': 'maximum RTE already run'}))
             continue
-        r = _run_one(c, name, key, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log)
+        r = _run_one(c, name, key, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log, pool)
         if is_max(rt):
             maxed.add(key)
         if r.get('no_feasible') and rt is not None and not is_max(rt):
@@ -731,13 +923,24 @@ def _run_all(cases, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed
                 cm = dict(c, rte_target='max')
                 nm = case_label(cm, opt_inputs, st)
                 _say(log, f"=== case {k}/{len(cases)} (added): {nm}: the highest RTE of the setup ===")
-                _run_one(cm, nm, key, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log)
+                _run_one(cm, nm, key, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log, pool)
                 maxed.add(key)
 
 
-def _run_one(c, name, key, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log):
-    """One case of _run_all (seeded from the batch's earlier cases of its setup); appended to results."""
+def _run_one(c, name, key, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log, pool=None):
+    """One case of _run_all (seeded from the batch's earlier cases of its setup), or an earlier run with the
+    same inputs (pool: reuse_runs); appended to results."""
     from . import optimize as O
+    try:
+        got = find_reusable(c, base_cfg, opt_inputs, lead_inputs, lead_table, st, pool) if pool else None
+    except Exception as e:                           # noqa: BLE001
+        _say(log, f"[{name}] reuse check FAILED ({type(e).__name__}: {e}); running the case")
+        got = None
+    if got:
+        r = _reused_result(*got, name, log)
+        r['setup_key'] = key
+        results.append(r)
+        return r
     seed_rows = list(base_seed)
     if st['seed_previous'] and not c.get('match'):    # same setup: scenario, rating, cycle, overrides
         for prev in results:
@@ -782,6 +985,7 @@ def launch(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings=None, 
     """Start run_cases in a separate process (survives the notebook kernel); inputs saved to `path`.
     -> (subprocess.Popen, log path)"""
     import subprocess
+    check_cases(cases, opt_inputs)                   # a bad cycle fails here, not hours into the batch
     stamp = time.strftime('%Y%m%d_%H%M%S')
     path = path or os.path.join('opt_runs', f'batch_{stamp}_inputs.json')
     log = os.path.join('opt_runs', f'batch_{stamp}.log')

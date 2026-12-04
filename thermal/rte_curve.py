@@ -42,6 +42,22 @@ def runs_from_log(log):
     return out
 
 
+def names_from_log(log):
+    """{run folder: case name} from a batch log ('[<case>] run folder <path>' lines): a run reused by a later
+    batch is shown under that batch's case name (its setup), not the name it ran under."""
+    out = {}
+    with open(log, encoding='utf-8') as fh:
+        for ln in fh:
+            m = re.search(r'\[(.+?)\] run folder (\S+)', ln)
+            if m:
+                out[m.group(2).strip()] = m.group(1)
+    return out
+
+
+def _case_of(run, inp, names):
+    return (names or {}).get(run) or inp.get('batch_case') or os.path.basename(run)
+
+
 def _setup_label(case):
     return re.sub(r'\s*RTE (?:[\d.]+%|max)', '', case or '').strip()
 
@@ -70,11 +86,12 @@ def load_optimum(run):
     return inp, opt, b
 
 
-def collect(runs):
+def collect(runs, names=None):
     """One dict per run: setup, case, rte_target, RTE, capex_total, capex0, capex_per_kW, capex_per_kWh,
     status (trim status, or 'screening' when the run has no optimum.json), N_ps, N_h, layout, P_rated_MW,
     duration_hr, run. Maximum-RTE runs (objective.mode 'max_rte'): rte_target None, status 'max RTE' (the
-    right end of the setup's curve). Other runs, and runs without a feasible design, are skipped."""
+    right end of the setup's curve). Other runs, and runs without a feasible design, are skipped. names:
+    {run: case name} (names_from_log) instead of the name each run ran under."""
     from . import optimize as O
     out = []
     for run in runs:
@@ -85,7 +102,7 @@ def collect(runs):
         max_rte = O.objective_mode(opt) == 'max_rte'
         P = float(opt.get('P_rated') or 0.0)
         dur = float(opt.get('duration_hr') or 0.0)
-        case = inp.get('batch_case') or os.path.basename(run)
+        case = _case_of(run, inp, names)
         out.append(dict(setup=_setup_label(case), case=case, rte_target=None if max_rte else O.rte_floor(opt),
                         RTE=b['RTE'],
                         capex_total=b['capex_total'], capex0=b.get('capex0'),
@@ -97,7 +114,7 @@ def collect(runs):
     return out
 
 
-def fronts(runs):
+def fronts(runs, names=None):
     """The minimum-capex edge of every logged design per setup: the Pareto front (O.pareto: lowest lifetime capex
     for at least that RTE) of all designs of the setup's RTE-target and maximum-RTE runs that met every constraint
     except the RTE target, screening settings. -> {setup: dict(RTE=[...], capex_total=[...], n=designs)}"""
@@ -111,7 +128,7 @@ def fronts(runs):
             inp = json.load(fh)
         if not O.capex_modes(inp.get('opt') or {}):
             continue
-        s = _setup_label(inp.get('batch_case') or os.path.basename(run))
+        s = _setup_label(_case_of(run, inp, names))
         pool.setdefault(s, []).extend(r for r in O.load_log(run) if 'capex_total' in r and r.get('RTE') is not None
                                       and set(r.get('violations') or {}) <= {'rte'})
     out = {}
