@@ -1,22 +1,29 @@
 """
 Batch of optimizer cases: the whole optimizer-notebook pipeline for each case, in a loop.
 
-For every case (cost scenario x electricity price, on top of the notebook's OPT_INPUTS; the plant
-rating per scenario from settings['rated_MW'], else OPT_INPUTS['P_rated']):
-  1. optimizer inputs (O.build_opt)
+For every case (cost scenario x electricity price, or cost scenario x RTE target, on top of the notebook's
+OPT_INPUTS; the plant rating per scenario from settings['rated_MW'], else OPT_INPUTS['P_rated']):
+  1. optimizer inputs (O.build_opt); case overrides (cycle, charge, duration, overrides) on top of the scenario
   2. heater lead table for the case's costs and price (heater_leads.build_lead_table; cached in
-     opt_runs/_lead_tables by an input hash, copied into the run folder)
-  3. differential evolution (O.run_de), logged to opt_runs/<time>_p<price>_<scenario>[_layout]/;
-     optionally seeded from earlier runs and from the batch's earlier cases of the same scenario
+     opt_runs/_lead_tables by an input hash, copied into the run folder); an RTE-target case: with the
+     loss-weight axis (heater_leads.LEAD_W_GRID) and no electricity price
+  3. differential evolution (O.run_de), logged to opt_runs/<time>_p<price>_<scenario>[_layout]/ (an RTE-target
+     case: <time>_rte<target x 1000>_<scenario>...); optionally seeded from earlier runs and from the batch's
+     earlier cases of the same setup (scenario, rating, cycle, overrides: every price / RTE target)
   4. results: best designs, Pareto / capex figure, variable scatter, cell-flux band of the optimum
-  5. detailed-settings check of the top n_verify designs
+  5. detailed-settings check of the top n_verify designs; an RTE-target case then the RTE trim
+     (thermal/rte_target.py): the optimum brought to RTE in [target, target + rte_tol] at detailed settings.
+     An RTE target no design reaches (optimizer stopped after nofeas_gens generations): the setup's higher
+     targets are skipped and a maximum-RTE case of the setup runs instead (objective.mode 'max_rte': its
+     optimum = the checked top design with the highest detailed RTE; the right end of the capex vs RTE curve)
   6. full charge-hold-discharge cycle of the optimum at detailed settings (+ layout, time-series and
      loss figures); then, with run_2D_thermal_distribution, the 2-D plan-view conduction of that cycle
      (thermal/plan2d.py)
   7. full lead optimization of the optimum's heater leads (heater_leads.lead_for_design)
   8. run report (report.write_report) in the run folder
 Each step after the optimizer run is guarded: a failure is logged and the case goes on to the
-report with what it has; the batch goes on to the next case.
+report with what it has; the batch goes on to the next case. At the end: a summary table in the log and the
+batch summary report (thermal/batch_report.py, opt_runs/batch_<time>_summary.docx).
 
 Use from the notebook (cell opt_batch: run_cases(...)), or as a separate process that does not
 depend on the notebook kernel:
@@ -48,6 +55,21 @@ SETTINGS_DEFAULTS = dict(
     cycle_hr=168.0,               # full-cycle check: cycle length [h]
     detailed_fidelity=None,       # fidelity of the verify and full-cycle steps; None = O.DETAILED
     run_cycle=True, run_lead_detail=True, run_verify=True,
+    # RTE-target cases (objective.mode 'min_capex'): trim the optimum to RTE in [target, target + rte_tol] at
+    # detailed settings (thermal/rte_target.py); trim_n_line detailed evaluations per line-search round
+    run_rte_trim=True, trim_n_line=10,
+    # RTE-target cases: stop the optimizer after nofeas_gens generations without a design that reaches the
+    # target (0 = off); the setup's later cases with a target at or above it are then skipped, and with
+    # run_max_rte a maximum-RTE run of the setup (objective.mode 'max_rte', case RTE 'max') gives the right
+    # end of its capex vs RTE curve (once per setup)
+    nofeas_gens=6, run_max_rte=True,
+    # maximum-RTE case's result: the max_rte_n_cand cheapest logged designs within max_rte_window (0.002 = 0.2
+    # point) of the highest RTE found, plus the checked top designs, re-run at detailed settings; the best by the
+    # case's objective (RTE with a very weak capex weight, $1000M per point) wins
+    max_rte_window=0.002, max_rte_n_cand=6,
+    # batch summary report at the end (thermal/batch_report.py): opt_runs/batch_<time>_summary.docx with the capex
+    # vs RTE plot, the case outcomes and the optimal designs side by side
+    batch_report=True,
     # 2-D plan-view conduction of the optimum's full cycle (thermal/plan2d.py; needs run_cycle): ~5-10 s
     # per cavity orientation (the layout's and 45 deg away)
     run_2D_thermal_distribution=True,
@@ -61,9 +83,40 @@ SETTINGS_DEFAULTS = dict(
 )
 
 
-def case_name(scenario, price, P_rated=None, match=None):
-    return (f"{scenario or 'inputs'} " + (f"{P_rated / 1e6:g} MW " if P_rated else '') + f"${price:g}/MWh"
+SETUP_KEYS = ('cycle_hr', 'charge_hr', 'duration_hr', 'overrides', 'tag')
+
+
+def _setup_text(setup):
+    """' 72 h cycle 20 h charge 10 h discharge [tag]' for a case's setup keys (empty for none)."""
+    setup = setup or {}
+    out = ''
+    if setup.get('cycle_hr'):
+        out += f" {float(setup['cycle_hr']):g} h cycle"
+    if setup.get('charge_hr'):
+        out += f" {float(setup['charge_hr']):g} h charge"
+    if setup.get('duration_hr'):
+        out += f" {float(setup['duration_hr']):g} h discharge"
+    if setup.get('tag'):
+        out += f" [{setup['tag']}]"
+    elif setup.get('overrides'):
+        out += ' [overrides]'
+    return out
+
+
+def case_name(scenario, price, P_rated=None, match=None, rte_target=None, setup=None):
+    """Case label: '<scenario> <MW> MW $<price>/MWh' or, an RTE-target case, '<scenario> <MW> MW RTE <t>%',
+    '<scenario> <MW> MW RTE max' (maximum-RTE case), then the setup (cycle, charge, discharge hours, [tag]) and
+    the matched source."""
+    rte = (None if rte_target is None else 'RTE max' if is_max(rte_target) else f"RTE {float(rte_target) * 100:g}%")
+    return (f"{scenario or 'inputs'} " + (f"{P_rated / 1e6:g} MW " if P_rated else '')
+            + (rte or f"${price:g}/MWh")
+            + _setup_text(setup)
             + (f" matched to {os.path.basename(os.path.normpath(match))}" if match else ''))
+
+
+def is_max(rte_target):
+    """True for the maximum-RTE case's rte_target ('max')."""
+    return isinstance(rte_target, str) and rte_target.strip().lower() == 'max'
 
 
 def as_case(c):
@@ -72,17 +125,68 @@ def as_case(c):
     case built from that run's optimum, thermal/matched.py), free_vars (matched case: the design variables
     still searched, default matched.FREE_VARS), heater_voltage (matched case: 'source' = the source's
     supply voltage, same heater element, default; 'case' = the case's scenario voltage), compare (run folder whose optimum the matched case's
-    report compares against, e.g. the Pilot optimization)."""
+    report compares against, e.g. the Pilot optimization).
+    RTE-target cases (objective.mode 'min_capex': minimum lifetime capex at net RTE >= rte_target; no price):
+      rte_target   net RTE target, a fraction (0.30 = 30%); 0 = the cheapest design, no target; 'max' = the
+                   highest RTE the setup reaches (objective.mode 'max_rte'; lifetime capex reported). The batch
+                   adds it by itself after the first target of a setup that no design reaches (run_max_rte)
+    Setup keys (any case; on top of the cost scenario, so they win over it):
+      cycle_hr     cycle length [h] (cycles_per_year = 8760 / cycle_hr, and the full-cycle check)
+      charge_hr    design charge time [h]
+      duration_hr  discharge duration at the rated power [h]
+      overrides    dict merged into the optimizer inputs after the scenario, e.g.
+                   {'costs': {'cell_per_cm2': 0.5}, 'cells': {'efficiency': 0.50}}
+      tag          short label for the case name and run folder, e.g. 'cell0.5' (recommended with overrides)"""
     if isinstance(c, dict):
-        return dict(c)
+        c = dict(c)
+        c.setdefault('price', None)
+        return c
     scenario, price = c
     return dict(scenario=scenario, price=float(price))
+
+
+def case_setup(c):
+    """The setup keys of a case (dict)."""
+    return {k: c[k] for k in SETUP_KEYS if c.get(k) not in (None, '', {})}
 
 
 def case_label(c, opt_inputs, settings=None):
     c = as_case(c)
     P = float(c['P_rated_MW']) * 1e6 if c.get('P_rated_MW') else case_P_rated(c['scenario'], opt_inputs, settings)
-    return case_name(c['scenario'], c['price'], P, c.get('match'))
+    return case_name(c['scenario'], c['price'], P, c.get('match'), c.get('rte_target'), case_setup(c))
+
+
+def setup_key(c, opt_inputs, settings=None):
+    """Cases with the same key share a setup (scenario, rating, cycle, overrides; any price or RTE target):
+    the batch seeds a case from its earlier cases of the same key."""
+    c = as_case(c)
+    P = float(c['P_rated_MW']) * 1e6 if c.get('P_rated_MW') else case_P_rated(c['scenario'], opt_inputs, settings)
+    return json.dumps(dict(scenario=str(c['scenario']).lower(), P=P, match=c.get('match'), **case_setup(c)),
+                      sort_keys=True, default=str)
+
+
+def case_inputs(opt_inputs, scenario, price, P_rated, rte_target=None, setup=None):
+    """Optimizer inputs of a case: opt_inputs with the rating, cost scenario, price, the RTE target
+    (objective mode 'min_capex') and the setup keys (as overrides, applied after the scenario)."""
+    from . import optimize as O
+    eco = {'cost_scenario': scenario}
+    if price is not None:
+        eco['elec_price'] = float(price)
+    inputs = O.merge(opt_inputs, {'P_rated': P_rated, 'economics': eco})
+    if is_max(rte_target):
+        inputs = O.merge(inputs, {'objective': {'mode': 'max_rte', 'rte_target': None}})
+    elif rte_target is not None:
+        inputs = O.merge(inputs, {'objective': {'mode': 'min_capex', 'rte_target': float(rte_target)}})
+    setup = setup or {}
+    ov = O.merge(inputs.get('overrides') or {}, setup.get('overrides') or {})
+    if setup.get('cycle_hr'):
+        ov = O.merge(ov, {'economics': {'cycles_per_year': 8760.0 / float(setup['cycle_hr'])}})
+    for k in ('charge_hr', 'duration_hr'):
+        if setup.get(k):
+            ov[k] = float(setup[k])
+    if ov:
+        inputs = O.merge(inputs, {'overrides': ov})
+    return inputs
 
 
 def case_P_rated(scenario, opt_inputs, settings=None):
@@ -101,13 +205,23 @@ def _say(log, *a):
             fh.write(time.strftime('%H:%M:%S ') + msg + '\n')
 
 
-def _run_dir(opt):
+def _run_dir(opt, setup=None):
+    """opt_runs/<time>_p<price> (or _rte<target x 1000>)_<scenario>_<MW>MW[_layout][_cyc<h>h...][_tag][_matched]"""
     from . import optimize as O
     p = opt['layout']['pattern']
-    return os.path.join('opt_runs', time.strftime('%Y%m%d_%H%M%S') + f"_p{opt['economics']['elec_price']:.0f}"
+    setup = setup or {}
+    mode = O.objective_mode(opt)
+    head = (f"_rte{O.rte_floor(opt) * 1000:.0f}" if mode == 'min_capex' else '_rtemax' if mode == 'max_rte'
+            else f"_p{opt['economics']['elec_price']:.0f}")
+    tail = ''.join(f"_{k[:3]}{float(setup[k]):g}h" for k in ('cycle_hr', 'charge_hr', 'duration_hr') if setup.get(k))
+    tag = str(setup.get('tag') or '').strip()
+    if tag:
+        tail += '_' + ''.join(ch if ch.isalnum() or ch in '.-' else '-' for ch in tag)
+    return os.path.join('opt_runs', time.strftime('%Y%m%d_%H%M%S') + head
                         + (f"_{O.scenario_name(opt)}" if O.scenario_name(opt) else '')
                         + f"_{opt['P_rated'] / 1e6:g}MW"
                         + ('' if p == 'checkerboard' else '_' + (p if isinstance(p, str) else '-'.join(p)))
+                        + tail
                         + (f"_{O.pinned(opt)['label']}" if O.pinned(opt) else ''))
 
 
@@ -125,7 +239,9 @@ def _figures(figs, opt, rows, best, base_cfg, say):
                       label='feasible except RTE floor')
         ax[0].plot([r['RTE'] * 100 for r in front], [r['capex_total'] / 1e6 for r in front], 'o-', c='C3', ms=4,
                    label='Pareto front')
-        ax[0].axvline(opt['objective']['rte_min'] * 100, c='k', ls=':', lw=.8, label='this run RTE floor')
+        if O.rte_floor(opt) > 0 or O.objective_mode(opt) != 'max_rte':
+            ax[0].axvline(O.rte_floor(opt) * 100, c='k', ls=':', lw=.8,
+                          label='this run RTE target' if O.objective_mode(opt) == 'min_capex' else 'this run RTE floor')
     ax[0].set_xlabel('net round-trip efficiency [%]'); ax[0].set_ylabel('lifetime capex [$M]')
     ax[0].grid(alpha=.3); ax[0].legend(fontsize=8); ax[0].set_title('Capex vs efficiency')
     if best:
@@ -136,16 +252,18 @@ def _figures(figs, opt, rows, best, base_cfg, say):
         ax[1].barh(list(parts), np.array(list(parts.values())) / 1e6)
         ax[1].set_xlabel('$M incl. soft costs'); ax[1].invert_yaxis(); ax[1].grid(alpha=.3, axis='x')
         ax[1].set_title(f"Best: capex \\${b['capex_total']/1e6:,.1f}M, RTE {b['RTE']*100:.1f}% "
-                        f"(+ energy lost \\${b['loss_cost']/1e6:,.1f}M)")
+                        + (f"(energy lost {b.get('E_lost_life_MWh', float('nan')):,.0f} MWh over the life)"
+                           if O.capex_modes(opt) else f"(+ energy lost \\${b['loss_cost']/1e6:,.1f}M)"))
     plt.tight_layout()
     figs.keep('pareto_and_capex', 'Left: lifetime capex vs net round-trip efficiency of every feasible design, with '
                                   'the Pareto front. Right: capex breakdown of the optimum (incl. soft costs).', fig=fig)
     plt.close(fig)
     if ok:
         keys = ['liner_side', 'ps_side', 'L', 'H_block', 'avg_flux', 'shade_thickness', 't_side', 't_top',
-                'L_bot', 'T_max_C', 'T_min_C', 'swing']
+                'L_bot', 'T_max_C', 'T_min_C', 'swing'] + (['lead_w'] if any('lead_w' in r['design'] for r in ok) else [])
         fig, axs = plt.subplots(3, 5, figsize=(19, 10))
-        v = np.array([r['lifetime_cost'] for r in ok]) / 1e6
+        v = np.array([O.obj_cost(r) for r in ok]) / 1e6
+        ylab = 'lifetime capex [$M]' if O.capex_modes(opt) else 'capex + energy lost [$M]'
         e = np.array([r['RTE'] for r in ok]) * 100
         sc = None
         for a, k in zip(axs.flat, keys):
@@ -155,9 +273,9 @@ def _figures(figs, opt, rows, best, base_cfg, say):
             a.axis('off')
         fig.colorbar(sc, ax=axs.flat[-1], label='net RTE [%]')
         for a in axs[:, 0]:
-            a.set_ylabel('capex + energy lost [$M]')
+            a.set_ylabel(ylab)
         plt.tight_layout()
-        figs.keep('variable_scatter', 'Objective (lifetime capex + energy lost) of every feasible design vs each '
+        figs.keep('variable_scatter', f"Objective ({ylab.split(' [')[0]}) of every feasible design vs each "
                                       'optimized variable and the sizing outputs T_min and swing; color = net RTE. A '
                                       'tight lower edge means the variable matters; a flat one means it does not.', fig=fig)
         plt.close(fig)
@@ -185,13 +303,87 @@ def _figures(figs, opt, rows, best, base_cfg, say):
         plt.close(fig)
 
 
+# maximum-RTE case: variables whose bound side raises RTE (linear fit over the top-RTE designs of the NOAK 25 MW
+# runs of 2026-12-01: lower flux, longer sticks, deeper bottom stack, thicker insulation; heater leads at the
+# lowest-loss end); the corner design is one member of the first population, the search does the rest
+RTE_CORNER = {'avg_flux': 'min', 'L': 'max', 'L_bot': 'max', 't_side': 'max', 't_top': 'max', 'lead_w': 'max'}
+
+
+def rte_corner(seed_rows, opt):
+    """The highest-RTE seed design (feasible apart from its RTE floor) with the RTE_CORNER variables at their
+    RTE side of this run's bounds (pinned ones kept). -> x (this run's design vector) or None"""
+    import numpy as np
+    from . import optimize as O
+    ok = [r for r in seed_rows or [] if r.get('design') and r.get('RTE') is not None
+          and set(r.get('violations') or {}) <= {'rte'}]
+    if not ok:
+        return None
+    top = max(ok, key=lambda r: r['RTE'])
+    try:
+        x = O.encode(top['design'], opt)
+    except (KeyError, TypeError, ValueError):
+        return None
+    b = np.array(O.var_bounds(opt), float)
+    x = np.clip(x, b[:, 0], b[:, 1])
+    names = [v[0] for v in O.design_vars(opt)]
+    for k, side in RTE_CORNER.items():
+        if k in names:
+            i = names.index(k)
+            x[i] = b[i, 0] if side == 'min' else b[i, 1]
+    integ = O.var_integrality(opt)
+    x[integ] = np.round(x[integ])
+    return x
+
+
+def near_max_pick(rows, verified, base_cfg, opt, window=0.002, n_cand=6, fidelity=None, workers=8, say=print):
+    """Maximum-RTE case's optimum at detailed settings: candidates = the n_cand cheapest logged designs within
+    window (0.002 = 0.2 point) of the highest RTE found (screening) and the checked top designs (verified); all at
+    detailed settings (in parallel); the best by the case's objective (O.obj_rank: RTE with a very weak capex
+    weight) wins, so a design a hair below the top but far cheaper beats the very top. -> the chosen detailed
+    result (with x, x_names, trim_status 'max RTE', fidelity, max_rte_found / max_rte_capex: the highest
+    detailed RTE among the candidates and its capex) or None"""
+    from . import optimize as O
+    from . import rte_target as RT
+    feas = [r for r in rows if r.get('feasible') and r.get('RTE') is not None]
+    if not feas:
+        return None
+    hi = max(r['RTE'] for r in feas)
+    done = [rv for _, rv in verified or []]
+    seen = {json.dumps(rv.get('design'), sort_keys=True, default=str) for rv in done}
+    new = []
+    for r in sorted([r for r in feas if r['RTE'] >= hi - window], key=lambda r: r['capex_total']):
+        k = json.dumps(r['design'], sort_keys=True, default=str)
+        if k not in seen:
+            seen.add(k)
+            new.append(r['design'])
+        if len(new) >= n_cand:
+            break
+    if not done:                                     # no verify step: the highest-RTE design too
+        new.append(max(feas, key=lambda r: r['RTE'])['design'])
+    done += RT._eval_many(new, base_cfg, opt, fidelity or O.DETAILED, workers)
+    det = [r for r in done if r.get('feasible') and r.get('RTE') is not None]
+    if not det:
+        say("maximum-RTE pick: no candidate feasible at detailed settings")
+        return None
+    top = max(det, key=lambda r: r['RTE'])
+    pick = min(det, key=O.obj_rank)
+    say(f"maximum-RTE pick (detailed settings, {len(det)} candidates within {window * 100:.1f} point of the top "
+        f"{hi * 100:.2f}% at screening): RTE {pick['RTE'] * 100:.2f}%, lifetime capex ${pick['capex_total'] / 1e6:,.2f}M; "
+        f"highest RTE {top['RTE'] * 100:.2f}% at ${top['capex_total'] / 1e6:,.2f}M")
+    return dict(pick, x=[float(v) for v in O.encode(pick['design'], opt)], x_names=[v[0] for v in O.design_vars(opt)],
+                trim_status='max RTE', fidelity='detailed', max_rte_found=top['RTE'], max_rte_capex=top['capex_total'])
+
+
 def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, settings=None, seed_rows=None,
-             log=None, P_rated=None, match=None, free_vars=None, compare=None, heater_voltage=None):
+             log=None, P_rated=None, match=None, free_vars=None, compare=None, heater_voltage=None,
+             rte_target=None, setup=None):
     """One case of the batch (see the module docstring). P_rated [W]: overrides settings['rated_MW'].
     match: run folder: a matched case (thermal/matched.py): the plant built from that run's optimum (its
     design except free_vars, its sizing, heater and layout pinned), free_vars searched by the optimizer;
-    compare: a run folder whose optimum the report sets beside it.
-    -> dict(log_dir, report, best, error per step)"""
+    compare: a run folder whose optimum the report sets beside it. rte_target: an RTE-target case (minimum
+    lifetime capex at net RTE >= rte_target; price None); 'max': the maximum-RTE case. setup: the case's setup
+    keys (as_case). -> dict(log_dir, report, best, error per step, no_feasible (an RTE-target case that no
+    design reached))"""
     import matplotlib
     import matplotlib.pyplot as plt
     from . import optimize as O
@@ -199,10 +391,12 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
     from . import report as R
     st = dict(SETTINGS_DEFAULTS, **(settings or {}))
     P_rated = float(P_rated) if P_rated else case_P_rated(scenario, opt_inputs, st)
-    name = case_name(scenario, price, P_rated, match)
+    setup = dict(setup or {})
+    if setup.get('cycle_hr'):                        # the full-cycle check runs the case's cycle
+        st['cycle_hr'] = float(setup['cycle_hr'])
+    name = case_name(scenario, price, P_rated, match, rte_target, setup)
     out = dict(case=name, errors={})
-    inputs = O.merge(opt_inputs, {'P_rated': P_rated,
-                                  'economics': {'cost_scenario': scenario, 'elec_price': float(price)}})
+    inputs = case_inputs(opt_inputs, scenario, price, P_rated, rte_target, setup)
     t_case = time.perf_counter()
 
     def step(label, fn):
@@ -243,15 +437,34 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
 
     # 1-2. inputs and heater lead table
     opt = O.build_opt(inputs)
+    min_capex = O.objective_mode(opt) == 'min_capex'
+    max_rte = O.objective_mode(opt) == 'max_rte'
+    no_price = O.capex_modes(opt)                    # min_capex or max_rte: no electricity price
+    if min_capex:
+        _say(log, f"[{name}] objective: minimum lifetime capex at net RTE >= {O.rte_floor(opt) * 100:.2f}% "
+                  f"(trimmed to +{opt['objective']['rte_tol'] * 100:.2f} at detailed settings)")
+    if max_rte:
+        _say(log, f"[{name}] objective: maximum net RTE with a very weak capex weight "
+                  f"(${1 / O.MAX_RTE_CAPEX_W / 1e6:,.0f}M = 1 point of RTE)")
     if st['use_lead_table']:
+        lt_set = dict(lead_table or {})
+        if no_price and not lt_set.get('w'):         # the leads' capex vs loss range: no electricity price
+            lt_set['w'] = list(HL.LEAD_W_GRID)
+        lead_table = lt_set
         lt = step('lead table', lambda: HL.build_lead_table(base_cfg, inputs, lead_inputs, lead_table,
                                                             force=st['rebuild_lead_table']))
         if lt is None:
             return out
+        if no_price:                                 # lead_w spans the table's weights (within any narrower bounds)
+            lo_w, hi_w = next((v[1], v[2]) for v in O.design_vars(opt) if v[0] == 'lead_w')
+            w_ax = [float(w) for w in lt.data['grid']['w']]
+            opt = O.with_lead_w(opt, max(lo_w, min(w_ax)), min(hi_w, max(w_ax)))
     else:
         lt = None
         opt = O.merge(opt, {'leads': {'table': None}})
-    log_dir = _run_dir(opt)
+        if no_price:                                 # leads not modeled: lead_w has no effect, pinned
+            opt = O.with_lead_w(opt, 0.0, 0.0)
+    log_dir = _run_dir(opt, setup)
     os.makedirs(log_dir, exist_ok=True)
     out['log_dir'] = log_dir
     if matched:
@@ -272,10 +485,12 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
         gen[0] += 1
         rows = O.load_log(log_dir)
         feas = [r for r in rows if r.get('feasible')]
-        b = min(feas, key=lambda r: r['lifetime_cost']) if feas else None
+        b = min(feas, key=O.obj_rank) if feas else None
         g = info.get('gain')
         _say(log, f"[{name}] gen {gen[0]:3d} {(time.perf_counter() - t_run) / 60:6.1f} min {len(rows)} designs  best "
-             + (f"${b['lifetime_cost'] / 1e6:,.2f}M (RTE {b['RTE'] * 100:.1f}%, {b.get('layout')})" if b else 'none feasible')
+             + ('none feasible' if b is None else
+                f"RTE {b['RTE'] * 100:.2f}% (${O.obj_cost(b) / 1e6:,.2f}M, {b.get('layout')})" if max_rte else
+                f"${O.obj_cost(b) / 1e6:,.2f}M (RTE {b['RTE'] * 100:.2f}%, {b.get('layout')})")
              + f"  diversity {info['diversity']:.3f}"
              + (f"  gain/{st['stall_gens']} gen {g * 100:.2f}%" if g is not None else '')
              + f"  convergence {convergence:.3f}")
@@ -284,12 +499,18 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
 
     d0 = O.design_from_cfg(base_cfg)                 # None: the optimizer YAML holds no design
     x0 = O.encode(d0, opt) if d0 else None
+    if max_rte and seed_rows:                        # maximum-RTE case: a corner design in the first population
+        x0 = rte_corner(seed_rows, opt)
+        if x0 is not None:
+            _say(log, f"[{name}] seeded with the highest-RTE seed design pushed to the RTE side of its bounds "
+                      f"({', '.join(f'{k} {s}' for k, s in RTE_CORNER.items())})")
     de = step('optimizer', lambda: O.run_de(base_cfg, opt, log_dir, maxiter=st['maxiter'], popsize=st['popsize'],
                                              workers=st['workers'], seed=st['seed'], x0=x0, callback=cb,
                                              seed_rows=seed_rows or None, stall_gens=st['stall_gens'],
-                                             stall_tol=st['stall_tol'], min_gen=st['min_gen']))
+                                             stall_tol=st['stall_tol'], min_gen=st['min_gen'],
+                                             nofeas_gens=st.get('nofeas_gens', 0) if min_capex else 0))
     with open(os.path.join(log_dir, 'inputs.json'), 'w') as fh:
-        json.dump(dict(opt=opt, base_yaml=st['yaml_path'], batch_case=name,
+        json.dump(dict(opt=opt, base_yaml=st['yaml_path'], batch_case=name, case_setup=setup, rte_target=rte_target,
                        de=dict(fun=None if de is None else float(de.fun),
                                x=[] if de is None else [float(v) for v in de.x],
                                nit=None if de is None else int(de.nit),
@@ -304,13 +525,19 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
     # 4. results and figures
     rows = O.load_log(log_dir)
     ok = [r for r in rows if r.get('feasible')]
-    best = sorted(ok, key=lambda r: r['lifetime_cost'])[:10]
+    best = sorted(ok, key=O.obj_rank)[:10]
     _say(log, f"[{name}] {len(rows)} designs, {len(ok)} feasible, {sum('error' in r for r in rows)} failed")
     if not best:
         out['errors']['results'] = 'no feasible design'
+        if min_capex:                                # the target is out of reach for this setup
+            top = max((r for r in rows if r.get('RTE') is not None and set(r.get('violations') or {}) <= {'rte'}),
+                      key=lambda r: r['RTE'], default=None)
+            out['no_feasible'] = dict(target=O.rte_floor(opt), max_RTE=top['RTE'] if top else None)
+            _say(log, f"[{name}] no design reaches RTE {O.rte_floor(opt) * 100:.2f}%"
+                 + (f" (highest {top['RTE'] * 100:.2f}% among designs that meet every other constraint)" if top else ''))
         return out
     for p, v in O.layout_bests(rows).items():
-        _say(log, f"[{name}]   {p:13s} ${v['lifetime_cost'] / 1e6:8.2f}M  RTE {v['RTE'] * 100:5.2f}%  "
+        _say(log, f"[{name}]   {p:13s} ${v['obj_cost'] / 1e6:8.2f}M  RTE {v['RTE'] * 100:5.2f}%  "
                   f"{v['N_ps']} sticks + {v['N_h']} heaters")
     figs = R.FigureStore()
     step('results figures', lambda: _figures(figs, opt, rows, best, base_cfg, lambda *a: _say(log, *a)))
@@ -322,6 +549,29 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
             for r in best[:st['n_verify']]:
                 verified.append((r, O.evaluate(r['design'], base_cfg, opt, fidelity=st['detailed_fidelity'] or O.DETAILED)))
         step('detailed check of the top designs', verify)
+
+    # 5b. RTE trim (RTE-target cases): the optimum at detailed settings within [target, target + rte_tol]
+    trim = None
+    if min_capex and st.get('run_rte_trim', True):
+        from . import rte_target as RT
+        b_det = verified[0][1] if verified and verified[0][0] is best[0] else None
+        trim = step('RTE trim (detailed)', lambda: RT.trim(
+            rows, best[0], base_cfg, opt, log_dir=log_dir, fidelity=st['detailed_fidelity'] or O.DETAILED,
+            workers=st['workers'], n_line=st.get('trim_n_line', 10), best_det=b_det,
+            say=lambda m: _say(log, f"[{name}] {m}")))
+        if trim and trim.get('row'):
+            best = [trim['row']] + best              # the trimmed design is the optimum from here on
+    # 5c. maximum-RTE case: the best of the near-top designs by the case's objective, at detailed settings
+    if max_rte:
+        pick = step('maximum-RTE pick (detailed)', lambda: near_max_pick(
+            rows, verified, base_cfg, opt, window=st.get('max_rte_window', 0.002), n_cand=st.get('max_rte_n_cand', 6),
+            fidelity=st['detailed_fidelity'] or O.DETAILED, workers=st['workers'],
+            say=lambda m: _say(log, f"[{name}] {m}")))
+        if pick:
+            best = [pick] + best
+    if no_price:                                     # the optimum for thermal/rte_curve.py
+        with open(os.path.join(log_dir, 'optimum.json'), 'w') as fh:
+            json.dump(O._jsonable(dict(best[0], trim_status=best[0].get('trim_status') or 'screening')), fh, default=str)
 
     # 6. full cycle of the optimum
     cy = None
@@ -394,15 +644,19 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
             run=dict(RUN_DE=True, WORKERS=st['workers'], POPSIZE=st['popsize'], MAXITER=st['maxiter'], SEED=st['seed'],
                      BATCH_CASE=name),
             de=de, verified=verified or None, cycle=cy, plan2d=plan2d, lead_detail=lead_detail, lead_inputs=lead_inputs,
-            matched=matched, plant2d=plant2d,
+            matched=matched, plant2d=plant2d, trim=trim,
             lead_table_settings=lead_table, yaml_path=st['yaml_path'], notebook=st['notebook']))
     out['report'] = step('report', report)
     b = best[0]
-    out['best'] = dict(lifetime_cost=b['lifetime_cost'], capex0=b['capex0'], RTE=b['RTE'], N_ps=b['N_ps'],
-                       N_h=b.get('N_h'), layout=b.get('layout'), RTE_cycle=getattr(cy, 'RTE', None))
-    _say(log, f"[{name}] case done in {(time.perf_counter() - t_case) / 3600:.2f} h: best ${b['lifetime_cost'] / 1e6:,.2f}M, "
-              f"RTE {b['RTE'] * 100:.1f}%, {b['N_ps']} sticks + {b.get('N_h')} heaters ({b.get('layout')}); report "
-              f"{out.get('report')}")
+    out['best'] = dict(lifetime_cost=b['lifetime_cost'], obj_cost=O.obj_cost(b), capex_total=b['capex_total'],
+                       capex0=b['capex0'], RTE=b['RTE'], N_ps=b['N_ps'],
+                       N_h=b.get('N_h'), layout=b.get('layout'), RTE_cycle=getattr(cy, 'RTE', None),
+                       rte_target=O.rte_floor(opt) if min_capex else None, trim_status=b.get('trim_status'),
+                       mode=O.objective_mode(opt))
+    _say(log, f"[{name}] case done in {(time.perf_counter() - t_case) / 3600:.2f} h: best ${O.obj_cost(b) / 1e6:,.2f}M "
+              f"({'lifetime capex' if no_price else 'capex + energy lost'}), "
+              f"RTE {b['RTE'] * 100:.2f}%" + (f" ({b['trim_status']})" if b.get('trim_status') else '')
+              + f", {b['N_ps']} sticks + {b.get('N_h')} heaters ({b.get('layout')}); report {out.get('report')}")
     return out
 
 
@@ -426,6 +680,12 @@ def run_cases(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings=Non
     finally:
         _keep_awake(False)
     _summary(results, t0, log)
+    if st.get('batch_report', True):                 # batch summary report next to the log
+        try:
+            from . import batch_report as BR
+            _say(log, f"batch summary report {BR.write_batch_report(log)}")
+        except Exception as e:                       # noqa: BLE001
+            _say(log, f"batch summary report FAILED: {type(e).__name__}: {e}\n{traceback.format_exc(limit=4)}")
     return results
 
 
@@ -443,40 +703,79 @@ def _keep_awake(on):
 
 
 def _run_all(cases, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log):
-    from . import optimize as O
+    """The cases in order. An RTE-target case that no design reaches caps its setup: the setup's later
+    cases with a target at or above it are skipped, and (run_max_rte) a maximum-RTE case of the setup runs
+    right after it (once per setup, also when the list holds one)."""
+    capped, maxed = {}, set()                        # setup key -> lowest unreachable target; max-RTE done
     for k, c in enumerate(cases, 1):
         c = as_case(c)
         name = case_label(c, opt_inputs, st)
+        key = setup_key(c, opt_inputs, st)
+        rt = c.get('rte_target')
         _say(log, f"=== case {k}/{len(cases)}: {name} ===")
-        seed_rows = list(base_seed)
-        if st['seed_previous'] and not c.get('match'):    # same scenario (and so the same rating)
-            for prev in results:
-                if prev.get('log_dir') and ' matched to ' not in prev['case'] \
-                        and prev['case'].rsplit(' $', 1)[0] == name.rsplit(' $', 1)[0]:
-                    seed_rows += O.load_log(prev['log_dir'])
-        try:
-            results.append(run_case(c['scenario'], c['price'], base_cfg, opt_inputs, lead_inputs, lead_table, st,
-                                    seed_rows=seed_rows, log=log,
-                                    P_rated=float(c['P_rated_MW']) * 1e6 if c.get('P_rated_MW') else None,
-                                    match=c.get('match'), free_vars=c.get('free_vars'), compare=c.get('compare'),
-                                    heater_voltage=c.get('heater_voltage')))
-        except Exception as e:                       # noqa: BLE001
-            _say(log, f"case {name} FAILED: {type(e).__name__}: {e}\n{traceback.format_exc()}")
-            results.append(dict(case=name, errors={'case': repr(e)}))
+        if rt is not None and not is_max(rt) and key in capped and float(rt) >= capped[key]:
+            why = f"no design of this setup reached RTE {capped[key] * 100:g}%"
+            _say(log, f"[{name}] skipped: {why}")
+            results.append(dict(case=name, setup_key=key, skipped=True, errors={'skipped': why}))
+            continue
+        if is_max(rt) and key in maxed:
+            _say(log, f"[{name}] skipped: the setup's maximum-RTE case already ran")
+            results.append(dict(case=name, setup_key=key, skipped=True, errors={'skipped': 'maximum RTE already run'}))
+            continue
+        r = _run_one(c, name, key, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log)
+        if is_max(rt):
+            maxed.add(key)
+        if r.get('no_feasible') and rt is not None and not is_max(rt):
+            capped[key] = min(capped.get(key, float('inf')), float(rt))
+            if st.get('run_max_rte', True) and key not in maxed:
+                cm = dict(c, rte_target='max')
+                nm = case_label(cm, opt_inputs, st)
+                _say(log, f"=== case {k}/{len(cases)} (added): {nm}: the highest RTE of the setup ===")
+                _run_one(cm, nm, key, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log)
+                maxed.add(key)
+
+
+def _run_one(c, name, key, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed, results, log):
+    """One case of _run_all (seeded from the batch's earlier cases of its setup); appended to results."""
+    from . import optimize as O
+    seed_rows = list(base_seed)
+    if st['seed_previous'] and not c.get('match'):    # same setup: scenario, rating, cycle, overrides
+        for prev in results:
+            if prev.get('log_dir') and prev.get('setup_key') == key:
+                seed_rows += O.load_log(prev['log_dir'])
+    try:
+        r = run_case(c['scenario'], c.get('price'), base_cfg, opt_inputs, lead_inputs, lead_table, st,
+                     seed_rows=seed_rows, log=log,
+                     P_rated=float(c['P_rated_MW']) * 1e6 if c.get('P_rated_MW') else None,
+                     match=c.get('match'), free_vars=c.get('free_vars'), compare=c.get('compare'),
+                     heater_voltage=c.get('heater_voltage'), rte_target=c.get('rte_target'),
+                     setup=case_setup(c))
+    except Exception as e:                           # noqa: BLE001
+        _say(log, f"case {name} FAILED: {type(e).__name__}: {e}\n{traceback.format_exc()}")
+        r = dict(case=name, errors={'case': repr(e)})
+    r['setup_key'] = key
+    results.append(r)
+    return r
 
 
 def _summary(results, t0, log):
     _say(log, f"\nbatch done in {(time.perf_counter() - t0) / 3600:.1f} h")
-    _say(log, f"{'case':28s} {'objective':>11s} {'capex':>9s} {'RTE':>7s} {'cycle RTE':>10s}  plant / run folder")
+    _say(log, f"{'case':28s} {'objective':>11s} {'capex':>9s} {'RTE':>7s} {'cycle RTE':>10s}  plant / run folder"
+              "  (objective: capex + energy lost, or lifetime capex for RTE-target and maximum-RTE cases; "
+              "capex = initial)")
     for r in results:
         b = r.get('best')
         if b:
-            _say(log, f"{r['case']:28s} ${b['lifetime_cost'] / 1e6:9.2f}M ${b['capex0'] / 1e6:7.2f}M {b['RTE'] * 100:6.2f}% "
+            _say(log, f"{r['case']:28s} ${b.get('obj_cost', b['lifetime_cost']) / 1e6:9.2f}M ${b['capex0'] / 1e6:7.2f}M {b['RTE'] * 100:6.2f}% "
                       + (f"{b['RTE_cycle'] * 100:9.2f}%" if b.get('RTE_cycle') else f"{'-':>10s}")
                       + f"  {b['N_ps']} + {b['N_h']} {b['layout']}  {r.get('log_dir')}"
                       + (f"  (failed steps: {', '.join(r['errors'])})" if r.get('errors') else ''))
+        elif r.get('skipped'):
+            _say(log, f"{r['case']:28s} skipped ({r['errors'].get('skipped')})")
         else:
-            _say(log, f"{r['case']:28s} no result ({r.get('errors')})")
+            nf = r.get('no_feasible') or {}
+            _say(log, f"{r['case']:28s} no result ({r.get('errors')})"
+                 + (f"; highest RTE reached {nf['max_RTE'] * 100:.2f}%" if nf.get('max_RTE') is not None else ''))
 
 
 def launch(cases, base_cfg, opt_inputs, lead_inputs, lead_table, settings=None, path=None):

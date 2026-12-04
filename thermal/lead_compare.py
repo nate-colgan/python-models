@@ -49,7 +49,7 @@ def load_run(run_dir, rank=0):
     feasible design."""
     from . import optimize as O
     from .build import load_config
-    rows = sorted((r for r in O.load_log(run_dir) if r.get('feasible')), key=lambda r: r['lifetime_cost'])
+    rows = sorted((r for r in O.load_log(run_dir) if r.get('feasible')), key=O.obj_rank)
     if not rows:
         raise ValueError(f"no feasible design in {run_dir}")
     p = os.path.join(run_dir, 'report_inputs.json')

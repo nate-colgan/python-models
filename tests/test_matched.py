@@ -54,6 +54,29 @@ def test_diversity_of_free_population():
     assert np.isclose(d_full, d_free * free.sum() / len(free))   # pinned columns add zero spread
 
 
+def test_seeded_population_with_pinned_variable(tmp_path):
+    """Seeded runs with a pinned variable (e.g. shade_8th 24..24): population sized on the free variables,
+    the pinned value held, seeds outside the bounds clipped onto them, warm-start distances over the free ones."""
+    dv = [list(v) for v in O.DESIGN_VARS]
+    for v in dv:
+        if v[0] == 'shade_8th':
+            v[1] = v[2] = 24
+    opt = O.build_opt({'design_vars': dv})
+    b = np.array(O.var_bounds(opt))
+    i_sh, i_L = O.VAR_NAMES.index('shade_8th'), O.VAR_NAMES.index('L')
+    seed_x = (b[:, 0] + b[:, 1]) / 2
+    seed_x[i_sh] = 16                                     # a seed run at another shade thickness
+    seed_x[i_L] = b[i_L, 1] + 1.0                         # and outside this run's bounds
+    rows = [dict(feasible=True, lifetime_cost=1.0, design=O.decode(seed_x, opt), sizing_converged=True,
+                 swing=500.0, volume_factor=1.0)]
+    X = O.seed_population(opt, 10, rows)
+    assert X.shape == (10 * (len(b) - 1), len(b))
+    assert np.all(X[:, i_sh] == 24) and np.all(X[:, i_L] <= b[i_L, 1] + 1e-12)
+    assert O.write_warm_seed(opt, str(tmp_path), rows) == 1
+    u = O._unit(seed_x, opt)
+    assert u[i_sh] == 0.0                                 # the pinned variable is not part of the distance
+
+
 def test_matched_case_names_and_report_file():
     c = dict(scenario='Pilot', price=250.0, P_rated_MW=1, match='opt_runs/20261201_120921_p250_noak_25MW_all')
     assert B.as_case(('NOAK', 250)) == dict(scenario='NOAK', price=250.0)

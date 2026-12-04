@@ -1095,13 +1095,17 @@ def lead_for_design(cfg, opt, row, lead_inputs=None, table=None, lt=None, verbos
     interpolated values at this design and their error against the full optimization.
     -> dict(ctx, res (best lead), tried {zones: result}, losses, table (interpolated per lead, or
     None), err {total, energy_cost, capex, E_cycle_kWh: table / full - 1})"""
+    w = (row.get('design') or {}).get('lead_w')
+    if w is not None:                                # min_capex mode: the design's loss weight, not a price
+        from . import optimize as O
+        opt = O.merge(opt, {'economics': {'elec_price': float(w)}})
     ctx, tab = design_lead_context(cfg, opt, row, lead_inputs, table)
     best, tried = optimize_with_skips(ctx, tab['cooled'], zones=tab['zones'], verbose=verbose)
     out = dict(ctx=ctx, res=best, tried=tried, losses=losses(ctx, best) if best.get('ok') else None,
                table=None, err=None, settings=dict(zones=tab['zones'], cooled=tab['cooled'],
                                                     idle_break_after=tab['idle_break_after']))
     if lt is not None and best.get('ok'):
-        tv = lt(ctx['I'], ctx['L'], ctx['T_max'] - C2K)
+        tv = lt(ctx['I'], ctx['L'], ctx['T_max'] - C2K, w=w)
         full = dict(total=best['total'], energy_cost=best['energy_cost'], capex=best['capex'],
                     E_cycle_kWh=out['losses']['E_cycle_kWh'])
         out.update(table=tv, err={k: tv[k] / v - 1 for k, v in full.items() if v})
@@ -1132,7 +1136,13 @@ TABLE_DEFAULTS = {
                                                      #   None -> opt sizing.swing_guess
     'I_ref_kA': 9.0,                                 # d_bounds of the lead inputs apply at this current;
                                                      #   scaled with sqrt(I / I_ref) (optimal diameters ~ sqrt(I))
+    # loss-weight axis [$/MWh] (the optimizer's min_capex mode): None = no axis, one lead per point at the run's
+    # elec_price; a list = one lead per weight w (lead capex + w x lifetime lead energy lost), i.e. the range from
+    # the cheapest lossy lead (w = 0) to low-loss ones, picked per design by the lead_w design variable
+    'w': None,
 }
+# the loss-weight grid the batch uses in min_capex mode (the lead_w design variable spans it)
+LEAD_W_GRID = [0.0, 25.0, 50.0, 100.0, 200.0, 400.0]
 # per-lead quantities stored per point (W, $); the interpolator returns them at the asked current
 TABLE_KEYS = ('total', 'capex', 'energy_cost', 'material', 'joints', 'Q_J_charge', 'drain_charge',
               'drain_idle', 'Q_rej_charge', 'Q_rej_idle', 'P_rej_peak', 'E_cycle_kWh')
@@ -1141,9 +1151,11 @@ TABLE_KEYS = ('total', 'capex', 'energy_cost', 'material', 'joints', 'Q_J_charge
 def _table_point(args):
     """One table point (module level: runs in a worker process)."""
     import warnings
-    cfg, opt, li, tab, I_kA, t_top, T_max_C = args
+    cfg, opt, li, tab, I_kA, t_top, T_max_C, w = args
     warnings.simplefilter('ignore')
     from . import optimize as O
+    if w is not None:                                # loss weight in place of the electricity price
+        opt = O.merge(opt, {'economics': {'elec_price': float(w)}})
     s = math.sqrt(I_kA / tab['I_ref_kA'])
     dlo, dhi = li.get('d_bounds', LEAD_DEFAULTS['d_bounds'])
     swing = tab['swing'] or O.merge(O.OPT_DEFAULTS, opt)['sizing']['swing_guess']
@@ -1154,7 +1166,7 @@ def _table_point(args):
                       'd_bounds': (dlo * s, dhi * s)})
     ctx = lead_context(cfg, opt, pt)
     best, tried = optimize_with_skips(ctx, tab['cooled'], zones=tab['zones'], verbose=False)
-    row = dict(I_kA=I_kA, t_top=t_top, T_max_C=T_max_C, ok=bool(best.get('ok')),
+    row = dict(I_kA=I_kA, t_top=t_top, T_max_C=T_max_C, w=w, ok=bool(best.get('ok')),
                feasible=bool(best.get('feasible')), zones=best['lead']['mats'], lens=best['lead']['lens'],
                d=best['lead']['d'], tried={' / '.join(z): r.get('total') for z, r in tried.items()})
     if best.get('ok'):
@@ -1175,9 +1187,12 @@ def _table_key(cfg, opt, li, tab):
     import json
     from . import optimize as O
     o = O.apply_scenario(O.merge(O.OPT_DEFAULTS, opt or {}))
+    eco = dict(o['economics'])
+    if tab.get('w'):                                 # loss-weight axis: the electricity price is not used
+        eco.pop('elec_price', None)
     dep = dict(li={k: v for k, v in li.items() if k not in ('design', 'P_heater', 'L', 'T_ins_hot', 'T_idle',
                                                             'zones', 'idle_break_after')},
-               eco=o['economics'], costs=o['costs'], par=o['parasitics'], charge_hr=o.get('charge_hr'),
+               eco=eco, costs=o['costs'], par=o['parasitics'], charge_hr=o.get('charge_hr'),
                duration_hr=o.get('duration_hr'), sizing=o['sizing'], tab=tab,
                heater=dict({k: cfg['heater'].get(k) for k in ('max_temperature', 'density')},
                            voltage=O.supply_voltage(cfg, o)),
@@ -1212,7 +1227,8 @@ def build_lead_table(cfg, opt, lead_inputs=None, table=None, workers=None, cache
         if verbose:
             print(f"lead table: loaded {path}")
         return LeadTable(json.load(open(path)), path)
-    pts = [(cfg, opt, li, tab, I, t, T) for I in tab['I_kA'] for t in tab['t_top'] for T in tab['T_max_C']]
+    ws = [float(w) for w in tab['w']] if tab.get('w') else [None]
+    pts = [(cfg, opt, li, tab, I, t, T, w) for w in ws for I in tab['I_kA'] for t in tab['t_top'] for T in tab['T_max_C']]
     workers = workers or min(len(pts), max(1, (os.cpu_count() or 2) - 2))
     if verbose:
         print(f"lead table: {len(pts)} lead optimizations on {workers} workers ...", flush=True)
@@ -1220,11 +1236,15 @@ def build_lead_table(cfg, opt, lead_inputs=None, table=None, workers=None, cache
     with ProcessPoolExecutor(workers) as ex:
         rows = list(ex.map(_table_point, pts))
     n_l = max(int(li.get('n_leads') or 1), 1)
-    data = dict(key=key, grid=dict(I_kA=tab['I_kA'], t_top=tab['t_top'], T_max_C=tab['T_max_C']), table=tab,
+    grid = dict(I_kA=tab['I_kA'], t_top=tab['t_top'], T_max_C=tab['T_max_C'])
+    if tab.get('w'):
+        grid['w'] = ws
+    data = dict(key=key, grid=grid, table=tab,
                 # fixed $ per lead (before soft costs) of a water-cooled last zone: not per ampere, so kept
                 # out of the interpolated keys and added per lead by the optimizer
                 cooling_per_lead=(float(li.get('cooling_cost_per_heater') or 0.0) / n_l if tab['cooled'] else 0.0),
-                scenario=O.scenario_name(opt), elec_price=opt['economics']['elec_price'], rows=rows,
+                scenario=O.scenario_name(opt), elec_price=None if tab.get('w') else opt['economics']['elec_price'],
+                rows=rows,
                 wall_min=(time.perf_counter() - t0) / 60)
     if path:
         os.makedirs(cache_dir, exist_ok=True)
@@ -1237,58 +1257,82 @@ def build_lead_table(cfg, opt, lead_inputs=None, table=None, workers=None, cache
 
 
 class LeadTable:
-    """Interpolates a lead table: lt(I [A], t_top [m], T_max_C) -> dict of per-lead quantities
+    """Interpolates a lead table: lt(I [A], t_top [m], T_max_C, w=None) -> dict of per-lead quantities
     (TABLE_KEYS: lifetime $ total / capex / energy_cost, material and joint $ before soft costs,
     loss powers [W]: Q_J_charge, drain_charge, drain_idle, Q_rej_charge, Q_rej_idle, P_rej_peak;
     E_cycle_kWh). Linear in (t_top, T_max) and, per ampere, in I; inputs outside the grid are
-    clamped (per-ampere values held flat)."""
+    clamped (per-ampere values held flat). A table with a loss-weight axis (grid['w']) is also linear in w
+    and needs w (the design's lead_w); total / energy_cost are then at that weight, not at a price."""
 
     def __init__(self, data, path=None):
         from scipy.interpolate import RegularGridInterpolator
         self.data, self.path = data, path
         g = data['grid']
+        self.has_w = bool(g.get('w'))
         self.axes = [np.asarray(g['I_kA'], float), np.asarray(g['t_top'], float), np.asarray(g['T_max_C'], float)]
-        idx = {(r['I_kA'], r['t_top'], r['T_max_C']): r for r in data['rows']}
+        ws = [float(w) for w in g['w']] if self.has_w else [None]
+        if self.has_w:
+            self.axes.append(np.asarray(ws, float))
+        idx = {(r['I_kA'], r['t_top'], r['T_max_C'], r.get('w') if self.has_w else None): r for r in data['rows']}
         self.missing = [k for k, r in idx.items() if not r.get('ok')]
         self._f = {}
         for key in TABLE_KEYS:
-            v = np.empty([len(a) for a in self.axes])
+            v = np.empty([len(a) for a in self.axes[:3]] + [len(ws)])
             for i, I in enumerate(g['I_kA']):
                 for j, t in enumerate(g['t_top']):
                     for k, T in enumerate(g['T_max_C']):
-                        r = idx[(I, t, T)]
-                        v[i, j, k] = r[key] / I if r.get('ok') else np.nan
+                        for q, w in enumerate(ws):
+                            r = idx[(I, t, T, w)]
+                            v[i, j, k, q] = r[key] / I if r.get('ok') else np.nan
             if len(self.axes[0]) == 1:               # one current: per-A values held flat in I
                 v = np.concatenate([v, v]); ax0 = np.array([self.axes[0][0], self.axes[0][0] + 1.0])
             else:
                 ax0 = self.axes[0]
-            self._f[key] = RegularGridInterpolator((ax0, self.axes[1], self.axes[2]), v)
+            if self.has_w:
+                self._f[key] = RegularGridInterpolator((ax0, self.axes[1], self.axes[2], self.axes[3]), v)
+            else:
+                self._f[key] = RegularGridInterpolator((ax0, self.axes[1], self.axes[2]), v[..., 0])
         self._ax0 = ax0
 
-    def __call__(self, I, t_top, T_max_C):
+    def __call__(self, I, t_top, T_max_C, w=None):
         I_kA = float(I) / 1e3
         p = [float(np.clip(I_kA, self._ax0[0], self._ax0[-1])),
              float(np.clip(t_top, self.axes[1][0], self.axes[1][-1])),
              float(np.clip(T_max_C, self.axes[2][0], self.axes[2][-1]))]
+        clamped = (p[0] != I_kA and len(self.axes[0]) > 1) or p[1] != t_top or p[2] != T_max_C
+        if self.has_w:
+            if w is None:
+                raise ValueError("this lead table has a loss-weight axis: give w (the design's lead_w)")
+            p.append(float(np.clip(w, self.axes[3][0], self.axes[3][-1])))
+            clamped = clamped or p[3] != w
         out = {key: float(f(p)[0]) * I_kA for key, f in self._f.items()}
-        out.update(I_kA=I_kA, clamped=(p[0] != I_kA and len(self.axes[0]) > 1) or p[1] != t_top or p[2] != T_max_C)
+        out.update(I_kA=I_kA, clamped=clamped, w=p[3] if self.has_w else None)
         return out
 
     def summary(self):
         """Text table: lifetime $/kA and energy lost per cycle per kA on the grid."""
         g = self.data['grid']
-        rows = {(r['I_kA'], r['t_top'], r['T_max_C']): r for r in self.data['rows']}
-        L = [f"Lead table {self.data['key']} (scenario {self.data['scenario'] or 'none'}, "
-             f"{self.data['elec_price']:g} $/MWh): lifetime $ per kA per lead; kWh lost per cycle per kA"]
-        for I in g['I_kA']:
-            L.append(f"  I = {I:g} kA      " + ''.join(f"T_max {T:>6.0f} C   " for T in g['T_max_C']))
-            for t in g['t_top']:
-                cells = []
-                for T in g['T_max_C']:
-                    r = rows[(I, t, T)]
-                    cells.append(f"{r['total'] / I:7,.0f} {r['E_cycle_kWh'] / I:5.1f}{'*' if not r['feasible'] else ' '} "
-                                 if r.get('ok') else f"{'--':>14s} ")
-                L.append(f"  t_top {t:4.1f} m     " + ''.join(f"{c:<17s}" for c in cells))
+        rows = {(r['I_kA'], r['t_top'], r['T_max_C'], r.get('w') if self.has_w else None): r for r in self.data['rows']}
+        ws = [float(w) for w in g['w']] if self.has_w else [None]
+        if self.has_w:
+            wl = ', '.join(f"{w:g}" for w in ws)
+            L = [f"Lead table {self.data['key']} (scenario {self.data['scenario'] or 'none'}, loss weights "
+                 f"{wl} $/MWh): lead capex $ per kA per lead; kWh lost per cycle per kA"]
+        else:
+            L = [f"Lead table {self.data['key']} (scenario {self.data['scenario'] or 'none'}, "
+                 f"{self.data['elec_price']:g} $/MWh): lifetime $ per kA per lead; kWh lost per cycle per kA"]
+        for w in ws:
+            for I in g['I_kA']:
+                L.append((f"  w = {w:g} $/MWh, " if w is not None else '  ') + f"I = {I:g} kA      "
+                         + ''.join(f"T_max {T:>6.0f} C   " for T in g['T_max_C']))
+                for t in g['t_top']:
+                    cells = []
+                    for T in g['T_max_C']:
+                        r = rows[(I, t, T, w)]
+                        val = r.get('capex') if w is not None else r.get('total')
+                        cells.append(f"{val / I:7,.0f} {r['E_cycle_kWh'] / I:5.1f}{'*' if not r['feasible'] else ' '} "
+                                     if r.get('ok') else f"{'--':>14s} ")
+                    L.append(f"  t_top {t:4.1f} m     " + ''.join(f"{c:<17s}" for c in cells))
         if any(not r['feasible'] for r in self.data['rows']):
             L.append("  * over a temperature limit")
         return '\n'.join(L)

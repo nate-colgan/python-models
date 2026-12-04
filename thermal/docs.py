@@ -33,7 +33,7 @@ def run_example(base_cfg, opt, log_dir, verbose=False):
     ok = [r for r in rows if r.get('feasible')]
     if not ok:
         raise ValueError(f"no feasible design in {log_dir}")
-    top = min(ok, key=lambda r: r['lifetime_cost'])
+    top = min(ok, key=O.obj_rank)
     o = O.merge(opt, {'fidelity': O.DETAILED})
     d = dict(top['design'], T_min_guess_C=top['T_min_C'])
     cfg = O.design_cfg(base_cfg, d, o)
@@ -41,7 +41,8 @@ def run_example(base_cfg, opt, log_dir, verbose=False):
     cy = run_cycle(cfg, opt=o, cycle_hr=8760.0 / o['economics']['cycles_per_year'], charge_hr=o['charge_hr'],
                    resize_block=True, size_heater_cavity=True, verbose=verbose,
                    resize_kw=dict(tol_T=sz['tol_T'], tol_t=sz['tol_t'], max_iter=sz['max_iter'],
-                                  T_min_floor=o['geometry']['T_min_floor_C'] + C2K))
+                                  T_min_floor=o['geometry']['T_min_floor_C'] + C2K),
+                   lead_w=d.get('lead_w'))
     return top, cy
 
 

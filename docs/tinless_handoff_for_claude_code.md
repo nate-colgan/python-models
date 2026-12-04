@@ -16,6 +16,20 @@ materials). Section 12 has what's needed for that.
 
 Treat everything marked as Nate's decision as settled unless he reopens it.
 
+**Update 2026-12-03: new main approach, minimum capex at an RTE target.**
+- **The approach:** instead of minimizing capex + priced energy losses, give a net RTE target and minimize lifetime capex, one run per target, then plot capex vs RTE per setup (cell cost / efficiency, cycle time, rating / duration). The full description is in `docs/model_guide_for_claude.md` §11.
+- **How to run it:** batch cases like `dict(scenario='NOAK', P_rated_MW=25, rte_target=0.44)`, with optional `cycle_hr`, `charge_hr`, `duration_hr`, `overrides` and `tag`. Plot the results with the `[opt_rte_curve]` cell.
+- **No electricity price:** none is used anywhere in the design. The heater leads come from a lead table with a loss-weight axis and the design variable `lead_w`.
+- **The trim:** the optimum is trimmed to RTE within +0.1 point of the target at detailed settings (`thermal/rte_target.py`).
+- **The old approach:** it is still the default mode; git tag `pre-rte-target` is the code before this change.
+- **Sensitivity work:** the sensitivity study (section 12) is paused, at Nate's request.
+- **Bounds:** the design-variable bounds changed in `[opt_inputs]`:
+  - liner 0.15–0.40 m;
+  - L 4–6 m;
+  - flux 3–15 W/cm²;
+  - L_bot 2–5 m;
+  - shade thickness pinned at 3 in.
+
 ---
 
 ## 0. First things on the tower (read before running anything)
@@ -502,7 +516,13 @@ Every step after the DE is guarded: a failure is logged, and the case still writ
   - DE about 1.8 min per generation for one pattern, about 2.5 min for 'all';
   - 20–40 generations;
   - verify + cycle + leads + report about 40 min.
-- **Limitation for the material study:** a case can only vary scenario × price × rating today. The physics (`base_cfg`) is the same for every case. See §12.3.
+- **RTE-target cases (2026-12-03):**
+  - Cases can be dicts with `rte_target` (minimum lifetime capex at that net RTE; no price).
+  - Setup keys: `cycle_hr`, `charge_hr`, `duration_hr`, `overrides` (applied after the cost scenario) and `tag`.
+  - After the verify step, step 5b trims the optimum into [target, target + 0.1 point] at detailed settings (`run_rte_trim`, `trim_n_line`) and saves it as `optimum.json`.
+  - Cases of the same setup seed each other.
+  - See `docs/model_guide_for_claude.md` §11.
+- **Limitation for the material study:** a case can vary scenario × price (or RTE target) × rating, plus optimizer inputs through `overrides`. The physics (`base_cfg`) is the same for every case. See §12.3.
 
 ### 10.3 Run folder contents
 `opt_runs/<YYYYMMDD_HHMMSS>_p<price>_<scenario>_<MW>MW[_all|_hex6...]/` holds:

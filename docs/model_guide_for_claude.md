@@ -72,7 +72,7 @@ are °C. Energies in the optimizer records are MWh per cycle (`*_MWh`) or kWh pe
 4. **Graphite wall check.** The minimum web between neighboring cavities must be at least 0.30 m.
 5. **Tank.** `tank_system` sized on the clean stick's discharge-average AC power: N_ps = ceil(P_rated / P_stick_AC).
 6. **Lifetime-average wear.** A second discharge at twice the lifetime-mean degradation (`lifetime_mean_D`). Performance is the average of the clean and worn runs, which is the exact average over every cycle of the life for performance that is linear in wear.
-7. **Energy per cycle, RTE and capex.** Objective = lifetime capex + electricity price × energy lost over the life.
+7. **Energy per cycle, RTE and capex.** Objective = lifetime capex + electricity price × energy lost over the life (default mode `lifetime_cost`), or lifetime capex alone at an RTE target (mode `min_capex`, §11). Every record carries `obj_cost`, the cost it is ranked by.
 
 `OPT_DEFAULTS` holds everything that is not physics (economics, costs, limits, fidelity). The
 notebook's `OPT_INPUTS` overrides it. Physics inputs come from the YAML.
@@ -109,7 +109,7 @@ popsize 10 (100 designs per generation), 25 generations. A full run is about 330
 ## 4. Decisions and their reasons (settled unless Nate reopens them)
 
 **Objective and accounting**
-- Minimize lifetime capex + `elec_price` × (AC in − net AC out) × cycles × life.
+- Default mode (`objective.mode: lifetime_cost`): minimize lifetime capex + `elec_price` × (AC in − net AC out) × cycles × life. The other mode, `min_capex` (§11), is Nate's main approach from 2026-12-03 on.
   - One price is used for charge and discharge. Its only job is to put a dollar value on efficiency.
   - Runs have used $75/MWh and $150/MWh; the run folder suffix `_p75` / `_p150` records which.
   - Capex is reported separately, without the electricity term.
@@ -413,3 +413,80 @@ optimizer variable; the door and penetration losses.
 | RGF | Rigid graphite felt |
 | CFC | Carbon-fiber-reinforced carbon |
 | Thermax | Tank insulation material (side, top and bottom stack; k(T) in `properties.thermax_tcx`) |
+
+## 11. RTE-target mode: minimum capex at an RTE target (2026-12-03)
+
+Nate's approach from 2026-12-03 on: give a target net RTE and minimize lifetime capex, then plot capex vs RTE
+for different setups (cell cost / efficiency, cycle time, rating / discharge duration). Customers care about
+capex vs RTE, and the electricity price is not known, so **nothing in this mode depends on `elec_price`**. The
+old objective is still the default; the git tag `pre-rte-target` (commit 44e3350b) is the optimizer before
+this mode.
+
+- **Inputs.**
+  - `objective: {mode: 'min_capex', rte_target: 0.30, rte_tol: 0.001}`.
+  - Objective = `capex_total` (initial + cell replacements + cleanings, with soft costs).
+  - Net RTE < `rte_target` is a constraint violation ('rte').
+  - `rte_tol` 0.001 = 0.1 percentage point (Nate: "don't want it off by >0.1%").
+- **Heater leads without a price.**
+  - Each lead-table point used to hold the lead minimizing capex + `elec_price` × lifetime losses.
+  - In this mode the table gets a fourth axis, the loss weight w (`heater_leads.LEAD_W_GRID` = 0, 25, 50, 100, 200, 400 $/MWh). Each w gives one lead, from the cheapest lossy one to low-loss ones.
+  - The optional design variable `lead_w` (`optimize.LEAD_W_VAR`, added by `build_opt`) picks each design's lead along that range, so the leads are the cheapest that meet the target together with the rest of the plant.
+  - The table build is about 6× the time (cached per setup).
+  - Above w = 400 the leads barely improve: one point lost 332 → 325 kWh per cycle from 400 to 1600.
+  - The lead-detail step re-optimizes the optimum's real lead at its own w.
+  - Without a lead table `lead_w` is pinned at 0.
+- **RTE trim** (`thermal/rte_target.py`, batch step 5b).
+  - The optimizer searches at screening settings, which differ from detailed by about 0.1 point of RTE, and it stops on a capex stall. So the best design is re-run at detailed settings.
+  - If cheaper designs in the log missed only the RTE target (the target limits the design), a parallel line search (2 rounds × `trim_n_line` points) toward the nearest such design, or toward a design ≥ 2 × tol above the target when the best falls below it at detailed settings, brings RTE into [target, target + tol].
+  - Statuses:
+    - 'in band';
+    - 'not limiting' (the cheapest design already beats the target);
+    - 'cheaper above band';
+    - 'not reached';
+    - 'failed'.
+  - The chosen design becomes `best[0]` for the cycle, leads and report, and is saved as `optimum.json` in the run folder.
+- **Batch cases** (`thermal/batch.py`).
+  - Example: `dict(scenario='NOAK', P_rated_MW=25, rte_target=0.44)`; price not needed.
+  - Setup keys for any case: `cycle_hr` (sets cycles_per_year and the full-cycle check), `charge_hr`, `duration_hr`, `overrides` (dict merged after the cost scenario, so it wins over it), and `tag`.
+  - Overrides work through `opt['overrides']`, which `apply_scenario` applies last.
+  - Cases with the same setup seed each other (`setup_key`); run the targets in increasing order. Target 0 = the cheapest design.
+  - Run folders: `<time>_rte440_noak_25MW[_layout][_cyc72h][_tag]`. Reports: `report_NOAK_25MW_rte440_<date>.docx`.
+- **Curves:** notebook cell `[opt_rte_curve]` and `thermal/rte_curve.py`.
+  - The cell collects run folders (a batch log, a list, or every `opt_runs/*_rte*`) and groups them by setup.
+  - It plots lifetime capex (or initial capex, $/kW, $/kWh) vs RTE, one line per setup. Filled markers: the target limits the design. Hollow: not limiting.
+  - It writes a CSV.
+- **Checks (2026-12-03).**
+  - The default mode reproduces the tagged code exactly: the same objective for a logged NOAK design, to all digits.
+  - Smoke test of one NOAK design: lead_w 0 → 200 $/MWh triples the lead capex ($2.5k → $7.0k per lead), cuts lead losses 60 → 38 MWh per cycle, +0.38 point RTE, +$0.7M plant capex.
+- **Bounds (notebook `[opt_inputs]`, 2026-12-03).**
+  - liner_side 0.15–0.40 m;
+  - L 4–6 m;
+  - avg_flux 3–15 W/cm²;
+  - L_bot 2–5 m;
+  - shade thickness pinned at 3 in (`shade_8th` 24..24): the cost was flat across 1–6 in in every run.
+  - Earlier NOAK optima sat on the old lower bounds of liner (0.2 m) and flux (5 W/cm²).
+  - Pinned variables are left out of the search, the population size and the warm-start distance. A seeded run with a pinned variable used to crash in `seed_population`; fixed.
+- **First curve (batch_20261203_144440: NOAK 25 MW, 55% cells, 50 h charge and discharge, 168 h cycle).**
+  - RTE 40%: $88.2M lifetime capex (in band).
+  - RTE 42%: $91.9M (in band).
+  - RTE 44%: $103.0M at 44.21% ('cheaper above band': the run stalled at 20 generations, not fully converged).
+  - 46, 48 and 50%: no feasible design. The highest RTE of about 9,800 designs was 45.4%.
+  - The highest-RTE designs sit near the bounds: L ≈ 6 (max 6), t_side ≈ 2.9 (max 3), L_bot ≈ 4.5–4.9 (max 5), avg_flux ≈ 3.8 (min 3). The ceiling may be partly set by the bounds.
+  - The unreachable targets cost about 1 h each.
+- **Out-of-reach targets and the maximum-RTE end point (2026-12-04, Nate's request).**
+  - Third objective mode `max_rte`: maximize net RTE; every other constraint is kept and there is no RTE floor.
+  - Lifetime capex only breaks near-ties: `optimize.MAX_RTE_CAPEX_W` = 1e-9 per $, so $10M = 0.01 point.
+  - Ranking goes through `O.obj_rank` (= `obj_cost` in the other modes). `obj_cost` stays the lifetime capex, so every $ display stays honest.
+  - The lead table and `lead_w` are handled as in `min_capex` (`O.capex_modes`).
+  - Batch: an RTE-target case stops after `nofeas_gens` (6) generations with no feasible design (`StallStop.nofeas_gens`). The setup's later cases with a target at or above it are skipped. With `run_max_rte` (default True), a maximum-RTE case of the setup (`rte_target='max'`, folder `_rtemax`, report `..._rtemax_<date>`) runs right after the failed case, once per setup, seeded from the setup's runs.
+  - Its optimum is the checked top design (verify step) with the highest RTE at detailed settings, saved as `optimum.json` with trim_status 'max RTE'.
+  - `[opt_rte_curve]` plots it as a diamond at the right end of the setup's line.
+  - **Purpose and pick (2026-12-04, Nate):** the max-RTE case shows where a setup's curve ends: the maximum feasible RTE. The capex weight is deliberately very weak (`MAX_RTE_CAPEX_W` = 1e-9 per $, $1000M per point); it only keeps the end point off a design that is hugely more expensive than one a hair below it, which would mislead readers. It is NOT an elbow finder (Nate: don't look for the curve's elbow here). After the search, `batch.near_max_pick` re-runs at detailed settings the `max_rte_n_cand` (6) cheapest logged designs within `max_rte_window` (0.002 = 0.2 point) of the highest screening RTE, plus the verify step's top designs, and keeps the best by that same objective. The highest RTE among them and its capex are kept (`max_rte_found`, `max_rte_capex`) and shown in the reports.
+  - **Minimum-capex edge on the plot:** `rte_curve.fronts(runs)` = Pareto front of every logged design (feasible apart from the RTE target, screening) per setup, drawn as a thin step line (`plot(..., fronts=)`); in `[opt_rte_curve]` (`RTE_CURVE_FRONT`) and the batch summary.
+  - **Corner seed:** `batch.rte_corner` puts the highest-RTE seed design with flux at its minimum and L, L_bot, t_side, t_top and lead_w at their maxima into the first population (`RTE_CORNER`, from a linear fit over the top-RTE designs of the 2026-12-01 NOAK runs). It is one member; the search does the rest. RTE is not monotonic in every variable (T_max, liner, stick fraction, block height), so there is no corner-only shortcut.
+  - **Shade thickness stays pinned at 3 in:** in the 2026-12-01 NOAK 25 MW run with it free (4,214 designs), the top 2% by RTE used 2.4–4.4 in (median 3.25), and over its whole range the linear-fit effect was about +0.2 point.
+- **Batch summary report (2026-12-04, Nate's request):** `thermal/batch_report.py`, written by every batch at its end (`batch_report=True`) as `opt_runs/batch_<time>_summary.docx`, or by cell `[opt_batch_report]` for any log.
+  - It reads the log (the cases in order, run folders, skipped and unreachable cases) and each run's optimum (`rte_curve.load_optimum`).
+  - Contents: an overview (capex range, $M per point of RTE between points, the highest RTE), the capex vs RTE plot (a dashed line at the highest RTE seen when a setup has no maximum-RTE case), a case-outcome table, the optimal designs side by side (results, plant, heater leads, design variables within 3% of a bound), the lifetime capex breakdown side by side, and the setup and bounds.
+  - Last night's batch: every optimum has L at 5.95–5.96 m (max 6), so the bound is flagged.
+

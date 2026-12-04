@@ -58,7 +58,7 @@ def _charge(m, cfg, end_hr, P=None):
 
 
 def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, charge_hr=None, P_tol=0.01,
-              resize_block=False, size_heater_cavity=False, resize_kw=None):
+              resize_block=False, size_heater_cavity=False, resize_kw=None, lead_w=None):
     """Full cycle for the design in `cfg` (a loaded YAML). `opt` overrides
     thermal.optimize.OPT_DEFAULTS (efficiencies, cycles, parasitics); `degradation`
     e.g. {'cell': 0.05, 'bare': 0.005} for a part-worn stick (default clean).
@@ -72,6 +72,7 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
     size_heater_cavity: the optimizer's heater search (needs charge_hr): smallest heater
     power with the cavity at its minimum gap, the cavity growing only if the power cap
     is not enough.
+    lead_w: the design's heater-lead loss weight [$/MWh] (min_capex mode: a lead table with a loss-weight axis).
     -> SimpleNamespace(RTE, ledger, groups, N, times, runs, tank, cfg (as run), ...)"""
     from . import optimize as O
     opt = O.apply_scenario(O.merge(O.OPT_DEFAULTS, opt or {}))     # cost scenario: efficiencies, parasitics
@@ -186,7 +187,7 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
     E_lj = E_ld = E_lr = 0.0
     if lt:
         lead = O.lead_energies(lt, opt, hm.heater.max_power, O.heater_voltage(hm.element, c), float(ct['t_top']),
-                               T_max_C, t_ch, max(cycle_hr * 3600 - t_ch, 0.0), N_h)
+                               T_max_C, t_ch, max(cycle_hr * 3600 - t_ch, 0.0), N_h, w=lead_w)
         E_lj, E_ld, E_lr = lead['E_joule'], lead['E_drain'], lead['E_rej']
     heat_in = (N * E_released + N_h * ch['E_sink'] + E_ch_side + sum(E_hold.values())
                + E_ld)                                                       # heaters -> block

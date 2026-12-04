@@ -28,11 +28,22 @@ valid geometry: powerstick side as a fraction of what fits in the liner, block h
 a fraction between L + min_lower_zone and H_max. T_min and the swing are outputs of the sizing; T_min >=
 T_min_floor_C and swing_min <= swing <= swing_max are constraints.
 
-Objective: minimize lifetime cost = lifetime capex + lifetime cost of the energy lost,
-with one electricity price for charge and discharge (so efficiency is weighted in $).
-Optional floor RTE >= objective.rte_min. `differential_evolution` minimizes
-f = lifetime_cost / 1e6 for feasible designs and f = INFEASIBLE + 1e3 x (sum of
-normalized constraint violations) otherwise.
+Objective (objective.mode):
+  'lifetime_cost' (default): minimize lifetime cost = lifetime capex + lifetime cost of the energy lost,
+      with one electricity price for charge and discharge (so efficiency is weighted in $). Optional
+      floor RTE >= objective.rte_min.
+  'min_capex': minimize lifetime capex subject to net RTE >= objective.rte_target (no electricity price
+      anywhere in the design: the heater leads are picked along the lead table's capex vs loss range by
+      the design variable lead_w, see LEAD_W_VAR). The batch then trims the optimum at detailed settings
+      to RTE within [rte_target, rte_target + rte_tol] (thermal/rte_target.py).
+  'max_rte': maximize net RTE (every other constraint kept, no RTE floor; leads by lead_w as in
+      'min_capex'), with a very weak capex weight (MAX_RTE_CAPEX_W: $1000M per point of RTE) so that a design
+      only a hair below the top but far cheaper wins over the very top. The batch runs it for a setup whose
+      RTE target no design reaches: the right end of its capex vs RTE curve.
+Every result carries obj_cost (lifetime_cost, or capex_total in the 'min_capex' and 'max_rte' modes).
+`differential_evolution` minimizes f = obj_rank(result) (obj_cost / 1e6; 'max_rte': 100 x (1 - RTE) +
+MAX_RTE_CAPEX_W x capex_total) for feasible designs and f = INFEASIBLE + 1e3 x (sum of normalized
+constraint violations) otherwise; best designs are ranked by obj_rank too.
 """
 import contextlib
 import copy
@@ -56,6 +67,8 @@ from . import tank as tk
 C2K = 273.15
 INFEASIBLE = 1e4
 FAILED = 1e5
+OBJECTIVE_MODES = ('lifetime_cost', 'min_capex', 'max_rte')
+MAX_RTE_CAPEX_W = 1e-9           # 'max_rte' mode: weak capex weight [RTE points per $]: $1000M = 1 point
 INCH = 0.0254
 
 # --------------------------------------------------------------------------
@@ -77,7 +90,13 @@ OPT_DEFAULTS = {
         # of these and the notebook inputs; None = the inputs as written
         'cost_scenario': None,
     },
-    'objective': {'rte_min': 0.0},     # optional floor on net RTE (0 = none)
+    # mode 'lifetime_cost': capex + energy lost at elec_price, optional floor rte_min (0 = none).
+    # mode 'min_capex': lifetime capex only, net RTE >= rte_target; the batch trims the optimum to RTE in
+    # [rte_target, rte_target + rte_tol] at detailed settings (rte_tol 0.001 = 0.1 percentage point).
+    # mode 'max_rte': the highest net RTE (a very weak capex weight, MAX_RTE_CAPEX_W); no RTE floor
+    'objective': {'mode': 'lifetime_cost', 'rte_min': 0.0, 'rte_target': None, 'rte_tol': 0.001},
+    # case overrides: applied after the cost scenario (so they win over it), e.g. {'costs': {'cell_per_cm2': 0.5}}
+    'overrides': {},
     # TPV cells: efficiency None = the quadratic fit in the emitter (liner) temperature with the flux derate
     # (properties.panel_efficiency); a number = that flat efficiency (no temperature or flux dependence).
     # Set by the cost scenarios: Pilot and FOAK the fit, NOAK a flat 55% (target). Wear applies in both.
@@ -189,16 +208,24 @@ VAR_NAMES = [v[0] for v in DESIGN_VARS]
 BOUNDS = [(v[1], v[2]) for v in DESIGN_VARS]
 INTEGRALITY = np.array([v[3] for v in DESIGN_VARS])
 OPT_DEFAULTS['design_vars'] = [list(v) for v in DESIGN_VARS]
+# Optional design variable (min_capex and max_rte modes, added by build_opt when not listed): the heater-lead loss weight
+# [$/MWh]. Not an electricity price: each lead-table point holds the leads that minimize lead capex + w x
+# lifetime lead energy lost for a grid of w (heater_leads.LEAD_W_GRID), i.e. the range from the cheapest,
+# lossy lead (w = 0) to low-loss ones; the optimizer picks w with the rest of the design, so the leads
+# are the cheapest that, with the rest of the plant, meet the RTE target.
+LEAD_W_VAR = ('lead_w', 0.0, 400.0, False, 'heater lead loss weight [$/MWh] (lead table capex vs loss range)')
+OPTIONAL_VARS = ('lead_w',)
 
 
 def design_vars(opt):
     """The run's optimized variables: opt['design_vars'] (the notebook inputs cell), else
-    DESIGN_VARS. Names must be exactly VAR_NAMES (any order); bounds can change.
-    -> list of (name, lo, hi, integer, description)."""
+    DESIGN_VARS. Names must be exactly VAR_NAMES (any order) plus optionally OPTIONAL_VARS; bounds can
+    change. -> list of (name, lo, hi, integer, description)."""
     dv = [tuple(v) for v in ((opt or {}).get('design_vars') or DESIGN_VARS)]
     names = [v[0] for v in dv]
-    if sorted(names) != sorted(VAR_NAMES):
-        raise ValueError(f"design_vars must name each of {VAR_NAMES} once, got {names}")
+    if sorted(n for n in names if n not in OPTIONAL_VARS) != sorted(VAR_NAMES) or len(set(names)) != len(names):
+        raise ValueError(f"design_vars must name each of {VAR_NAMES} once (optionally {list(OPTIONAL_VARS)}), "
+                         f"got {names}")
     for name, lo, hi, *_ in dv:
         if not lo <= hi:
             raise ValueError(f"design_vars {name}: lower {lo} must not be above upper {hi}")
@@ -222,6 +249,13 @@ def free_mask(opt):
 def _span(lo, hi):
     """Bound widths for normalizing x (1 for pinned variables)."""
     return np.where(np.asarray(hi) > np.asarray(lo), np.asarray(hi) - np.asarray(lo), 1.0)
+
+
+def _unit(x, opt):
+    """x normalized to this run's bounds (0..1), pinned variables 0: warm-start distances are measured over
+    the searched variables only (a seed run's design at another value of a pinned variable still counts)."""
+    lo, hi = np.array(var_bounds(opt)).T
+    return np.where(free_mask(opt), (np.asarray(x, float) - lo) / _span(lo, hi), 0.0)
 
 
 def pinned(opt):
@@ -274,16 +308,84 @@ def apply_scenario(opt, given=None):
     out = merge(opt, SCENARIOS[sc]) if sc else copy.deepcopy(opt)
     if sc:
         src.update({k: f"scenario {sc.upper()}" for k in _flat(SCENARIOS[sc])})
+    ov = opt.get('overrides') or {}
+    if ov:                                       # case overrides win over the scenario
+        out = merge(out, ov)
+        out['overrides'] = copy.deepcopy(ov)
+        src.update({k: 'case override' for k in _flat(ov)})
     out['_sources'] = src
     return out
 
 
+def objective_mode(opt):
+    """'lifetime_cost' (capex + energy lost), 'min_capex' (lifetime capex at an RTE target) or 'max_rte'
+    (the highest net RTE, capex as a tie-breaker)."""
+    m = str(((opt or {}).get('objective') or {}).get('mode') or 'lifetime_cost').lower()
+    if m not in OBJECTIVE_MODES:
+        raise ValueError(f"objective.mode must be one of {OBJECTIVE_MODES}, not {m!r}")
+    return m
+
+
+def capex_modes(opt):
+    """True for the modes without an electricity price ('min_capex', 'max_rte'): lead table with the
+    loss-weight axis and the lead_w design variable."""
+    return objective_mode(opt) in ('min_capex', 'max_rte')
+
+
+def rte_floor(opt):
+    """The net RTE a design must reach: rte_target (min_capex mode), none (max_rte) or rte_min (0 = none)."""
+    ob = (opt or {}).get('objective') or {}
+    m = objective_mode(opt)
+    if m == 'min_capex':
+        return float(ob.get('rte_target') or 0.0)
+    if m == 'max_rte':
+        return 0.0
+    return float(ob.get('rte_min') or 0.0)
+
+
+def obj_cost(r):
+    """The cost of a design by its run's mode: obj_cost (lifetime cost, or lifetime capex in the min_capex
+    and max_rte modes), lifetime_cost for older records."""
+    v = r.get('obj_cost')
+    return r.get('lifetime_cost') if v is None else v
+
+
+def obj_rank(r):
+    """What designs are ranked by (lower = better) in their run's mode: obj_cost; 'max_rte' records:
+    100 x (1 - RTE) + MAX_RTE_CAPEX_W x lifetime capex (RTE points; $1000M = 1 point), scaled by 1e6 so it
+    sorts like a cost."""
+    if r.get('objective_mode') == 'max_rte' and r.get('RTE') is not None:
+        return 1e6 * (100.0 * (1.0 - r['RTE']) + MAX_RTE_CAPEX_W * float(r.get('capex_total') or 0.0))
+    return obj_cost(r)
+
+
+def with_lead_w(opt, lo=None, hi=None):
+    """opt with the lead_w design variable (LEAD_W_VAR) added if missing, bounds lo / hi if given
+    (lo == hi pins it, e.g. when the heater leads are not modeled)."""
+    dv = [list(v) for v in design_vars(opt)]
+    row = next((v for v in dv if v[0] == 'lead_w'), None)
+    if row is None:
+        row = list(LEAD_W_VAR)
+        dv.append(row)
+    if lo is not None:
+        row[1] = float(lo)
+    if hi is not None:
+        row[2] = float(hi)
+    return merge(opt, {'design_vars': dv})
+
+
 def build_opt(inputs):
     """Optimizer inputs for a run: OPT_DEFAULTS < `inputs` (the notebook inputs cell) < the
-    cost scenario named in inputs['economics']['cost_scenario']. Checks design_vars and the
-    tank_costs keys."""
+    cost scenario named in inputs['economics']['cost_scenario'] < inputs['overrides']. Checks
+    design_vars, the objective and the tank_costs keys; the min_capex and max_rte modes add the lead_w variable."""
     opt = apply_scenario(merge(OPT_DEFAULTS, inputs), given=inputs)
     design_vars(opt)
+    if objective_mode(opt) == 'min_capex':
+        t = (opt.get('objective') or {}).get('rte_target')
+        if t is None or not 0.0 <= float(t) < 1.0:
+            raise ValueError(f"objective.mode 'min_capex' needs objective.rte_target as a fraction (e.g. 0.30), got {t!r}")
+    if capex_modes(opt) and 'lead_w' not in [v[0] for v in design_vars(opt)]:
+        opt = with_lead_w(opt)
     bad = set(opt.get('tank_costs') or {}) - set(tk.TANK_DEFAULTS['costs'])
     if bad:
         raise KeyError(f"tank_costs: unknown keys {sorted(bad)} (see tank.TANK_DEFAULTS['costs'])")
@@ -338,8 +440,11 @@ def decode(x, opt):
     H = L + dz0 + v['H_frac'] * max(g['H_max'] - L - dz0, 0.0)
     flux = float(v['avg_flux'])
     shade_t = int(round(v['shade_8th'])) * INCH / 8
-    return dict(liner_side=liner, ps_side=ps, L=L, H_block=H, avg_flux=flux, shade_thickness=shade_t,
-                t_side=v['t_side'], t_top=v['t_top'], L_bot=v['L_bot'], T_max_C=min(v['T_max_C'], g['T_cap_C']))
+    d = dict(liner_side=liner, ps_side=ps, L=L, H_block=H, avg_flux=flux, shade_thickness=shade_t,
+             t_side=v['t_side'], t_top=v['t_top'], L_bot=v['L_bot'], T_max_C=min(v['T_max_C'], g['T_cap_C']))
+    if 'lead_w' in v:
+        d['lead_w'] = float(v['lead_w'])
+    return d
 
 
 def encode(design, opt):
@@ -353,6 +458,9 @@ def encode(design, opt):
              shade_8th=round(design['shade_thickness'] / (INCH / 8)), t_side=design['t_side'],
              t_top=design['t_top'], L_bot=design.get('L_bot', 2.0), T_max_C=design['T_max_C'])
     dv = design_vars(opt)
+    if any(d[0] == 'lead_w' for d in dv):    # older designs (no lead_w): the middle of its bounds
+        lo_w, hi_w = next((d[1], d[2]) for d in dv if d[0] == 'lead_w')
+        v['lead_w'] = design.get('lead_w', 0.5 * (lo_w + hi_w))
     return np.clip(np.array([v[d[0]] for d in dv], float), [d[1] for d in dv], [d[2] for d in dv])
 
 
@@ -648,11 +756,12 @@ def cycle_setup(base_cfg, row, opt_det):
         s['volume_factor'] = float(p['sizing']['volume_factor'])
         h['max_power'] = float(p['heater']['P_heater'])
         h['area_ratio'] = pinned_area_ratio(p['heater'], h, float(s['block_height']), float(s['T_min']))
-        return cfg, dict(charge_hr=None, resize_block=False, size_heater_cavity=False)
+        return cfg, dict(charge_hr=None, resize_block=False, size_heater_cavity=False, lead_w=d.get('lead_w'))
     sz = opt_det['sizing']
     return cfg, dict(charge_hr=opt_det['charge_hr'], resize_block=True, size_heater_cavity=True,
                      resize_kw=dict(tol_T=sz['tol_T'], tol_t=sz['tol_t'], max_iter=sz['max_iter'],
-                                    T_min_floor=opt_det['geometry']['T_min_floor_C'] + C2K))
+                                    T_min_floor=opt_det['geometry']['T_min_floor_C'] + C2K),
+                     lead_w=d.get('lead_w'))
 
 
 def _run_kw(cfg, opt):
@@ -935,7 +1044,8 @@ def evaluate_design(d, base_cfg, opt):
         E_lead_joule = E_lead_drain = E_lead_rej = 0.0
         if lt:
             le = lead_energies(lt, opt, hs['P_heater'], heater_voltage(hs['element'], cfg), c['t_top'], T_max_C,
-                               hs['t_charge'] * 3600, max(cycle_hr - hs['t_charge'], 0.0) * 3600, N_h)
+                               hs['t_charge'] * 3600, max(cycle_hr - hs['t_charge'], 0.0) * 3600, N_h,
+                               w=d.get('lead_w'))
             ld, E_lead_joule, E_lead_drain, E_lead_rej = le['ld'], le['E_joule'], le['E_drain'], le['E_rej']
             E_charge_heat += E_lead_drain
         E_in = (E_charge_heat + E_hold_heat + E_lead_joule) / eco['eta_in']
@@ -950,7 +1060,7 @@ def evaluate_design(d, base_cfg, opt):
         E_abs = mf['E_cell'] + md['E_cell']
         eta_cell = (mf['E_el'] + md['E_el']) / E_abs if E_abs > 0 else np.nan
         E_cell_abs = N * (1 - pf) * 0.5 * E_abs
-        rte_min = (opt.get('objective') or {}).get('rte_min', 0.0) or 0.0
+        rte_min = rte_floor(opt)                  # rte_target (min_capex) or rte_min
         if RTE < rte_min:
             viol['rte'] = 1 - RTE / rte_min
         # capex
@@ -1009,6 +1119,8 @@ def evaluate_design(d, base_cfg, opt):
         MWh = 1 / 3.6e9
         out.update(
             feasible=not viol, violations=viol, lifetime_cost=capex_total + loss_cost, loss_cost=loss_cost,
+            obj_cost=capex_total if capex_modes(opt) else capex_total + loss_cost,
+            E_lost_life_MWh=(E_in - E_net) * MWh * cyc_life, rte_floor=rte_min, objective_mode=objective_mode(opt),
             capex_total=capex_total, capex0=capex0, capex_lines=lines,
             rep_cost=rep_cost, n_rep=n_rep, rep_interval_yr=per_yr(d_rep), n_clean=n_clean,
             clean_interval_yr=per_yr(d_cln), clean_cost=clean_cost, D_cell_end=D_c, D_bare_end=D_b,
@@ -1041,8 +1153,10 @@ def evaluate_design(d, base_cfg, opt):
     best = min(pats, key=lambda p: objective_from(res[p]))
     out = res[best]
     out['by_layout'] = {p: dict(feasible=bool(r.get('feasible')), f=objective_from(r), lifetime_cost=r.get('lifetime_cost'),
+                                obj_cost=r.get('obj_cost'), capex_total=r.get('capex_total'),
                                 capex0=r.get('capex0'), RTE=r.get('RTE'), N_ps=r.get('N_ps'), N_h=r.get('N_h'),
-                                violations=r.get('violations'), energy_mismatch=r.get('energy_mismatch'))
+                                violations=r.get('violations'), energy_mismatch=r.get('energy_mismatch'),
+                                objective_mode=r.get('objective_mode'))
                         for p, r in res.items()}
     return out
 
@@ -1050,19 +1164,24 @@ def evaluate_design(d, base_cfg, opt):
 def layout_bests(rows):
     """Best feasible design of each layout pattern in a run's log: from the 'by_layout' summaries of
     multi-pattern runs (every design is evaluated with every pattern) and the records' own pattern.
-    -> {pattern: dict(lifetime_cost, capex0, RTE, N_ps, N_h, energy_mismatch, row)}, best first"""
+    -> {pattern: dict(lifetime_cost, obj_cost, capex0, RTE, N_ps, N_h, energy_mismatch, row)}, best first
+    (by obj_rank: the run's objective)"""
     best = {}
     for r in rows:
-        cands = dict(r.get('by_layout') or {})
+        cands = {p: dict(v, objective_mode=v.get('objective_mode') or r.get('objective_mode'))
+                 for p, v in (r.get('by_layout') or {}).items()}
         if r.get('feasible') and r.get('layout') and r['layout'] not in cands:
-            cands[r['layout']] = dict(feasible=True, lifetime_cost=r['lifetime_cost'], capex0=r.get('capex0'),
+            cands[r['layout']] = dict(feasible=True, lifetime_cost=r['lifetime_cost'], obj_cost=obj_cost(r),
+                                      capex_total=r.get('capex_total'), capex0=r.get('capex0'),
                                       RTE=r.get('RTE'), N_ps=r.get('N_ps'), N_h=r.get('N_h'),
-                                      energy_mismatch=r.get('energy_mismatch'))
+                                      energy_mismatch=r.get('energy_mismatch'), objective_mode=r.get('objective_mode'))
         for p, v in cands.items():
-            if v.get('feasible') and v.get('lifetime_cost') is not None and (
-                    p not in best or v['lifetime_cost'] < best[p]['lifetime_cost']):
-                best[p] = dict(v, row=r)
-    return dict(sorted(best.items(), key=lambda kv: kv[1]['lifetime_cost']))
+            if obj_cost(v) is None:
+                continue
+            c = obj_rank(v)
+            if v.get('feasible') and (p not in best or c < obj_rank(best[p])):
+                best[p] = dict(v, obj_cost=obj_cost(v), row=r)
+    return dict(sorted(best.items(), key=lambda kv: obj_rank(kv[1])))
 
 
 _LEAD_TABLES = {}
@@ -1089,16 +1208,17 @@ def heater_voltage(element, cfg):
     return V
 
 
-def lead_energies(lt, opt, P_heater, V, t_top, T_max_C, t_charge_s, t_idle_s, N):
+def lead_energies(lt, opt, P_heater, V, t_top, T_max_C, t_charge_s, t_idle_s, N, w=None):
     """Heater leads of N heaters from the lead table lt, at heater power P_heater [W] and voltage V
-    (current P / V), top insulation t_top [m] and block T_max_C. Joule heat while charging is
+    (current P / V), top insulation t_top [m] and block T_max_C (and loss weight w [$/MWh] for a table
+    with a loss-weight axis: the min_capex mode's lead_w). Joule heat while charging is
     electricity bought; the heat drained from the storage (charging: net, < 0 when Joule heat flows
     down into the block; idle = hold + discharge) is put back by the heaters; the heat rejected
     (terminal clamp, or a water-cooled last zone) loads the heat rejection.
     -> dict(ld = per-lead table values, n (leads, plant), n_per_heater, I [A], P_J [W lead Joule per
     heater at full power], E_joule, E_drain, E_rej [J per cycle, plant])."""
     n_ph = int(opt['leads'].get('n_per_heater', 2))
-    ld = lt(P_heater / V, t_top, T_max_C)
+    ld = lt(P_heater / V, t_top, T_max_C) if w is None else lt(P_heater / V, t_top, T_max_C, w=w)
     n = N * n_ph
     return dict(ld=ld, n=n, n_per_heater=n_ph, I=P_heater / V, P_J=n_ph * ld['Q_J_charge'],
                 E_joule=n * ld['Q_J_charge'] * t_charge_s,
@@ -1111,7 +1231,7 @@ def objective_from(res):
         return FAILED
     if not res.get('feasible'):
         return INFEASIBLE + 1e3 * float(sum(res['violations'].values()))
-    return res['lifetime_cost'] / 1e6
+    return obj_rank(res) / 1e6
 
 
 class Objective:
@@ -1150,8 +1270,7 @@ class Objective:
         rows = self._warm_rows()
         if not rows:
             return None
-        lo, hi = np.array(var_bounds(self.opt)).T
-        u = (np.asarray(x, float) - lo) / _span(lo, hi)
+        u = _unit(x, self.opt)
         U = np.array([r['u'] for r in rows])
         dist = np.sqrt(((U - u) ** 2).sum(axis=1))
         k = int(np.argmin(dist))
@@ -1165,8 +1284,7 @@ class Objective:
     def _warm_record(self, x, res):
         if not (self.log_dir and res.get('sizing_converged') and np.isfinite(res.get('swing', np.nan))):
             return
-        lo, hi = np.array(var_bounds(self.opt)).T
-        u = ((np.asarray(x, float) - lo) / _span(lo, hi)).tolist()
+        u = _unit(x, self.opt).tolist()
         with open(os.path.join(self.log_dir, f'warm_{os.getpid()}.jsonl'), 'a') as fh:
             fh.write(json.dumps(dict(u=u, swing=float(res['swing']), volume_factor=float(res['volume_factor']))) + '\n')
 
@@ -1222,30 +1340,48 @@ def load_log(log_dir):
     return rows
 
 
+def seed_ranked(rows, opt):
+    """Seed candidates from earlier runs' log records, best first by THIS run's objective: lifetime_cost
+    mode: their feasible designs by lifetime cost; min_capex mode: designs feasible apart from their own
+    RTE floor, those reaching this run's rte_target first (by lifetime capex), then the near misses (by
+    RTE shortfall), so a neighboring RTE target's run seeds this one; max_rte mode: designs feasible apart
+    from their own RTE floor, highest RTE first."""
+    m = objective_mode(opt)
+    if m == 'lifetime_cost':
+        return sorted([r for r in (rows or []) if r.get('feasible') and r.get('design')],
+                      key=lambda r: r['lifetime_cost'])
+    ok = [r for r in (rows or []) if r.get('design') and 'capex_total' in r and r.get('RTE') is not None
+          and set(r.get('violations') or {}) <= {'rte'}]
+    if m == 'max_rte':
+        return sorted(ok, key=lambda r: (-r['RTE'], r['capex_total']))
+    t = rte_floor(opt)
+    return sorted(ok, key=lambda r: (r['RTE'] < t, max(t - r['RTE'], 0.0), r['capex_total']))
+
+
 def seed_population(opt, popsize, seed_rows, seed_frac=0.3, x0=None, seed=0):
     """Initial DE population: up to seed_frac of it from the best feasible designs of seed_rows (earlier
     runs' log records, by lifetime cost; encoded with this run's bounds, duplicates dropped), the rest a
-    scrambled Sobol sample of the bounds. -> (popsize x n_vars, n_vars) array"""
+    scrambled Sobol sample of the bounds. Pinned variables (lower == upper) are not counted in the
+    population size and not compared for duplicates. -> (popsize x n_free, n_vars) array"""
     from scipy.stats import qmc
     b = np.array(var_bounds(opt))
     integ = var_integrality(opt)
     n = len(b)
-    n_pop = popsize * n
-    feas = sorted([r for r in (seed_rows or []) if r.get('feasible') and r.get('design')],
-                  key=lambda r: r['lifetime_cost'])
+    n_pop = popsize * max(int(free_mask(opt).sum()), 1)
+    feas = seed_ranked(seed_rows, opt)
     X, seen = [], set()
     for r in feas:
         if len(X) >= int(seed_frac * n_pop):
             break
-        x = encode(r['design'], opt)
+        x = np.clip(encode(r['design'], opt), b[:, 0], b[:, 1])   # a seed outside this run's bounds: onto them
         x[integ] = np.round(x[integ])
-        key = tuple(np.round((x - b[:, 0]) / _span(b[:, 0], b[:, 1]), 3))
+        key = tuple(np.round(_unit(x, opt), 3))
         if key not in seen:
             seen.add(key)
             X.append(x)
     m = n_pop - len(X)
     if m > 0:
-        S = qmc.scale(qmc.Sobol(n, scramble=True, seed=seed).random(m), b[:, 0], b[:, 1])
+        S = b[:, 0] + qmc.Sobol(n, scramble=True, seed=seed).random(m) * (b[:, 1] - b[:, 0])   # pinned: lo == hi
         S[:, integ] = np.round(S[:, integ])
         X += list(S)
     X = np.array(X)
@@ -1257,7 +1393,6 @@ def seed_population(opt, popsize, seed_rows, seed_frac=0.3, x0=None, seed=0):
 def write_warm_seed(opt, log_dir, seed_rows):
     """Warm-start records (normalized x with this run's bounds, swing, volume factor) of the seed runs'
     sized designs -> <log_dir>/warm_seed.jsonl"""
-    lo, hi = np.array(var_bounds(opt)).T
     os.makedirs(log_dir, exist_ok=True)
     n = 0
     with open(os.path.join(log_dir, 'warm_seed.jsonl'), 'w') as fh:
@@ -1265,7 +1400,7 @@ def write_warm_seed(opt, log_dir, seed_rows):
             if not (r.get('sizing_converged') and r.get('design') and r.get('swing') is not None):
                 continue
             try:
-                u = ((encode(r['design'], opt) - lo) / _span(lo, hi)).tolist()
+                u = _unit(encode(r['design'], opt), opt).tolist()
             except (KeyError, TypeError, ValueError):
                 continue
             fh.write(json.dumps(dict(u=u, swing=float(r['swing']), volume_factor=float(r['volume_factor']))) + '\n')
@@ -1289,15 +1424,17 @@ def population_diversity(pop, opt):
 class StallStop:
     """Generation bookkeeping for run_de: best objective and population diversity per generation,
     and the stagnation stop: after min_gen generations, stop when the best objective has improved
-    by less than stall_tol (relative) over the last stall_gens generations."""
+    by less than stall_tol (relative) over the last stall_gens generations. nofeas_gens (0 = off): stop
+    after that many generations without a feasible design (e.g. an RTE target no design reaches)."""
 
-    def __init__(self, opt, stall_gens=12, stall_tol=0.0025, min_gen=20):
+    def __init__(self, opt, stall_gens=12, stall_tol=0.0025, min_gen=20, nofeas_gens=0):
         self.opt, self.stall_gens, self.stall_tol, self.min_gen = opt, stall_gens, stall_tol, min_gen
-        self.best, self.diversity, self.reason = [], [], None
+        self.nofeas_gens = int(nofeas_gens or 0)
+        self.best, self.diversity, self.reason, self.no_feasible = [], [], None, False
 
     def update(self, res):
         """-> info dict(gen, best, diversity, gain (relative improvement over the window or None),
-        stop (bool), reason)"""
+        stop (bool), reason, no_feasible (stopped for want of a feasible design))"""
         self.best.append(float(res.fun))
         self.diversity.append(population_diversity(res.population, self.opt))
         g = len(self.best)
@@ -1309,7 +1446,11 @@ class StallStop:
         if stop:
             self.reason = (f"stalled: best improved {gain * 100:.2f} % over the last {self.stall_gens} generations "
                            f"(< {self.stall_tol * 100:g} %)")
-        return dict(gen=g, best=self.best[-1], diversity=self.diversity[-1], gain=gain, stop=stop, reason=self.reason)
+        if self.nofeas_gens and g >= self.nofeas_gens and self.best[-1] >= INFEASIBLE:
+            stop, self.no_feasible = True, True
+            self.reason = f"no feasible design after {g} generations"
+        return dict(gen=g, best=self.best[-1], diversity=self.diversity[-1], gain=gain, stop=stop, reason=self.reason,
+                    no_feasible=self.no_feasible)
 
 
 def _accepts_info(cb):
@@ -1338,14 +1479,16 @@ class _Pinned:
 
 
 def run_de(base_cfg, opt, log_dir, maxiter=30, popsize=10, workers=20, seed=0, x0=None, tol=1e-3,
-           callback=None, seed_rows=None, seed_frac=0.3, stall_gens=12, stall_tol=0.0025, min_gen=20):
+           callback=None, seed_rows=None, seed_frac=0.3, stall_gens=12, stall_tol=0.0025, min_gen=20,
+           nofeas_gens=0):
     """differential_evolution over the run's design_vars (opt['design_vars'], else DESIGN_VARS)
     in a process pool (one thread per worker). seed_rows: log records of earlier runs: their best
     feasible designs seed up to seed_frac of the initial population (seed_population) and all their
     sized designs the sizing warm start (write_warm_seed).
     Stopping: maxiter generations, scipy's population-spread test (tol), or the stagnation stop
     (StallStop: after min_gen generations, best improved < stall_tol over stall_gens generations;
-    stall_gens 0 / None = off). callback(xk, convergence) or callback(xk, convergence, info) once per
+    stall_gens 0 / None = off), or no feasible design after nofeas_gens generations (0 = off).
+    callback(xk, convergence) or callback(xk, convergence, info) once per
     generation (info: StallStop.update dict incl. the population diversity); returning True stops.
     The result gets .stall (the StallStop: best / diversity per generation, reason)."""
     import multiprocessing as mp
@@ -1355,7 +1498,7 @@ def run_de(base_cfg, opt, log_dir, maxiter=30, popsize=10, workers=20, seed=0, x
         os.environ[k] = '1'
     opt = apply_scenario(opt)
     obj = Objective(base_cfg, opt, log_dir)
-    stall = StallStop(opt, stall_gens or 0, stall_tol, min_gen)
+    stall = StallStop(opt, stall_gens or 0, stall_tol, min_gen, nofeas_gens)
     # pinned variables (lower == upper bound): the search runs over the free ones only
     b = np.array(var_bounds(opt), float)
     free = free_mask(opt)
@@ -1412,7 +1555,7 @@ def summary(res):
     L = [f"Design: liner {d['liner_side']*1e3:.0f} mm, powerstick {d['ps_side']*1e3:.0f} mm, L {d['L']:.2f} m, "
          f"block H {d['H_block']:.2f} m, flux {d['avg_flux']:.1f} W/cm2, shade {d['shade_thickness']/INCH:.2f} in, "
          f"insulation side {d['t_side']:.2f} / top {d['t_top']:.2f} m, bottom stack {d.get('L_bot', float('nan')):.2f} m, "
-         f"T_max {d['T_max_C']:.0f} C"]
+         f"T_max {d['T_max_C']:.0f} C" + (f", lead loss weight {d['lead_w']:.0f} $/MWh" if 'lead_w' in d else '')]
     if res.get('error'):
         return '\n'.join(L + [f"FAILED: {res['error']}"])
     h = res.get('heater', {})
@@ -1444,16 +1587,19 @@ def summary(res):
         f"Per cycle: out {res['E_out_MWh']:,.0f} MWh AC - fans {res['E_floor_fan_MWh']:,.1f} floor / "
         f"{res['E_rej_fan_MWh']:,.1f} heat rejection = {res['E_net_MWh']:,.0f} MWh net; in {res['E_in_MWh']:,.0f} MWh "
         f"(hold {res['E_hold_MWh']:,.0f})",
-        f"Round trip: {res['RTE']*100:.1f}% net ({res['RTE_gross']*100:.1f}% before parasitic loads); energy lost over the "
-        f"life ${res['loss_cost']/1e6:,.1f}M",
+        f"Round trip: {res['RTE']*100:.2f}% net ({res['RTE_gross']*100:.1f}% before parasitic loads)"
+        + ('' if res.get('objective_mode') in ('min_capex', 'max_rte') else f"; energy lost over the life ${res['loss_cost']/1e6:,.1f}M"),
         f"Capex ${res['capex0']/1e6:.1f}M initial (incl. soft costs): " + ', '.join(
             f"{k.split(' (')[0]} ${v/1e6:.1f}M" for k, v in res['capex_lines'].items())
         + f"; inverters {res['inverter_kW']/1e3:.1f} MW, interconnect {res['interconnect_kW']/1e3:.1f} MW "
         f"(charge {res['P_charge_ac_kW']/1e3:.1f} MW); cell replacement ${res['rep_cost']/1e6:.1f}M each"
         + (f"; heater element ${res['heater_cost_each']:,.0f} each" if 'heater_cost_each' in res else '')
         + (f"; cost scenario {res['cost_scenario'].upper()}" if res.get('cost_scenario') else ''),
-        f"LIFETIME CAPEX ${res['capex_total']/1e6:,.1f}M; objective (capex + energy lost) "
-        f"${res['lifetime_cost']/1e6:,.1f}M" + ('' if res['feasible'] else f"  INFEASIBLE {res['violations']}"),
+        f"LIFETIME CAPEX ${res['capex_total']/1e6:,.1f}M"
+        + ('' if res.get('objective_mode') in ('min_capex', 'max_rte') else f"; objective (capex + energy lost) ${res['lifetime_cost']/1e6:,.1f}M")
+        + f"; energy lost over the life {res.get('E_lost_life_MWh', float('nan')):,.0f} MWh"
+        + (f"; RTE floor {res['rte_floor']*100:.2f}%" if res.get('rte_floor') else '')
+        + ('' if res['feasible'] else f"  INFEASIBLE {res['violations']}"),
     ]
     return '\n'.join(L)
 

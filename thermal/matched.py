@@ -47,7 +47,7 @@ def load_run(run):
     ok = [r for r in rows if r.get('feasible')]
     if not ok:
         raise ValueError(f"{run}: no feasible design")
-    return opt, rows, min(ok, key=lambda r: r['lifetime_cost'])
+    return opt, rows, min(ok, key=O.obj_rank)
 
 
 def reference(run, base_cfg):
