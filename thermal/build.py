@@ -23,7 +23,8 @@ from types import SimpleNamespace
 import numpy as np
 
 from .components import GraphiteBlock, Pipe, StorageModule, PowerStick
-from .properties import storage_rho, storage_cp
+from .properties import storage_rho, storage_cp, graphite_emissivity
+from . import cells as CELLS
 from .heater import heater_max_power, element as heater_element  # noqa: F401 (heater_max_power re-exported)
 from .tinless import TinlessSimulation, HeatingElement
 from .viewfactors import axial_mesh, cavity_view_factors, porous_shade_view_factors, DEFAULT_RAYS
@@ -79,8 +80,9 @@ def build_heater(m, area_ratio=None):
                     f_bare=m.powerstick.f_bare, f_active=m.powerstick.f_active, liner_bool=False,
                     liner_width=None, emissivity_table=m.emissivity_table)
     sim = TinlessSimulation(storage, ps)
+    sim.gr_eps, sim.eps_emitter = m.sim.gr_eps, m.sim.eps_emitter      # graphite_emissivity (cavity wall, element)
     heater = HeatingElement(diameter=2 * r_h, max_temperature=h['max_temperature'], max_power=el['P'],
-                            emissivity=h['emissivity'])
+                            emissivity=h.get('emissivity'))       # None: graphite gray model at the element T
     if r_h >= r_in:
         raise ValueError(f"heater radius {r_h:.3f} m >= cavity radius {r_in:.3f} m (heater.area_ratio {ar})")
     kw = dict(T_block_max=float(m.T_max), dt=cfg['dt_short'], sub_steps=cfg['sub_steps'])
@@ -113,6 +115,19 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
 
     s, p, sh = cfg['storage'], cfg['powerstick'], cfg.get('shade', {})
     avg_flux, duration_hr = s['avg_flux'], s['duration_hr']
+    # graphite emissivity models (graphite_emissivity: emitter = liner inner face, gray = other graphite)
+    gr_models = graphite_emissivity(cfg)
+    # TPV cells (thermal/cells.py): an optimized-bandgap case replaces the stick table's bin edge and cell
+    # absorptances with those of its design emitter temperature (the liner inner face at the target flux,
+    # from the fresh table; degraded models of the design keep the same cells)
+    cells = CELLS.design_from_cfg(cfg, emissivity_table) if CELLS.get_case(p.get('cell_case')) else None
+    cell_case = CELLS.get_case(cells['case']) if cells else None
+    if cells:
+        if not liner_bool:
+            raise ValueError("optimized cell cases (powerstick.cell_case) need the liner (liner_bool: true)")
+        emissivity_table = CELLS.opt_table(cell_case, emissivity_table, cells['T_design_K'] - 273.15)
+        say(f"[cells] {cells['case']}: design emitter {cells['T_design_K'] - 273.15:.0f} C ({cells['source']}), "
+            f"bottom gap {cells['Eg_eV']:.3f} eV, bin edge {cells['lam_g_um']:.3f} um")
     T_min, block_temp_range = s['T_min'], s['block_temp_range']
     L = s['L']
     num_ax, num_rad = s['num_ax_segments'], s['num_rad_segments']
@@ -296,6 +311,9 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
                             f_shade_min=f_shade_min, f_shade_max=f_shade_max,
                             nominal_cell_flux=avg_flux, liner_material=liner_material,
                             liner_thickness=liner_thickness, liner_tungsten_foil=liner_tungsten_foil)
+    sim.gr_eps, sim.eps_emitter = gr_models.gray, gr_models.emitter
+    sim.cell_case = cell_case
+    sim.cell_T_design = cells['T_design_K'] if cells else None
     sim.cell_eff_factor = 1.0 - D_deg
     # flat cell efficiency (None = the quadratic fit in the emitter temperature and flux)
     _fix = cfg['powerstick'].get('cell_efficiency')
@@ -358,4 +376,5 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
         f_shade_min=f_shade_min, f_shade_max=f_shade_max,
         T_min=T_min, T_max=T_max, E_req=E_req, V_block=V_block, f_Q=f_Q, A_ps=A_ps,
         avg_flux=avg_flux, degradation=dict(cell=D_c, bare=D_b),
+        cells=cells, graphite_emissivity=gr_models.names,
     )

@@ -377,7 +377,7 @@ def test_reuse_runs(monkeypatch, tmp_path):
         d.mkdir()
         opt = O.merge(opt, {'leads': {'table': str(d / 'lead_table.json')}})
         (d / 'inputs.json').write_text(json.dumps(dict(opt=opt, batch_case=B.case_name('NOAK', None, 25e6, None, t),
-                                                       de=dict(nit=12))))
+                                                       de=dict(nit=12), model_rev=O.MODEL_REV)))
         row = dict(RTE=t - 0.003, feasible=False, violations={'rte': 0.01}, capex_total=1e8)
         (d / 'evals_1.jsonl').write_text(json.dumps(row) + '\n')
         if kind == 'optimum':
@@ -407,6 +407,13 @@ def test_reuse_runs(monkeypatch, tmp_path):
     # another input changed: not reused
     other = dict(oi_wk, limits={'D_tank_max': 70.0})
     assert B.find_reusable(cases[0], base, other, {}, {}, st, B._reuse_pool(st)) is None
+    assert B.find_reusable(cases[0], base, oi_wk, {}, {}, st, B._reuse_pool(st)) is not None
+    # a run made with other model physics (no / another MODEL_REV): not reused
+    p0 = tmp_path / '20261200_run_rte440' / 'inputs.json'
+    inp = json.loads(p0.read_text())
+    inp.pop('model_rev')
+    p0.write_text(json.dumps(inp))
+    assert B.find_reusable(cases[0], base, oi_wk, {}, {}, st, B._reuse_pool(st)) is None
 
 
 def test_log_numpy_scalars():

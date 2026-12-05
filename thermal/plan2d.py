@@ -38,7 +38,7 @@ Model
            Cavity radiation: wall faces exchange heat across the cavity, evening the wall out.
            Each face exchanges with the cavity's wall-mean temperature (well-mixed enclosure) at
            h = 4 eps sigma T_ref^3 over the part of its view that is other wall, ell (1 - F) while
-           the stick / hot heater is in, ell when the cavity is empty. eps = gr_emis(T_ref), T_ref
+           the stick / hot heater is in, ell when the cavity is empty. eps = graphite gray model at T_ref, T_ref
            = mid-swing; linearized (h within ~+-30 % over the swing).
   Graphite since the layout counts the true square cavities (layout.spacing), the lattice holds the
            1-D stick cell's graphite per stick; match_1d_swing scales the stick / heater heat by any
@@ -59,7 +59,7 @@ import scipy.sparse as sp
 from scipy.sparse.linalg import splu
 
 from . import layout as LY
-from .properties import storage_rho, storage_cp, storage_tcx, gr_emis
+from .properties import storage_rho, storage_cp, storage_tcx, graphite_emissivity
 
 SIGMA = 5.670374419e-8
 C2K = 273.15
@@ -372,10 +372,12 @@ def run_plan2d(res, rotations=None, dx=None, dt=300.0, n_cycles=3, cavity_radiat
     s_hold = E_rf / t_hold / V_plant if t_hold > 0 else 0.0           # W/m3
     dT_hold = s_hold * t_hold / rc_v                                  # K the hold takes off the mean
 
-    eps = float(gr_emis(T_ref))
+    gray = graphite_emissivity(res.cfg).gray                          # graphite_emissivity.gray
+    eps = float(gray(T_ref))
     h0 = 4.0 * eps * SIGMA * T_ref ** 3 if cavity_radiation else 0.0
     kap_s = eps * float(res.cfg.get('shade', {}).get('surface_emissivity', 0.9) or 0.9)   # wall - RGF vanes
-    kap_h = eps * float(res.cfg['heater'].get('emissivity', 0.85) or 0.85)               # wall - element
+    eps_el = res.cfg['heater'].get('emissivity')                                         # None: graphite gray
+    kap_h = eps * (float(gray(T_ref)) if eps_el is None else float(eps_el))               # wall - element
     l_oct = float(getattr(m, 'shade_side_len', 0.0) or 0.0) / (1.0 + math.sqrt(2.0)) or None
     r_el = float(hm.r_heater)
 

@@ -268,7 +268,8 @@ def _reuse_pool(st):
 
 def find_reusable(c, base_cfg, opt_inputs, lead_inputs, lead_table, st, pool):
     """An earlier finished run of an RTE-target / maximum-RTE case with the same inputs (inputs_key; and the
-    same YAML and lead table inputs when the run recorded them, runs from 2026-12-04 on) ->
+    same YAML and lead table inputs when the run recorded them, runs from 2026-12-04 on) and the same model
+    physics (optimize.MODEL_REV recorded in inputs.json; older runs have none and are never reused) ->
     (run, 'optimum' | 'no_feasible', note) or None. Finished = optimum.json, or (RTE-target run) its optimizer
     finished without a feasible design; a run still going or stopped part way is not used."""
     from . import optimize as O
@@ -290,6 +291,8 @@ def find_reusable(c, base_cfg, opt_inputs, lead_inputs, lead_table, st, pool):
         if inp['_key'] != key:
             continue
         if (inp.get('de') or {}).get('nit') is None:     # its optimizer failed or was stopped: not a result
+            continue
+        if inp.get('model_rev') != O.MODEL_REV:         # made with other model physics (optimize.MODEL_REV)
             continue
         if inp.get('cfg_hash') not in (None, cfg_h) or inp.get('lead_hash') not in (None, lead_h):
             continue
@@ -701,6 +704,7 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
     with open(os.path.join(log_dir, 'inputs.json'), 'w') as fh:
         json.dump(dict(opt=opt, base_yaml=st['yaml_path'], batch_case=name, case_setup=setup, rte_target=rte_target,
                        cfg_hash=_hash(base_cfg), lead_hash=_lead_hash(st, lead_inputs, lead_table_in, no_price),
+                       model_rev=O.MODEL_REV,
                        de=dict(fun=None if de is None else float(de.fun),
                                x=[] if de is None else [float(v) for v in de.x],
                                nit=None if de is None else int(de.nit),

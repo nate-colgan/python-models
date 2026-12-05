@@ -15,7 +15,16 @@ shade_bool: true
 radiation:
   axial: true              # full-height ring-to-ring enclosure (the vane shade needs it)
 
+# -- Graphite emissivity (thermal/properties.py: graphite_emissivity) -----------
+graphite_emissivity:
+  emitter: IG210_spectral  # liner (shield) inner face the cells see: IG210_spectral (measured IG210, Hi-TRACE) |
+                           #   IG210_gray | linear (the old gray 0.679 + 6e-5 T[K])
+  gray: IG210_gray         # every other graphite surface (block cavity walls, liner outer face, heater cavity wall,
+                           #   heater when heater.emissivity is null): IG210_gray (Planck mean of IG210) | linear
+
 # -- Stick: cell emissivities per band [[wl_min, wl_max] um, active, bare, inactive] --
+# The cell model is the cost scenario's (opt_inputs cells: Pilot = the fit on this table; FOAK 2J_opt and NOAK
+# 3J_opt replace the 1.24 um edge and the active-cell absorptances with their own: thermal/cells.py)
 emissivity_tables:
   - value:
       - [[0.1, 1.24], 0.9, 0.02, 0.02]    # below bandgap (1.24 um)
@@ -46,7 +55,7 @@ heater:
   density: 1850.0          # kg/m3 element graphite
   max_temperature: 2873    # K  heater surface limit (2600 C)
   max_power_per_m: 53900   # W/m power cap per m of heater (= block height)
-  emissivity: 0.85
+  emissivity: null         # null -> graphite gray model (graphite_emissivity.gray) at the element T; a number = gray constant
   area_ratio: 2.81         # cavity / element diameter: fallback only if a cycle check's heater search fails
 
 # -- Steel tank, insulation, columns, floor (thermal/tank.py) ---------------------

@@ -267,6 +267,16 @@ def _overview(cases, meta, log):
     return out
 
 
+def _cell_model(cl):
+    """The cell model of a run's cells inputs, as text."""
+    if cl.get('efficiency') is not None:
+        return f"flat {float(cl['efficiency']) * 100:.0f}%"
+    if cl.get('case') in (None, 'fit'):
+        return 'quadratic fit in the emitter temperature'
+    dT = cl.get('design_T_C')
+    return f"{cl['case']} (designed for " + (f"{float(dT):.0f} C)" if dT is not None else "the emitter T at the target flux)")
+
+
 def _setup_rows(opt):
     from . import optimize as O
     eco = opt.get('economics') or {}
@@ -276,7 +286,7 @@ def _setup_rows(opt):
             ('Design charge time', f"{float(opt.get('charge_hr', 0)):g} h"),
             ('Cycle', f"{8760.0 / float(cyc):.0f} h ({float(cyc):.1f} cycles per year)" if cyc else '-'),
             ('Life, soft costs', f"{float(eco.get('lifetime_yr', 0)):g} yr, +{float(eco.get('soft_cost_frac', 0)) * 100:.0f}%"),
-            ('Cell efficiency (cells.efficiency)', _f((opt.get('cells') or {}).get('efficiency'), '.2f')),
+            ('Cell model', _cell_model(opt.get('cells') or {})),
             ('Layouts searched', str((opt.get('layout') or {}).get('pattern', '-'))),
             ('Case overrides', str(opt.get('overrides') or 'none'))]
     return rows

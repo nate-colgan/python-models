@@ -326,20 +326,29 @@ def test_cost_scenario_heater_fixed():
 
 
 def test_cost_scenario_cell_efficiency():
-    """Cell efficiency per scenario (Nate, 2026-11-25): Pilot and FOAK the quadratic fit (None), NOAK a flat
-    55%; design_cfg carries it to powerstick.cell_efficiency, build_tinless to the simulation, and
-    properties.cell_efficiency returns the flat value (or the fit with None)."""
+    """Cell model per scenario (Nate, 2026-12-04; was 2026-11-25 Pilot / FOAK fit, NOAK flat 55%): Pilot the
+    quadratic fit, FOAK 2J_opt, NOAK 3J_opt; design_cfg carries it to powerstick.cell_case, build_tinless to the
+    simulation (sim.cell_case, the design emitter temperature); properties.cell_efficiency returns a flat value
+    (or the fit with None)."""
     from thermal import optimize as O
+    from thermal import cells as CELLS
     from thermal.build import load_config, build_tinless
     from thermal.properties import cell_efficiency, panel_efficiency
     base = load_config(os.path.join(ROOT, 'tinless_model_input.yaml'))
     d = O.design_from_cfg(base)
-    for sc, want in (('Pilot', None), ('FOAK', None), ('NOAK', 0.55), (None, None)):
+    for sc, case in (('Pilot', None), ('FOAK', '2J_opt'), ('NOAK', '3J_opt'), (None, None)):
         opt = O.build_opt({'economics': {'cost_scenario': sc}})
-        assert opt['cells']['efficiency'] == want
+        assert opt['cells']['efficiency'] is None and opt['cells']['case'] == case
         cfg = O.design_cfg(base, d, opt)
-        assert cfg['powerstick']['cell_efficiency'] == want
-        assert build_tinless(cfg, geometry_only=True).sim.cell_eff_fixed == want
+        assert cfg['powerstick']['cell_efficiency'] is None and cfg['powerstick']['cell_case'] == case
+        m = build_tinless(cfg, geometry_only=True)
+        assert m.sim.cell_eff_fixed is None and m.sim.cell_case is CELLS.get_case(case)
+        assert (m.cells is None) == (case is None)
+        if case:
+            assert 1000 < m.cells['T_design_K'] - 273.15 < 2600
+    flat = O.build_opt({'economics': {'cost_scenario': 'NOAK'}, 'overrides': {'cells': {'efficiency': 0.55}}})
+    m = build_tinless(O.design_cfg(base, d, flat), geometry_only=True)
+    assert m.sim.cell_eff_fixed == 0.55 and m.sim.cell_case is None          # a flat efficiency wins
     T = np.array([1900.0, 2300.0])
     assert np.allclose(cell_efficiency(1.24, T, flux=10.0, fixed=0.55), 0.55)
     assert np.allclose(cell_efficiency(1.24, T, flux=10.0), panel_efficiency(1.24, T, flux=10.0))

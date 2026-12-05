@@ -65,6 +65,10 @@ from .properties import storage_rho, storage_cp
 from . import tank as tk
 
 C2K = 273.15
+# Model physics revision, recorded in each batch run's inputs.json: the batch reuses an earlier run only when it
+# matches (batch.find_reusable). Change it whenever a code change moves results for the same inputs.
+#   2026-12-04: IG210 graphite emissivity (graphite_emissivity), optimized-bandgap cells (cells.case)
+MODEL_REV = '2026-12-04 IG210 graphite, optimized cells'
 INFEASIBLE = 1e4
 FAILED = 1e5
 OBJECTIVE_MODES = ('lifetime_cost', 'min_capex', 'max_rte')
@@ -97,10 +101,13 @@ OPT_DEFAULTS = {
     'objective': {'mode': 'lifetime_cost', 'rte_min': 0.0, 'rte_target': None, 'rte_tol': 0.001},
     # case overrides: applied after the cost scenario (so they win over it), e.g. {'costs': {'cell_per_cm2': 0.5}}
     'overrides': {},
-    # TPV cells: efficiency None = the quadratic fit in the emitter (liner) temperature with the flux derate
-    # (properties.panel_efficiency); a number = that flat efficiency (no temperature or flux dependence).
-    # Set by the cost scenarios: Pilot and FOAK the fit, NOAK a flat 55% (target). Wear applies in both.
-    'cells': {'efficiency': None},
+    # TPV cells (thermal/cells.py). efficiency: a number = that flat efficiency (no temperature or flux
+    # dependence; wins over case). case: None / 'fit' = the quadratic fit in the emitter (liner) temperature with
+    # the flux derate (properties.panel_efficiency), on the YAML cell table; '2J_opt' / '3J_opt' = bandgap-
+    # optimized 2- / 3-junction cells designed for the design's emitter temperature: design_T_C [C], None = the
+    # liner inner face at the design's target flux. Set by the cost scenarios: Pilot the fit, FOAK 2J_opt,
+    # NOAK 3J_opt (Nate 2026-12-04). Wear applies in every case.
+    'cells': {'efficiency': None, 'case': None, 'design_T_C': None},
     # heater DC supply voltage [V] at full power (tube element sizing, heater current I = P / V for the leads,
     # arcing-clearance heater gap). voltage: None = the YAML heater.voltage; set by the cost scenarios
     # (Pilot 60, FOAK 80, NOAK 100 V). voltage_override: wins over both (heater supply voltage study).
@@ -519,7 +526,10 @@ def design_cfg(base_cfg, d, opt):
     s['num_ax_segments'] = max(10, int(round(d['H_block'] / f['dz'])))
     s['num_rad_segments'] = f['nrad']
     p['liner_side_len'], p['side_len'] = d['liner_side'], d['ps_side']
-    p['cell_efficiency'] = (opt.get('cells') or {}).get('efficiency')    # None = the quadratic fit
+    cl = opt.get('cells') or {}
+    p['cell_efficiency'] = cl.get('efficiency')          # a number: flat efficiency (wins over the case)
+    p['cell_case'] = cl.get('case')                      # None = the quadratic fit; '2J_opt' / '3J_opt'
+    p['cell_design_T'] = None if cl.get('design_T_C') is None else float(cl['design_T_C']) + C2K
     cfg.setdefault('shade', {})['thickness'] = d['shade_thickness']
     rad = cfg.setdefault('radiation', {})
     rad['vane_rays'] = f['vane_rays']

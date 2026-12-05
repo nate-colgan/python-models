@@ -104,8 +104,13 @@ DESC = {
     'heater.voltage': ('V', 1, 'heater DC supply voltage at full power (element, current I = P / V, arc gap); '
                                'None = YAML heater.voltage; scenarios: Pilot 60, FOAK 80, NOAK 100 V'),
     'heater.voltage_override': ('V', 1, 'voltage study only: wins over heater.voltage'),
-    'cells.efficiency': ('-', 1, 'TPV cell efficiency: None = quadratic fit in the emitter (liner) temperature with '
-                                 'the flux derate; a number = that flat efficiency (NOAK scenario: 0.55)'),
+    'cells.efficiency': ('-', 1, 'TPV cell efficiency: a number = that flat efficiency (wins over cells.case); '
+                                 'None = the cells.case model'),
+    'cells.case': ('-', 1, 'TPV cell model: None = quadratic fit in the emitter (liner) temperature with the flux '
+                           'derate; 2J_opt / 3J_opt = bandgap-optimized 2- / 3-junction cells for the design emitter '
+                           'temperature (scenarios: Pilot fit, FOAK 2J_opt, NOAK 3J_opt)'),
+    'cells.design_T_C': ('C', 1, '2J_opt / 3J_opt design emitter temperature; None = the liner inner face at the '
+                                 "design's target flux"),
     'deposition.d_dead_nm': ('nm', 1, 'deposit at which cells are dead (D = deposit / d_dead)'),
     'deposition.emis_end': ('-', 1, 'bare / inactive area emissivity at D = 1'),
     'deposition.cell_replace_D': ('-', 1, 'replace cells at this degradation'),
@@ -1170,7 +1175,65 @@ def _liner_trajectory(cy):
     return T[ok], P[ok] / Q[ok], (P * dt)[ok], np.asarray(r['time'][1:], float)[ok] / 3600
 
 
-def _cell_efficiency(doc, b, cy, rows, cfg, out_dir, fixed=None):
+def _opt_cells(doc, case_name, cy, cfg, out_dir):
+    """Cell-efficiency section of a run with bandgap-optimized cells (thermal/cells.py)."""
+    import matplotlib.pyplot as plt
+    from . import cells as CELLS
+    case = CELLS.get_case(case_name)
+    info = None
+    try:
+        info = CELLS.design_from_cfg(cfg) if cy is not None else None
+    except Exception:                                  # noqa: BLE001
+        info = None
+    doc.h2('Cell efficiency in this run')
+    doc.para(f"This run uses the {case.name} cells: bandgap-optimized monolithic series-connected "
+             f"{case.name[0]}-junction cells (thermal/cells.py), designed for one emitter (liner inner-face) "
+             f"temperature T_design. The bottom bandgap sets the cell bin edge; absorptance {case.abs_above:g} above "
+             f"the gap and {case.abs_below:g} below it. The efficiency applies to the power absorbed ABOVE the gap, "
+             f"eta_inband(T_emitter, T_design), with an off-design correction away from T_design; all below-gap "
+             f"absorption is heat. The 'DC / absorbed' efficiency in this report (eta_total) therefore includes the "
+             f"below-gap share, and x (1 - D_cell) for deposition wear.")
+    if info:
+        doc.kv([('Design emitter temperature', f"{info['T_design_K'] - C2K:.0f} C ({info['source']})"),
+                ('Bottom bandgap / bin edge', f"{info['Eg_eV']:.3f} eV / {info['lam_g_um']:.3f} um")])
+    T = np.array([])
+    if cy is not None:
+        T, eff, E, th = _liner_trajectory(cy)
+    T_d = info['T_design_K'] - C2K if info else (float(np.median(T)) if len(T) else 1800.0)
+    fig, axs = plt.subplots(1, 2 if len(T) else 1, figsize=(11, 4.4) if len(T) else (7, 4.4), squeeze=False)
+    a = axs[0][0]
+    TC = np.linspace(T_d - CELLS.OFF_DESIGN_MAX_C, T_d + CELLS.OFF_DESIGN_MAX_C, 300)
+    a.plot(TC, case.eta_inband_pct(TC, T_d), c='#2f6aa8', lw=2, label=f"cells designed for {T_d:.0f} C")
+    a.plot(TC, case.eta_inband_opt_pct(TC), c='#888888', lw=1.5, ls='--', label='cells redesigned for each T')
+    a.axvline(T_d, c='#555555', lw=0.8, ls=':')
+    a.set_xlabel('emitter (liner inner-face) temperature [C]')
+    a.set_ylabel('efficiency per above-gap absorbed [%]')
+    a.set_title(f"{case.name}: in-band efficiency", fontsize=10)
+    a.legend(fontsize=8, loc='lower center')
+    a.grid(alpha=.3)
+    rows_t = []
+    if len(T):
+        a = axs[0][1]
+        sc = a.scatter(T, eff * 100, c=th, s=14, cmap='plasma', lw=0)
+        fig.colorbar(sc, ax=a, label='hours into discharge')
+        a.set_xlabel('liner inner-face temperature [C]')
+        a.set_ylabel('DC / absorbed by the active cells [%]')
+        a.set_title('Optimum, clean discharge: step values (eta_total)', fontsize=10)
+        a.grid(alpha=.3)
+        Tm = float((T * E).sum() / E.sum())
+        rows_t = [('Liner inner face during the discharge (axial mean)', f"{T.min():.0f} - {T.max():.0f} C, "
+                                                                        f"output-weighted mean {Tm:.0f} C"),
+                  ('Cell efficiency at the steps (DC / absorbed)', f"{eff.min() * 100:.1f} - {eff.max() * 100:.1f}%")]
+    fig.tight_layout()
+    if rows_t:
+        doc.kv(rows_t)
+    doc.figure(_png(fig, out_dir, 'cell_efficiency_vs_liner_T'),
+               f"Left: {case.name} efficiency per above-gap absorbed power vs emitter temperature, for the design's "
+               "cells and (dashed) for cells redesigned at each temperature. Right: the optimum's discharge steps, "
+               "DC / all power absorbed by the active cells.", 'cell_efficiency_vs_liner_T')
+
+
+def _cell_efficiency(doc, b, cy, rows, cfg, out_dir, fixed=None, case=None):
     import matplotlib.pyplot as plt
     from . import optimize as O
     from .properties import panel_efficiency, _PANEL_EFF_COEFFS
@@ -1266,6 +1329,10 @@ def _cell_efficiency(doc, b, cy, rows, cfg, out_dir, fixed=None):
                "against average cell efficiency; dotted lines = constant RTE / cell efficiency.", 'rte_vs_cell_efficiency')
 
     # figure 2: cell efficiency vs liner temperature (the fit the model uses)
+    from .cells import get_case
+    if fixed is None and get_case(case) is not None:
+        _opt_cells(doc, case, cy, cfg, out_dir)
+        return
     if fixed is not None:
         doc.h2('Cell efficiency in this run')
         doc.para(f"This run uses a flat {fixed * 100:.0f}% cell efficiency (optimizer input cells.efficiency, set by "
@@ -1784,7 +1851,7 @@ def write_report(out_dir, ctx):
             _plant2d(doc, ctx['plant2d'], out_dir)
         doc.h1(f"{next(sec)}. Round-trip efficiency vs cell efficiency")
         _cell_efficiency(doc, b, cy, rows, cy.cfg if cy is not None else ctx['base_cfg'], out_dir,
-                         fixed=(opt.get('cells') or {}).get('efficiency'))
+                         fixed=(opt.get('cells') or {}).get('efficiency'), case=(opt.get('cells') or {}).get('case'))
         if ctx.get('verified'):
             doc.h1(f"{next(sec)}. Detailed-settings check of the top designs")
             _verified(doc, ctx['verified'])

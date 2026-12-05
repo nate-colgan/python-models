@@ -3,18 +3,20 @@ from scipy.optimize import brentq
 import warnings
 from .properties import (gr_emis, gr_tcx, ins_tcx, panel_efficiency, cell_efficiency,
                           w_emis_spectral_vec,
-                          zrc_emis_wavelength_temp, liner_eps_out, liner_k)
+                          zrc_emis_wavelength_temp, liner_eps_out, liner_eps_in, liner_k)
 
 
 class HeatingElement:
     """
     Cylindrical resistive heating element at the center of the graphite annulus.
+    emissivity: a number (gray, constant), or None = the graphite gray model (sim.gr_eps) at the
+    element's temperature.
     """
     def __init__(self, diameter, max_temperature, max_power, emissivity):
         self.diameter        = float(diameter)
         self.max_temperature = float(max_temperature)
         self.max_power       = float(max_power)
-        self.emissivity      = float(emissivity)
+        self.emissivity      = None if emissivity is None else float(emissivity)
 
 
 class TinlessSimulation:
@@ -37,6 +39,14 @@ class TinlessSimulation:
         self.storage         = storage
         self.powerstick      = powerstick
         self.liner_material  = liner_material.lower()
+        # graphite emissivity models (build_tinless sets them from graphite_emissivity in the YAML):
+        # gr_eps(T) gray surfaces, eps_emitter(wl_um, T) the liner inner face (None = gray gr_emis)
+        self.gr_eps          = gr_emis
+        self.eps_emitter     = None
+        # TPV cell case (thermal/cells.py; build_tinless): None = the fit / flat efficiency, else an OptCase
+        # designed for the emitter temperature cell_T_design [K]
+        self.cell_case       = None
+        self.cell_T_design   = None
 
         r_ps_eff      = 2 * powerstick.width / np.pi
         r_in          = storage.block.rad_in
@@ -202,7 +212,7 @@ class TinlessSimulation:
             active_frac_per_wl[mask] = (1 - f_bare) * f_active * emis_active / ep
 
         if not liner_bool:
-            eps_gr = gr_emis(T_hot)
+            eps_gr = self.gr_eps(T_hot)
             B_hot  = _B(T_hot)
             denom  = VF * (1 - eps_gr) / eps_gr + 1 + (1 - avg_ps_emis) / avg_ps_emis
             Q_ps   = float(np.sum(B_hot * bw / denom)) * A_ps
@@ -210,7 +220,7 @@ class TinlessSimulation:
             return Q_ps, None, Q_cell
 
         sigma         = 5.67036713e-8
-        eps_gr        = gr_emis(T_hot)
+        eps_gr        = self.gr_eps(T_hot)
         B_hot         = _B(T_hot)
         liner_material = self.liner_material
 
@@ -231,11 +241,13 @@ class TinlessSimulation:
             TaC liner : inner face = TaC (binned spectral), outer face = graphite
             Graphite  : both faces = graphite
             """
-            eps_out = float(liner_eps_out(liner_material, T_lin))     # graphite, or grafoil (gray)
+            eps_out = float(liner_eps_out(liner_material, T_lin, self.gr_eps))   # graphite, or grafoil (gray)
             if liner_material == 'tac':
                 eps_in = np.clip(-0.0351 + 8.15e-5 * T_lin + (0.3008 - 4.46e-5 * T_lin) / wavelengths, 0.0, 1.0)
             elif liner_material == 'zrc':
                 eps_in = np.clip(0.70 - 1e-4 * T_lin + 0.02 * (wavelengths - 0.665), 0.0, 1.0)
+            elif liner_material == 'graphite' and self.eps_emitter is not None:
+                eps_in = np.array(liner_eps_in(liner_material, wavelengths, T_lin, self.eps_emitter))
             else:
                 eps_in = np.full(n_bins, eps_out)
             return eps_in, eps_out
@@ -246,7 +258,7 @@ class TinlessSimulation:
             eps_sh           = self.shade_surface_emissivity
             A_shade_sh     = f_shade * A_shade_seg
             A_liner_sh       = f_shade * A_liner_seg
-            eps_gr_liner_out = float(liner_eps_out(liner_material, T_hot))  # liner outer face
+            eps_gr_liner_out = float(liner_eps_out(liner_material, T_hot, self.gr_eps))  # liner outer face
             # R_rad_in: graphite wall → shade outer face (also used for the _Q_max bound)
             R_rad_in  = (VF_gr_shade * (1 - eps_gr) / eps_gr + 1 + (1 - eps_sh) / eps_sh) / A_shade_sh
             R_rad_out = (VF_shade_lin * (1 - eps_sh) / eps_sh
@@ -347,6 +359,9 @@ class TinlessSimulation:
             raise NotImplementedError(
                 "local per-segment radiation needs one block ring per powerstick step "
                 "(block_height == L); taller blocks need the axial enclosure model")
+        if self.cell_case is not None:
+            raise NotImplementedError("optimized cell cases (cells.py) need the axial radiation model "
+                                      "(radiation.axial: true)")
         band_gap   = ps.emissivity_table[0][0][1]
         A_cell_cm2 = ps.A_step * (1 - ps.f_bare) * ps.f_active * 1e4
         Q_rad       = np.zeros(n_ax)
@@ -735,7 +750,7 @@ class TinlessSimulation:
 
         A_h_seg  = np.pi * heater.diameter * seg_len
         A_gr_seg = np.pi * 2.0 * r_in * seg_len
-        eps_h    = heater.emissivity
+        eps_h_fixed = heater.emissivity          # None: graphite gray model at the element temperature
 
         # The heater radiates to the cavity SURFACE, half a radial cell (dr/2) inboard of the
         # first node center T_c: T_s = T_c + R_w Q (R_w = StorageModule.wall_half_resistance,
@@ -745,7 +760,8 @@ class TinlessSimulation:
 
         def _q_segs(T_h, T_inner_arr):
             T_c = np.asarray(T_inner_arr, float)
-            eps_gr = gr_emis(T_c)
+            eps_gr = self.gr_eps(T_c)
+            eps_h = eps_h_fixed if eps_h_fixed is not None else float(self.gr_eps(T_h))
             R_enc = (1.0 - eps_h) / eps_h + 1.0 + (A_h_seg / A_gr_seg) * (1.0 - eps_gr) / eps_gr
             G = sigma * A_h_seg / R_enc
             R = _R_w[0] if _R_w[0] is not None else np.zeros(n_ax)

@@ -5,9 +5,11 @@ Source: docs/cost_scenarios_pilot_foak_noak.md (from 20260511_FP-system-cost-mod
 the Fourth Power system cost model: Pilot = its 2027 Pilot column, FOAK = 2028 Phase 1,
 NOAK = 2034 Phase 3). Only unit costs and efficiencies are taken from it; the product
 definition (P_rated, duration, cycle) and all other physics stay the model's own. The TPV cell
-efficiency is part of the scenario (cells.efficiency): Pilot and FOAK use the model's quadratic
-fit in the emitter temperature (None), NOAK a flat 55% (the cell-efficiency target). The heater supply
-voltage is too (heater.voltage: Pilot 60, FOAK 80, NOAK 100 V; Nate 2026-12-01).
+cell model is part of the scenario (cells.case / cells.efficiency, thermal/cells.py): Pilot uses the
+model's quadratic fit in the emitter temperature, FOAK the bandgap-optimized 2-junction cell (2J_opt), NOAK
+the 3-junction one (3J_opt), each designed for the design's emitter temperature at its target flux (Nate
+2026-12-04; NOAK was a flat 55% before). The heater supply voltage is too (heater.voltage: Pilot 60, FOAK 80,
+NOAK 100 V; Nate 2026-12-01).
 
 Select one with OPT_INPUTS['economics']['cost_scenario'] = 'Pilot' | 'FOAK' | 'NOAK'
 (case-insensitive; None = the inputs cell as written). The scenario is an override layer
@@ -36,7 +38,7 @@ SCENARIOS = {
             'heater_fixed': 7500.0,
         },
         'parasitics': {'heat_rejection_kWe_per_kWth': 0.05},
-        'cells': {'efficiency': None},     # quadratic fit (emitter temperature + flux)
+        'cells': {'efficiency': None, 'case': None},       # quadratic fit (emitter temperature + flux)
         'heater': {'voltage': 60.0},       # V DC heater supply (Nate 2026-12-01)
         'tank_costs': {'storage_graphite_per_kg': 1.50, 'steel_per_t': 5030.0, 'deck_per_t': 5030.0,
                        'structural_steel_per_kg': 5.03},
@@ -51,7 +53,7 @@ SCENARIOS = {
             'heater_fixed': 6000.0,
         },
         'parasitics': {'heat_rejection_kWe_per_kWth': 0.05},
-        'cells': {'efficiency': None},     # quadratic fit (emitter temperature + flux)
+        'cells': {'efficiency': None, 'case': '2J_opt'},   # optimized 2-junction cells (cells.py)
         'heater': {'voltage': 80.0},       # V DC heater supply (Nate 2026-12-01)
         'tank_costs': {'storage_graphite_per_kg': 0.75, 'steel_per_t': 5030.0, 'deck_per_t': 5030.0,
                        'structural_steel_per_kg': 5.03},
@@ -66,7 +68,7 @@ SCENARIOS = {
             'heater_fixed': 4500.0,
         },
         'parasitics': {'heat_rejection_kWe_per_kWth': 0.05},
-        'cells': {'efficiency': 0.55},     # flat 55% (cell-efficiency target), no T / flux dependence
+        'cells': {'efficiency': None, 'case': '3J_opt'},   # optimized 3-junction cells (cells.py; was flat 55%)
         'heater': {'voltage': 100.0},      # V DC heater supply (Nate 2026-12-01)
         'tank_costs': {'storage_graphite_per_kg': 0.50, 'steel_per_t': 5030.0, 'deck_per_t': 5030.0,
                        'structural_steel_per_kg': 5.03},
@@ -77,9 +79,10 @@ SCENARIOS = {
 NOTES = {
     'pilot': "Pilot (2027): eta_in / eta_out 0.95; heater supply 60 V; cell efficiency the quadratic fit; cells $36.5/cm2 all-in module cost (cells push the optimum "
              "toward high flux: consider raising the avg_flux bound).",
-    'foak': "FOAK (2028 Phase 1): heater supply 80 V; cell efficiency the quadratic fit. Storage 'graphite' at $0.75/kg is baked anode-type carbon: a different "
+    'foak': "FOAK (2028 Phase 1): heater supply 80 V; bandgap-optimized 2-junction cells (2J_opt, designed for the "
+            "emitter temperature at the target flux). Storage 'graphite' at $0.75/kg is baked anode-type carbon: a different "
             "material (density, conductivity, purity), priced here only.",
-    'noak': "NOAK (2034 Phase 3): heater supply 100 V; flat 55% cell efficiency (target; no emitter-temperature or flux "
-            "dependence). Storage 'graphite' at $0.50/kg is baked anode-type carbon: a different "
+    'noak': "NOAK (2034 Phase 3): heater supply 100 V; bandgap-optimized 3-junction cells (3J_opt, designed for the "
+            "emitter temperature at the target flux). Storage 'graphite' at $0.50/kg is baked anode-type carbon: a different "
             "material (density, conductivity, purity), priced here only.",
 }

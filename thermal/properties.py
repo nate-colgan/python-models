@@ -67,6 +67,8 @@ def zrc_emis_wavelength_temp(wavelength: float, temp: float) -> float:
 def gr_emis(temp: float) -> float:
     """
     Calculate the emissivity of graphite as a function of temperature.
+    Gray, linear in T (source not recorded): graphite_emissivity 'linear'. The models since
+    2026-12-04 use the IG210 data below instead (graphite_emissivity(cfg)).
 
     Parameters:
     temp (float): Temperature (K).
@@ -76,6 +78,85 @@ def gr_emis(temp: float) -> float:
     """
     return 0.679 + 6e-5 * temp
     #return 0.8
+
+
+# ---- Isotropic graphite IG210 (Toyo Tanso), sandblasted and annealed: measured spectral emissivity ----------
+# Anhalt, Urban, Manara, Arduini, Stark, "Spectral emissivity of isotropic graphite from 1290 K to 2300 K",
+# Zenodo record 6033315 (EMPIR 17IND11 Hi-TRACE), CC BY 4.0; also Urban et al., High Temp.-High Press. 53, 255
+# (2024), doi:10.32908/hthp.v53.1619. ZAE integrating-sphere / FTIR values averaged over 1473, 1673 and 2073 K
+# (they agree within ~0.01, so the model is temperature-independent). Near-normal directional data used as
+# hemispherical (the rough sandblasted surface is treated as near-diffuse).
+GRAPHITE_IG210_LAM_UM = [
+    1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 3.25, 3.5, 3.75, 4.0, 4.25, 4.5, 4.75, 5.0,
+    5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0, 10.5, 11.0, 11.5, 12.0, 12.5, 13.0, 13.5,
+    14.0, 14.5, 15.0, 15.5, 16.0, 16.5, 17.0, 17.5, 18.0, 18.5, 19.0, 19.5, 20.0]
+GRAPHITE_IG210_EPS = [
+    0.948, 0.940, 0.931, 0.922, 0.916, 0.905, 0.895, 0.884, 0.876, 0.868, 0.861, 0.850, 0.840,
+    0.834, 0.822, 0.813, 0.806, 0.790, 0.774, 0.759, 0.741, 0.725, 0.710, 0.695, 0.682, 0.671,
+    0.661, 0.652, 0.641, 0.631, 0.622, 0.615, 0.607, 0.600, 0.593, 0.586, 0.579, 0.573, 0.566,
+    0.561, 0.555, 0.551, 0.546, 0.541, 0.535, 0.531, 0.526]
+
+
+def eps_graphite_IG210(lam_um, T_K=None):
+    """Spectral hemispherical emissivity of bare isotropic graphite (IG210), T-independent.
+    Linear interpolation in wavelength [um]; held flat outside 1-20 um (0.948 below, 0.526 above)."""
+    return np.interp(lam_um, GRAPHITE_IG210_LAM_UM, GRAPHITE_IG210_EPS)
+
+
+# Gray-body (total hemispherical) emissivity of IG210: the Planck-weighted mean of eps_graphite_IG210 at the
+# surface's own temperature, integral of eps E_b over 0.1-200 um / sigma T^4 (0.845 / 0.881 / 0.902 / 0.913 /
+# 0.917 at 1000 / 1500 / 2000 / 2400 / 2600 C), fitted as a quadratic in u = 1000 / T[K] over 800-3400 K
+# (max error 0.0011); held flat outside that range.
+_IG210_GRAY_FIT = (0.98006, -0.18704, 0.01972)
+_IG210_GRAY_T = (800.0, 3400.0)
+
+
+def gr_emis_IG210(temp):
+    """Gray emissivity of IG210 graphite at T [K] (Planck mean of the measured spectrum, see above)."""
+    u = 1000.0 / np.clip(np.asarray(temp, float), *_IG210_GRAY_T)
+    a, b, c = _IG210_GRAY_FIT
+    return a + b * u + c * u ** 2
+
+
+# graphite_emissivity (YAML): which model each graphite surface uses
+#   gray:    every gray graphite surface (stick-cavity block wall, liner outer face, heater cavity wall, heater
+#            element when heater.emissivity is null, whole-plant 2-D models): IG210_gray | linear
+#   emitter: the liner (shield) inner face the cells see (and the liner-bottom plate's inner face):
+#            IG210_spectral (eps_graphite_IG210) | IG210_gray | linear
+# Default (keys absent): IG210_spectral emitter, IG210_gray elsewhere (Nate 2026-12-04; 'linear' = before).
+GRAPHITE_GRAY_MODELS = {'linear': gr_emis, 'IG210_gray': gr_emis_IG210}
+GRAPHITE_EMITTER_MODELS = ('IG210_spectral', 'IG210_gray', 'linear')
+GRAPHITE_EMISSIVITY_DEFAULT = {'emitter': 'IG210_spectral', 'gray': 'IG210_gray'}
+
+
+def graphite_emissivity(cfg=None):
+    """The graphite emissivity models of a config -> SimpleNamespace(gray=f(T) -> eps,
+    emitter=f(wl_um, T) -> spectral eps broadcast over (T, wl), names=dict)."""
+    from types import SimpleNamespace
+    sel = dict(GRAPHITE_EMISSIVITY_DEFAULT, **{k: v for k, v in ((cfg or {}).get('graphite_emissivity') or {}).items()
+                                               if v is not None})
+    g, e = str(sel['gray']), str(sel['emitter'])
+    if g not in GRAPHITE_GRAY_MODELS:
+        raise ValueError(f"graphite_emissivity.gray must be one of {sorted(GRAPHITE_GRAY_MODELS)}, got {g!r}")
+    if e not in GRAPHITE_EMITTER_MODELS:
+        raise ValueError(f"graphite_emissivity.emitter must be one of {list(GRAPHITE_EMITTER_MODELS)}, got {e!r}")
+    return SimpleNamespace(gray=GRAPHITE_GRAY_MODELS[g], emitter=emitter_function(e), names=dict(gray=g, emitter=e))
+
+
+def emitter_function(name):
+    """Spectral emissivity f(wl_um, T) of a graphite emitter model, broadcast over T and wl."""
+    if name == 'IG210_spectral':
+        def f(wl_um, T):
+            e = eps_graphite_IG210(np.asarray(wl_um, float))
+            return np.broadcast_to(e, np.broadcast(np.asarray(T, float), e).shape)
+    else:
+        gray = GRAPHITE_GRAY_MODELS[name]
+
+        def f(wl_um, T):
+            e = np.asarray(gray(T), float)
+            return np.broadcast_to(e, np.broadcast(e, np.asarray(wl_um, float)).shape)
+    f.model = name
+    return f
 
 def wc_emis_gray(temp: float) -> float:
     """
@@ -238,10 +319,29 @@ LINER_GRAY = {
 }
 
 
-def liner_eps_out(material, temp):
-    """Emissivity of the liner outer (block-facing) face."""
+def liner_eps_out(material, temp, gray=None):
+    """Emissivity of the liner outer (block-facing) face. gray: the graphite gray model (default gr_emis)."""
     p = LINER_GRAY.get(str(material).lower())
-    return np.full(np.shape(temp), p['eps'], float) if p else gr_emis(temp)
+    return np.full(np.shape(temp), p['eps'], float) if p else (gray or gr_emis)(temp)
+
+
+def liner_eps_in(material, wl_um, temp, emitter=None):
+    """Spectral emissivity of the liner inner (stick-facing) face at wavelengths wl_um [um] and T [K], broadcast
+    over (T, wl); floored at 1e-9. TaC / ZrC: their spectral fits; LINER_GRAY materials: constant; graphite:
+    emitter(wl_um, T) (properties.graphite_emissivity(cfg).emitter; default the linear gray gr_emis)."""
+    T, wl = np.asarray(temp, float), np.asarray(wl_um, float)
+    m = str(material).lower()
+    if m == 'tac':
+        e = np.clip(-0.0351 + 8.15e-5 * T + (0.3008 - 4.46e-5 * T) / wl, 0.0, 1.0)
+    elif m == 'zrc':
+        e = np.clip(0.70 - 1e-4 * T + 0.02 * (wl - 0.665), 0.0, 1.0)
+    elif m in LINER_GRAY:
+        e = np.full(np.broadcast(T, wl).shape, LINER_GRAY[m]['eps'])
+    elif emitter is not None:
+        e = emitter(wl, T)
+    else:
+        e = np.broadcast_to(gr_emis(T), np.broadcast(T, wl).shape)
+    return np.maximum(e, 1e-9)
 
 
 def liner_k(material, temp):

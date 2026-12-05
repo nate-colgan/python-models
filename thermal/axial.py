@@ -17,13 +17,14 @@ from the previous call:
     brentq search of the local model)
 
 Surface models
-  block ring B_k     gray, T from the conduction solution, ε = gr_emis(T)
+  block ring B_k     gray, T from the conduction solution, ε = sim.gr_eps(T) (graphite_emissivity.gray)
   slat faces So/Si   gray RGF faces (ε_s), area f·A_ring; faces of a ring are
                      joined by exact 1-D RGF conduction q = (I(T_o) − I(T_i))/t_sh,
                      I(T) = ∫k dT (any k(T); no layer discretization needed)
-  liner ring L_k     gray outer face (ε = gr_emis(T_Lo); constant for liner_material grafoil); absorbed flux is
-                     conducted through the wall and radiated to the stick in
-                     two bands, locally per segment (pre-tabulated vs T_Lo)
+  liner ring L_k     gray outer face (ε = sim.gr_eps(T_Lo); constant for liner_material grafoil); absorbed
+                     flux is conducted through the wall and radiated to the stick per spectral node
+                     (inner face ε(λ, T) = sim.eps_emitter, graphite_emissivity.emitter), locally per
+                     segment (pre-tabulated vs T_Lo, with the cells' above-gap share)
   floor / ceiling    reradiating (net flux 0), split at r_sh; loss hook not wired
   liner edge E, pad  reradiating in Phase 3 (adiabatic liner bottom); Phase 4
   underside R        replaces R with the RGF pad / liner-bottom model
@@ -36,14 +37,15 @@ import re
 
 import numpy as np
 
-from .properties import gr_emis, gr_tcx, ins_tcx, cell_efficiency, LINER_GRAY, liner_eps_out, liner_k
+from .properties import gr_emis, gr_tcx, ins_tcx, LINER_GRAY, liner_eps_out, liner_eps_in, liner_k
+from .cells import electric_power
 
 SIGMA = 5.67036713e-8          # same constant as tinless.py
 _H, _C, _KB = 6.62607015e-34, 2.99792458e8, 1.380649e-23
 
 
-def _dgr_emis(T):
-    return (gr_emis(T + 0.5) - gr_emis(T - 0.5))
+def _dgr_emis(T, gray=gr_emis):
+    return (gray(T + 0.5) - gray(T - 0.5))
 
 
 class Kirchhoff:
@@ -120,22 +122,19 @@ class LinerTable:
         with np.errstate(over='ignore'):
             B = np.pi * (2 * _H * _C ** 2) / wl_m ** 5 / np.expm1(_H * _C / (wl_m * _KB * Tc))
         mat = sim.liner_material
-        if mat == 'tac':
-            eps_in = np.clip(-0.0351 + 8.15e-5 * Tc + (0.3008 - 4.46e-5 * Tc) / wl, 0.0, 1.0)
-        elif mat == 'zrc':
-            eps_in = np.clip(0.70 - 1e-4 * Tc + 0.02 * (wl - 0.665), 0.0, 1.0)
-        elif mat in LINER_GRAY:
-            eps_in = np.full(B.shape, LINER_GRAY[mat]['eps'])
-        else:
-            eps_in = np.broadcast_to(gr_emis(Tc), B.shape)
-        eps_in = np.maximum(eps_in, 1e-9)
+        self._emitter = getattr(sim, 'eps_emitter', None)      # graphite inner face (graphite_emissivity.emitter)
+        self._gray = getattr(sim, 'gr_eps', None) or gr_emis   # graphite outer face (graphite_emissivity.gray)
+        eps_in = np.broadcast_to(liner_eps_in(mat, wl, Tc, self._emitter), B.shape)
         r_ps = 2 * ps.width / np.pi
         r_l = 2 * ps.liner_width / np.pi
         denom = (r_ps / r_l) * (1 - eps_in) / eps_in + 1 + (1 - avg) / avg
         q_ps = (B * bw / denom).sum(1)                 # per unit stick area
         q_cell = (B * bw * act / denom).sum(1)
+        above = wl < tab[0][0][1]                      # nodes above the cell gap (first band)
+        q_above = (B * bw * act * above / denom).sum(1)
         ratio = (4 * ps.width) / (2 * np.pi * r_l)     # stick area / liner outer area
         q_out, q_c = q_ps * ratio, q_cell * ratio      # per unit liner outer area
+        self.above_share = np.divide(q_above, q_cell, out=np.zeros_like(q_cell), where=q_cell > 0)
         t = sim.liner_thickness
         T_o = T.copy()
         if t > 0:
@@ -170,24 +169,20 @@ class LinerTable:
 
     def eps_in(self, T):
         """Spectral emissivity of the liner inner (stick-facing) face at T, per node."""
-        if self.material == 'tac':
-            e = np.clip(-0.0351 + 8.15e-5 * T + (0.3008 - 4.46e-5 * T) / self.wl, 0.0, 1.0)
-        elif self.material == 'zrc':
-            e = np.clip(0.70 - 1e-4 * T + 0.02 * (self.wl - 0.665), 0.0, 1.0)
-        elif self.material in LINER_GRAY:
-            e = np.full(self.wl.size, LINER_GRAY[self.material]['eps'])
-        else:
-            e = np.full(self.wl.size, float(gr_emis(T)))
-        return np.maximum(e, 1e-9)
+        return np.array(np.broadcast_to(liner_eps_in(self.material, self.wl, float(T), self._emitter), self.wl.shape))
 
     def eps_out(self, T):
         """Emissivity of the liner outer (block / shade-facing) face."""
-        return liner_eps_out(self.material, T)
+        return liner_eps_out(self.material, T, self._gray)
 
     def deps_out_dT(self, T):
         if self.material in LINER_GRAY:
             return np.zeros(np.shape(T))
-        return _dgr_emis(T)
+        return _dgr_emis(T, self._gray)
+
+    def above_frac(self, T_out):
+        """Above-gap share of the heat absorbed by the active cells, at liner outer-face T_out."""
+        return np.interp(T_out, self.T_out, self.above_share)
 
     def k(self, T):
         """Liner wall (and liner-bottom plate) conductivity [W/mK]."""
@@ -345,6 +340,7 @@ class AxialRadiation:
         self.n_act = na = g['n_act']
         self.n_low = g['n_low']
         self.liner = LinerTable(sim)
+        self.gr_eps = getattr(sim, 'gr_eps', None) or gr_emis    # block wall (graphite_emissivity.gray)
         self.kir = Kirchhoff()
         self.eps_s = float(sim.shade_surface_emissivity)
         self.t_sh = float(sim.shade_thickness)
@@ -556,7 +552,7 @@ class AxialRadiation:
         self.stats['calls'] += 1
         T_wall = np.asarray(T_wall, float)
         E_B = SIGMA * T_wall ** 4
-        eps_B = gr_emis(T_wall)
+        eps_B = self.gr_eps(T_wall)
         x0 = self._x if self._x is not None else self._guess(E_B)
         if not self.shaded:
             f, control = 0.0, False
@@ -625,7 +621,7 @@ class AxialRadiation:
         T = (E_B / SIGMA) ** 0.25
         G = F[self.iB] @ x[:N]
         dr = np.zeros((Jac.shape[0], self.n))
-        dr[self.iB, np.arange(self.n)] = -(_dgr_emis(T) * (E_B - G) + gr_emis(T) * 4 * SIGMA * T ** 3)
+        dr[self.iB, np.arange(self.n)] = -(_dgr_emis(T, self.gr_eps) * (E_B - G) + self.gr_eps(T) * 4 * SIGMA * T ** 3)
         dx = -np.linalg.solve(Jac, dr)
         dJ = dx[:N]
         return self.A_B[:, None] * (dJ[self.iB] - F[self.iB] @ dJ)
@@ -716,11 +712,8 @@ class AxialRadiation:
         with the last four over the active rings; sets sim._step_temps."""
         sol = self.solve(T_dist[:, 0], control=control and self.shaded)
         Q_cell = sol['Q_cell']
-        flux = Q_cell / self.A_cell_cm2_seg
-        eff = cell_efficiency(self.liner.band_gap, sol['T_liner_in'], flux=flux,
-                              fixed=getattr(self.sim, 'cell_eff_fixed', None))
-        eff = eff * getattr(self.sim, 'cell_eff_factor', 1.0)      # cell degradation (deposition)
-        Q_elec = Q_cell * eff
+        Q_elec = electric_power(self.sim, self.liner, Q_cell, sol['T_liner_in'], sol['T_liner_out'],
+                                self.A_cell_cm2_seg)
         Q_waste = sol['Q_ps'] - Q_elec
         nanv = np.full(self.n, np.nan)
         self.sim._step_temps = {
@@ -955,10 +948,8 @@ class VaneHybridRadiation:
         """Drop-in for the TinlessSimulation radiation step (see AxialRadiation.step)."""
         sol = self.solve(T_dist[:, 0], control=control)
         Q_cell = sol['Q_cell']
-        eff = cell_efficiency(self.liner.band_gap, sol['T_liner_in'], flux=Q_cell / self.A_cell_cm2_seg,
-                              fixed=getattr(self.sim, 'cell_eff_fixed', None))
-        eff = eff * getattr(self.sim, 'cell_eff_factor', 1.0)      # cell degradation (deposition)
-        Q_elec = Q_cell * eff
+        Q_elec = electric_power(self.sim, self.liner, Q_cell, sol['T_liner_in'], sol['T_liner_out'],
+                                self.A_cell_cm2_seg)
         self.sim._step_temps = {
             'T_liner_out': sol['T_liner_out'],
             'T_foil_inner': np.full(self.n_act, np.nan),

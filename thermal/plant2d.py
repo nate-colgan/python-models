@@ -56,7 +56,7 @@ from scipy.sparse.linalg import splu
 
 from . import layout as LY
 from . import plan2d as P2
-from .properties import (storage_rho, storage_cp, storage_tcx, gr_emis, thermax_tcx, cell_efficiency,
+from .properties import (storage_rho, storage_cp, storage_tcx, graphite_emissivity, thermax_tcx,
                          THERMAX_K0, THERMAX_B)
 
 SIGMA = 5.670374419e-8
@@ -72,18 +72,17 @@ def stick_response(m, T_C):
     when the target cannot be held), at a uniform cavity wall temperature T [C] over the block height,
     from the cycle's stick model (m.sim.axial_model, VaneHybridRadiation). -> dict of arrays per T:
     Q_block [W], Q_cell [W] (absorbed by the active cells), P_elec [W] (DC), s (0 closed .. 2 open)."""
+    from .cells import electric_power
     ax = m.sim.axial_model
     nA = int(m.storage.num_ax_segments)
-    fixed = getattr(m.sim, 'cell_eff_fixed', None)
-    fac = float(getattr(m.sim, 'cell_eff_factor', 1.0) or 1.0)
     out = {k: [] for k in ('Q_block', 'Q_cell', 'P_elec', 's')}
     for T in np.asarray(T_C, float):
         sol = ax.solve(np.full(nA, T + C2K), control=True)
         qc = np.asarray(sol['Q_cell'], float)
-        eff = cell_efficiency(ax.liner.band_gap, sol['T_liner_in'], flux=qc / ax.A_cell_cm2_seg, fixed=fixed) * fac
+        P = electric_power(m.sim, ax.liner, qc, sol['T_liner_in'], sol['T_liner_out'], ax.A_cell_cm2_seg)
         out['Q_block'].append(float(np.sum(sol['Q_block'])))
         out['Q_cell'].append(float(qc.sum()))
-        out['P_elec'].append(float(np.sum(qc * eff)))
+        out['P_elec'].append(float(np.sum(P)))
         out['s'].append(float(sol['s']))
     res = {k: np.asarray(v) for k, v in out.items()}
     res['T_C'] = np.asarray(T_C, float)
@@ -277,10 +276,12 @@ def run_plant2d(res, dx=0.05, dt=600.0, n_cycles=3, rot=None, cp_ins=None, refac
     oi = np.fromiter(g['outer'].keys(), int)
     oell = np.fromiter(g['outer'].values(), float)
 
-    eps = float(gr_emis(T_ref))
+    gray = graphite_emissivity(res.cfg).gray                          # graphite_emissivity.gray
+    eps = float(gray(T_ref))
     h0 = 4.0 * eps * SIGMA * T_ref ** 3 if cavity_radiation else 0.0
     kap_s = eps * float(res.cfg.get('shade', {}).get('surface_emissivity', 0.9) or 0.9)
-    kap_h = eps * float(res.cfg['heater'].get('emissivity', 0.85) or 0.85)
+    eps_el = res.cfg['heater'].get('emissivity')                       # None: graphite gray model
+    kap_h = eps * (float(gray(T_ref)) if eps_el is None else float(eps_el))
     T_el_max = float(res.cfg['heater']['max_temperature'])
     P_h = float(hm.heater.max_power)
     inner = {'discharge': {'stick': True}, 'charge': {'heater': True}, 'hold': {}}

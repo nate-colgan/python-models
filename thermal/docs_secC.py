@@ -163,7 +163,8 @@ def _sec_heater(doc, cfg, opt, cy):
                                                                        f"{P_cap / 1e6:.2f} MW at H = {H:g} m"],
         ['heater.max_power', str(h.get('max_power')), 'absolute override of the cap (used by the power searches '
                                                        'in cycle.py / optimize.py)'],
-        ['heater.emissivity', f"{h['emissivity']}", 'gray, constant'],
+        ['heater.emissivity', f"{h.get('emissivity')}", 'gray, constant; null = the graphite gray model '
+                                                        '(graphite_emissivity.gray) at the element temperature'],
         ['heater.charge_hr', f"{h.get('charge_hr')}", 'target charge time for the heater search'],
     ], widths=[1.7, 1.3, 4.1])
 
@@ -174,7 +175,8 @@ def _sec_heater(doc, cfg, opt, cy):
            r'{\frac{1-\varepsilon_h}{\varepsilon_h} + 1 + \frac{A_{h,i}}{A_{w,i}}\,\frac{1-\varepsilon_{gr}(T_{w,i})}'
            r'{\varepsilon_{gr}(T_{w,i})}},\qquad A_{h,i} = \pi D_h\,\Delta z_i,\quad A_{w,i} = 2\pi r_{in,h}\,\Delta z_i',
            where='T_h: heater temperature (one value for the whole heater); T_w,i: inner-wall node of ring i; '
-                 'eps_gr from properties.gr_emis.')
+                 'eps_gr (and eps_h when heater.emissivity is null) from the graphite gray model '
+                 '(properties.graphite_emissivity: graphite_emissivity.gray).')
     doc.p("Rings do not exchange radiation with each other, and the cavity floor and ceiling are not modeled. "
           "The power each ring receives therefore depends only on its own wall temperature.")
     doc.h3('Heater temperature and power control')
@@ -236,14 +238,16 @@ def _fig_heater_curve(h, H, cfg):
     try:
         import matplotlib.pyplot as plt
         from scipy.optimize import brentq
-        from .properties import gr_emis
+        from .properties import graphite_emissivity
     except Exception:
         return None
+    gr_emis = graphite_emissivity(cfg).gray
     sig = 5.67036713e-8
     from .heater import element
     r_h = element(h, H, float(cfg['storage']['T_min']))['r_h']
     D = 2 * r_h
-    eps_h = float(h['emissivity'])
+    eps_el = h.get('emissivity')                     # None: graphite gray model at the element temperature
+    eps_h_of = (lambda Tx: float(gr_emis(Tx))) if eps_el is None else (lambda Tx: float(eps_el))
     T_hmax = float(h['max_temperature'])
     Pm = float(h['max_power_per_m'])
     T_max = float(cfg['storage']['T_min']) + float(cfg['storage']['block_temp_range'])
@@ -254,8 +258,8 @@ def _fig_heater_curve(h, H, cfg):
         P, Th = [], []
         for T in Tw:
             eg = float(gr_emis(T))
-            R = (1 - eps_h) / eps_h + 1 + (1 / ar) * (1 - eg) / eg
-            q = lambda Tx: sig * (Tx ** 4 - T ** 4) * np.pi * D / R
+            R = lambda Tx: (1 - eps_h_of(Tx)) / eps_h_of(Tx) + 1 + (1 / ar) * (1 - eg) / eg     # noqa: E731
+            q = lambda Tx: sig * (Tx ** 4 - T ** 4) * np.pi * D / R(Tx)                         # noqa: E731
             if q(T_hmax) >= Pm:
                 t_ = brentq(lambda Tx: q(Tx) - Pm, T + 0.1, T_hmax, xtol=0.5)
                 P.append(Pm); Th.append(t_)
