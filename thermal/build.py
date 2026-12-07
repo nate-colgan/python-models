@@ -120,14 +120,16 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
     # TPV cells (thermal/cells.py): an optimized-bandgap case replaces the stick table's bin edge and cell
     # absorptances with those of its design emitter temperature (the liner inner face at the target flux,
     # from the fresh table; degraded models of the design keep the same cells)
-    cells = CELLS.design_from_cfg(cfg, emissivity_table) if CELLS.get_case(p.get('cell_case')) else None
-    cell_case = CELLS.get_case(cells['case']) if cells else None
+    cells = CELLS.design_from_cfg(cfg, emissivity_table) if CELLS.case_from_cfg(p) else None
+    cell_case = CELLS.case_from_cfg(p) if cells else None
     if cells:
         if not liner_bool:
             raise ValueError("optimized cell cases (powerstick.cell_case) need the liner (liner_bool: true)")
         emissivity_table = CELLS.opt_table(cell_case, emissivity_table, cells['T_design_K'] - 273.15)
         say(f"[cells] {cells['case']}: design emitter {cells['T_design_K'] - 273.15:.0f} C ({cells['source']}), "
-            f"bottom gap {cells['Eg_eV']:.3f} eV, bin edge {cells['lam_g_um']:.3f} um")
+            f"bottom gap {cells['Eg_eV']:.3f} eV" + (f" (dEg {cells['dEg']:+.2f})" if cells.get('dEg') else '')
+            + (f", top gap {cells['Et_eV']:.3f} eV" if 'Et_eV' in cells else '')
+            + f", bin edge {cells['lam_g_um']:.3f} um")
     T_min, block_temp_range = s['T_min'], s['block_temp_range']
     L = s['L']
     num_ax, num_rad = s['num_ax_segments'], s['num_rad_segments']

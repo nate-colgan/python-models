@@ -23,8 +23,8 @@ graphite_emissivity:
                            #   heater when heater.emissivity is null): IG210_gray (Planck mean of IG210) | linear
 
 # -- Stick: cell emissivities per band [[wl_min, wl_max] um, active, bare, inactive] --
-# The cell model is the cost scenario's (opt_inputs cells: Pilot = the fit on this table; FOAK 2J_opt and NOAK
-# 3J_opt replace the 1.24 um edge and the active-cell absorptances with their own: thermal/cells.py)
+# The cell model is the cost scenario's (opt_inputs cells: Pilot = the fit on this table; FOAK and NOAK 2J_SS, the
+# contractor's 2-junction model, replaces the 1.24 um edge and the active-cell absorptances with its own: thermal/cells.py)
 emissivity_tables:
   - value:
       - [[0.1, 1.24], 0.9, 0.02, 0.02]    # below bandgap (1.24 um)

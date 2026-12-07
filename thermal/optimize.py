@@ -61,6 +61,7 @@ import numpy as np
 from .build import build_tinless, build_heater
 from .heater import heater_max_power, element as heater_element, element_mass, describe as describe_heater
 from .sizing import run_discharge, shade_open_resize, FluxUnreachable
+from .cells import CellDesignOutOfRange
 from .properties import storage_rho, storage_cp
 from . import tank as tk
 
@@ -68,7 +69,8 @@ C2K = 273.15
 # Model physics revision, recorded in each batch run's inputs.json: the batch reuses an earlier run only when it
 # matches (batch.find_reusable). Change it whenever a code change moves results for the same inputs.
 #   2026-12-04: IG210 graphite emissivity (graphite_emissivity), optimized-bandgap cells (cells.case)
-MODEL_REV = '2026-12-04 IG210 graphite, optimized cells'
+#   2026-12-07: FOAK and NOAK cells 2J_SS (Sylvia Spruytte's tandem model; thermal/ss_tandem.py)
+MODEL_REV = '2026-12-07 2J_SS cells for FOAK / NOAK'
 INFEASIBLE = 1e4
 FAILED = 1e5
 OBJECTIVE_MODES = ('lifetime_cost', 'min_capex', 'max_rte')
@@ -105,9 +107,11 @@ OPT_DEFAULTS = {
     # dependence; wins over case). case: None / 'fit' = the quadratic fit in the emitter (liner) temperature with
     # the flux derate (properties.panel_efficiency), on the YAML cell table; '2J_opt' / '3J_opt' = bandgap-
     # optimized 2- / 3-junction cells designed for the design's emitter temperature: design_T_C [C], None = the
-    # liner inner face at the design's target flux. Set by the cost scenarios: Pilot the fit, FOAK 2J_opt,
-    # NOAK 3J_opt (Nate 2026-12-04). Wear applies in every case.
-    'cells': {'efficiency': None, 'case': None, 'design_T_C': None},
+    # liner inner face at the design's target flux; '2J_SS' = 2-junction tandem on Sylvia Spruytte's model (lookup
+    # table; table: another table file, None = data/ss_tandem_2J.npz; dEg [eV] = its bottom-gap offset, -0.40..0, or
+    # the optional design variable cell_dEg). Set by the cost scenarios: Pilot the fit, FOAK and NOAK 2J_SS (Nate
+    # 2026-12-07; 2J_opt / 3J_opt before). Wear applies in every case.
+    'cells': {'efficiency': None, 'case': None, 'design_T_C': None, 'dEg': 0.0, 'table': None},
     # heater DC supply voltage [V] at full power (tube element sizing, heater current I = P / V for the leads,
     # arcing-clearance heater gap). voltage: None = the YAML heater.voltage; set by the cost scenarios
     # (Pilot 60, FOAK 80, NOAK 100 V). voltage_override: wins over both (heater supply voltage study).
@@ -221,7 +225,10 @@ OPT_DEFAULTS['design_vars'] = [list(v) for v in DESIGN_VARS]
 # lossy lead (w = 0) to low-loss ones; the optimizer picks w with the rest of the design, so the leads
 # are the cheapest that, with the rest of the plant, meet the RTE target.
 LEAD_W_VAR = ('lead_w', 0.0, 400.0, False, 'heater lead loss weight [$/MWh] (lead table capex vs loss range)')
-OPTIONAL_VARS = ('lead_w',)
+# Optional design variable, off unless listed in design_vars (Nate decides when): the 2J_SS cells' bottom-gap offset
+# [eV] below the efficiency optimum (more power per cm2 at some efficiency; cells.case '2J_SS' only)
+CELL_DEG_VAR = ('cell_dEg', -0.40, 0.0, False, '2J_SS cell bottom-gap offset [eV] (0 = most efficient)')
+OPTIONAL_VARS = ('lead_w', 'cell_dEg')
 
 
 def design_vars(opt):
@@ -451,6 +458,8 @@ def decode(x, opt):
              t_side=v['t_side'], t_top=v['t_top'], L_bot=v['L_bot'], T_max_C=min(v['T_max_C'], g['T_cap_C']))
     if 'lead_w' in v:
         d['lead_w'] = float(v['lead_w'])
+    if 'cell_dEg' in v:
+        d['cell_dEg'] = float(v['cell_dEg'])
     return d
 
 
@@ -468,6 +477,8 @@ def encode(design, opt):
     if any(d[0] == 'lead_w' for d in dv):    # older designs (no lead_w): the middle of its bounds
         lo_w, hi_w = next((d[1], d[2]) for d in dv if d[0] == 'lead_w')
         v['lead_w'] = design.get('lead_w', 0.5 * (lo_w + hi_w))
+    if any(d[0] == 'cell_dEg' for d in dv):  # designs without it: the run's cells.dEg (0 = most efficient)
+        v['cell_dEg'] = design.get('cell_dEg', float((opt.get('cells') or {}).get('dEg') or 0.0))
     return np.clip(np.array([v[d[0]] for d in dv], float), [d[1] for d in dv], [d[2] for d in dv])
 
 
@@ -507,6 +518,37 @@ def case_cfg(base_cfg, opt):
     return cfg
 
 
+def cell_design_info(m, r):
+    """Cells of a sized design (bandgap-designed cases): dict(case, T_design_C, Eg_eV, Et_eV, lam_g_um, dEg, label,
+    T_liner_plateau_C = [min, max] liner inner-face temperature while the shades regulate) or None."""
+    ci = getattr(m, 'cells', None)
+    if not ci:
+        return None
+    out = dict(case=ci['case'], T_design_C=ci['T_design_K'] - C2K, Eg_eV=ci['Eg_eV'], lam_g_um=ci['lam_g_um'],
+               dEg=ci.get('dEg', 0.0), Et_eV=ci.get('Et_eV'), label=ci.get('label'), source=ci.get('source'))
+    try:
+        fs, on = np.asarray(r['f_shade'], float), np.asarray(r['ps_active'], bool)
+        TL = np.asarray(r['T_liner'], float)[:len(fs)]
+        reg = on[:len(TL)] & (fs[:len(TL)] > m.f_shade_min + 1e-6) & (fs[:len(TL)] < m.f_shade_max - 1e-6)
+        if reg.any():
+            out['T_liner_plateau_C'] = [float(TL[reg].min() - C2K), float(TL[reg].max() - C2K)]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return out
+
+
+def set_cells(cfg, opt):
+    """Put the run's TPV cell model (opt['cells'], set by the cost scenario) into cfg['powerstick'] (in place)."""
+    cl = opt.get('cells') or {}
+    p = cfg['powerstick']
+    p['cell_efficiency'] = cl.get('efficiency')          # a number: flat efficiency (wins over the case)
+    p['cell_case'] = cl.get('case')                      # None = the quadratic fit; '2J_opt' / '3J_opt' / '2J_SS'
+    p['cell_design_T'] = None if cl.get('design_T_C') is None else float(cl['design_T_C']) + C2K
+    p['cell_dEg'] = float(cl.get('dEg') or 0.0)          # 2J_SS bottom-gap offset [eV]
+    p['cell_table'] = cl.get('table')                    # 2J_SS table file (None: data/ss_tandem_2J.npz)
+    return cfg
+
+
 def design_cfg(base_cfg, d, opt):
     """Model config for a physical design (inputs from base_cfg and opt)."""
     f = opt['fidelity']
@@ -526,10 +568,9 @@ def design_cfg(base_cfg, d, opt):
     s['num_ax_segments'] = max(10, int(round(d['H_block'] / f['dz'])))
     s['num_rad_segments'] = f['nrad']
     p['liner_side_len'], p['side_len'] = d['liner_side'], d['ps_side']
-    cl = opt.get('cells') or {}
-    p['cell_efficiency'] = cl.get('efficiency')          # a number: flat efficiency (wins over the case)
-    p['cell_case'] = cl.get('case')                      # None = the quadratic fit; '2J_opt' / '3J_opt'
-    p['cell_design_T'] = None if cl.get('design_T_C') is None else float(cl['design_T_C']) + C2K
+    set_cells(cfg, opt)
+    if d.get('cell_dEg') is not None:                    # optional design variable (2J_SS bottom-gap offset)
+        p['cell_dEg'] = float(d['cell_dEg'])
     cfg.setdefault('shade', {})['thickness'] = d['shade_thickness']
     rad = cfg.setdefault('radiation', {})
     rad['vane_rays'] = f['vane_rays']
@@ -919,9 +960,14 @@ def evaluate_design(d, base_cfg, opt):
                                    T_min_floor=g['T_min_floor_C'] + C2K, verbose=False, **_run_kw(cfg, opt))
     except FluxUnreachable:
         out.update(violations={'flux': 1.0}, feasible=False,
-                   heater={'reason': 'target flux not reached even with the shades fully open'})
+                   heater={'reason': 'target flux not reached with the shades fully open (from the start or '
+                                     'right after it: held only at T_max)'})
+        return out
+    except CellDesignOutOfRange as e:              # 2J_SS: the flux target needs cells off the table's T_design axis
+        out.update(violations={'cell_design': 1.0}, feasible=False, heater={'reason': str(e)})
         return out
     cfg = so.cfg
+    out['cell_design'] = cell_design_info(so.m, so.r)
     T_min_C = so.T_min - C2K
     out.update(T_min_C=T_min_C, swing=so.swing, volume_factor=so.volume_factor, sizing_runs=len(so.history),
                sizing_converged=so.converged, sizing_history=so.history)

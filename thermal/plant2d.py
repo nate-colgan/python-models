@@ -62,6 +62,12 @@ from .properties import (storage_rho, storage_cp, storage_tcx, graphite_emissivi
 SIGMA = 5.670374419e-8
 C2K = 273.15
 MAX_STICKS = 60                 # above this the grid gets large: use plan2d's periodic cell
+MAX_CELLS = 120_000             # grid cells inside the insulation outer radius; the Pilot at 50 mm is ~50k.
+                                # A 25 MW plant (hot zone ~35 m across) at 50 mm is ~400k: hours per run
+
+
+class PlantTooLarge(ValueError):
+    """The whole-plant grid would be too large to run in reasonable time (see MAX_CELLS, MAX_STICKS)."""
 
 
 # --------------------------------------------------------------------------
@@ -212,6 +218,23 @@ def _thermax_profile(r, r_i, r_o, T_i_C, h, T_amb_C):
 # --------------------------------------------------------------------------
 # solver
 # --------------------------------------------------------------------------
+def size_check(res, dx):
+    """Grid size of the whole-plant model of the cycle `res` at grid cell dx [m] -> (estimated cell count,
+    reason it is too large or None). The run time grows with the cell count (every step is a sparse solve)
+    and with the number of cavities."""
+    hz, geo = res.tank.hz, res.tank.geo
+    lay = hz.cluster or LY.plan(hz.layout, hz.N_ps)
+    R = float(geo.r_o) + 2 * dx
+    n_est = int(math.pi * R ** 2 / dx ** 2)
+    if lay['N'] <= MAX_STICKS and n_est <= MAX_CELLS:
+        return n_est, None
+    dx_fit = R * math.sqrt(math.pi / MAX_CELLS)
+    return n_est, (f"whole-plant 2-D model skipped: {lay['N']} sticks + {len(lay['heaters'])} heaters, plant "
+                   f"{2 * float(geo.r_o):.1f} m across -> ~{n_est:,} grid cells at {dx * 1e3:.0f} mm (limits "
+                   f"{MAX_STICKS} sticks, {MAX_CELLS:,} cells). Use a grid cell >= {dx_fit * 1e3:.0f} mm, "
+                   f"plan2d.run_plan2d (periodic cell), or force=True")
+
+
 def run_plant2d(res, dx=0.05, dt=600.0, n_cycles=3, rot=None, cp_ins=None, refactor_h=6.0, hyst_K=2.0,
                 charge_cap=2.5, n_table=36, cavity_radiation=True, frame_dt_h=None, hold_frame_dt_h=1.0, verbose=True,
                 force=False):
@@ -224,9 +247,12 @@ def run_plant2d(res, dx=0.05, dt=600.0, n_cycles=3, rot=None, cp_ins=None, refac
     hz, geo, c = tank.hz, tank.geo, tank.cfg
     pattern = hz.layout
     lay = hz.cluster or LY.plan(pattern, hz.N_ps)
-    if lay['N'] > MAX_STICKS and not force:
-        raise ValueError(f"{lay['N']} sticks: the whole-plant 2-D model is for small plants (<= {MAX_STICKS}); "
-                         f"use plan2d.run_plan2d (periodic cell) or force=True")
+    n_est, why = size_check(res, dx)
+    if why and not force:
+        raise PlantTooLarge(why)
+    if verbose:
+        print(f"plant2d: ~{n_est:,} grid cells at {dx * 1e3:.0f} mm, {lay['N']} sticks, "
+              f"{n_cycles} x {res.cycle_hr:.0f} h cycles ...", flush=True)
     H = float(m.H_block)
     S_cav, S_h = LY.square_side(m.r_in), LY.square_side(hm.r_in)
     d = LY.spacing(pattern, float(m.r_out), float(m.r_in), S_h ** 2)
@@ -508,6 +534,8 @@ def run_plant2d(res, dx=0.05, dt=600.0, n_cycles=3, rot=None, cp_ins=None, refac
         discharge()
         if last:
             snaps['end of discharge'] = field()
+        if verbose:
+            print(f"  cycle {cyc + 1}/{n_cycles} done ({(time.perf_counter() - t_run) / 60:.1f} min)", flush=True)
 
     # results: last cycle
     s = {k: (np.asarray(v) if k != 'phase' else v) for k, v in rec.items()}

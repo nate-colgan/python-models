@@ -16,6 +16,16 @@ Cases (YAML powerstick.cell_case / optimizer cells.case; a flat powerstick.cell_
                 T_design = the liner (shield) inner-face temperature at which the clean cells absorb the
                 design's target flux (storage.avg_flux, held by the shades), found self-consistently with the
                 bin edge it implies (design_temperature); YAML powerstick.cell_design_T [K] overrides it.
+  '2J_SS'       2-junction tandem on Sylvia Spruytte's model (contractor, Dec 2026; thermal/ss_tandem.py, spec
+                docs/tpv_ss_tandem_cell_spec.md): a lookup table generated from her parameter file
+                (data/ss_tandem_2J.npz; powerstick.cell_table / optimizer cells.table for another one). Used as
+                the _opt cases are (basis 'above_gap', T_design from the target flux, bin edge = the bottom gap of
+                the cell designed for T_design), with absorptance 1.0 above the gap (her 10 % parasitic loss is
+                inside eta_inband) and 1 - R_sub below it, both from the table's parameters. Optional bottom-gap
+                offset dEg [eV] (powerstick.cell_dEg / cells.dEg, -0.40..0): a lower bottom gap for more power per
+                cm2 at some efficiency. T_design must lie on the table's axis (1300-2200 C): a flux target that
+                needs a T_design outside it raises CellDesignOutOfRange (the optimizer: infeasible). Off-design
+                beyond the table's +-400 C: clamped, with a warning. About 2-3 points below 2J_opt.
 
 Cell basis of the _opt cases ("moderate"): sub-bandgap reflectance 98 %, above-gap absorptance 0.95, IQE 0.98;
 Voc 70 mV above the radiative limit per junction (record cells ~85 mV); series resistance 15 mOhm cm2, series
@@ -27,6 +37,7 @@ T_emitter. Dominant uncertainty: sub-bandgap reflectance (99 % -> 98 % costs ~3-
 fitted only within +-300 C of T_design. The bandgap fit is from the 1.5:1 emitter / cell area-ratio design and
 is used for every area ratio (< 0.005 eV spread from 1:1 to a large cavity).
 """
+import os
 import warnings
 from dataclasses import dataclass
 
@@ -41,6 +52,10 @@ OFF_DESIGN_MAX_C = 300.0               # |T_emitter - T_design| fitted
 _H, _C, _KB = 6.62607015e-34, 2.99792458e8, 1.380649e-23
 
 
+class CellDesignOutOfRange(ValueError):
+    """No design emitter temperature on the cell case's table delivers the target flux."""
+
+
 @dataclass(frozen=True)
 class OptCase:
     """A bandgap-optimized cell case (coefficients: docs/tpv_opt_cell_cases_spec.md, final; do not refit)."""
@@ -51,6 +66,11 @@ class OptCase:
     abs_above: float = 0.95  # cell absorptance above the gap (0.05 reflected to the emitter)
     abs_below: float = 0.02  # below the gap (98 % sub-bandgap reflectance)
     basis: str = 'above_gap'
+    T_design_range_C: tuple = T_DESIGN_RANGE_C      # fitted range (outside: a warning)
+    off_design_max_C: float = OFF_DESIGN_MAX_C      # |T_emitter - T_design| fitted (beyond: a warning)
+    design_bracket_K: tuple = (1000.0, 3600.0)      # bracket of the self-consistent T_design solve
+    strict_range: bool = False                      # True: T_design outside T_design_range_C raises
+    dEg: float = 0.0
 
     def Eg_eV(self, T_design_C):
         t = (np.asarray(T_design_C, float) + C2K) / 1000.0
@@ -87,14 +107,105 @@ OPT_CASES = {
 }
 
 
-def get_case(name):
-    """OptCase for '2J_opt' / '3J_opt'; None for None / 'fit' (the quadratic fit, or a flat efficiency)."""
+class SSCase:
+    """The 2J_SS case: 2-junction tandem on Sylvia Spruytte's model, through the generated lookup table
+    (thermal/ss_tandem.py). Same interface as OptCase; dEg [eV] = the cell's bottom-gap offset (<= 0)."""
+    basis = 'above_gap'
+    strict_range = True
+
+    def __init__(self, table=None, dEg=0.0):
+        from . import ss_tandem as SS
+        self.table = SS.load_table(os.path.abspath(table or SS.TABLE_FILE))
+        t, pf = self.table, self.table.meta['params']
+        self.name = '2J_SS'
+        self.label = t.meta.get('label')
+        self.source = t.meta.get('source')
+        self.abs_above = float(pf['a_above'])
+        self.abs_below = round(1.0 - float(pf['R_sub']), 12)
+        self.T_design_range_C = (float(t.T_axis[0]), float(t.T_axis[-1]))
+        self.off_design_max_C = float(min(-t.dT_axis[0], t.dT_axis[-1]))
+        self.design_bracket_K = tuple(v + C2K for v in self.T_design_range_C)
+        self.dEg = float(dEg or 0.0)
+        if not float(t.dEg_axis[0]) - 1e-9 <= self.dEg <= float(t.dEg_axis[-1]) + 1e-9:
+            raise ValueError(f"2J_SS: dEg = {self.dEg:g} eV outside the table's {t.dEg_axis[0]:g} to "
+                             f"{t.dEg_axis[-1]:g} eV")
+        if not t.meta.get('self_check', {}).get('passed'):
+            raise ValueError(f"2J_SS: the table {t.path} did not pass its self-check")
+
+    def _T(self, T_design_C):
+        T = np.asarray(T_design_C, float)
+        lo, hi = self.T_design_range_C
+        if np.any(T < lo - 1e-9) or np.any(T > hi + 1e-9):
+            raise CellDesignOutOfRange(f"2J_SS: design emitter temperature {np.min(T):.0f} C outside the table's "
+                                       f"{lo:.0f}-{hi:.0f} C")
+        return T
+
+    def Eg_eV(self, T_design_C):
+        """Bottom gap [eV] of the cell designed for T_design_C (with the offset dEg)."""
+        return self.table.Eb_spline(self._T(T_design_C)) + self.dEg
+
+    def Et_eV(self, T_design_C):
+        """Top gap [eV] of that cell (reporting)."""
+        T = self._T(T_design_C)
+        pts = np.stack(np.broadcast_arrays(T, np.full(np.shape(T), self.dEg)), -1)
+        return self.table.Et_interp(pts.reshape(-1, 2)).reshape(np.shape(T))
+
+    def bin_edge_um(self, T_design_C):
+        return HC_EV_UM / self.Eg_eV(T_design_C)
+
+    def eta_inband_pct(self, T_emitter_C, T_design_C):
+        """In-band efficiency [%] of the cell designed for T_design, at T_emitter (offset clamped to the table)."""
+        return 100.0 * self.table.eta_inband(T_emitter_C, float(self._T(T_design_C)), self.dEg)
+
+    def outputs(self, Q_above, Q_below, T_emitter_C, T_design_C):
+        """Spec section 6.3: P_el = eta_inband x Q_above, Q_cell_heat = Q_above + Q_below - P_el, eta_total,
+        eta_inband, the cell's gaps, bin edge and table label (same units as Q_above / Q_below)."""
+        eta = self.eta_inband_pct(T_emitter_C, T_design_C) / 100.0
+        Qa, Qb = np.asarray(Q_above, float), np.asarray(Q_below, float)
+        P = eta * Qa
+        return dict(P_el=P, Q_cell_heat=Qa + Qb - P, eta_total=P / (Qa + Qb), eta_inband=eta,
+                    Et_eV=float(self.Et_eV(T_design_C)), Eb_eV=float(self.Eg_eV(T_design_C)),
+                    bin_edge_um=float(self.bin_edge_um(T_design_C)), label=self.label)
+
+    def eta_inband_opt_pct(self, T_emitter_C):
+        """In-band efficiency [%] of cells redesigned for each emitter temperature (NaN off the table's axis)."""
+        T = np.asarray(T_emitter_C, float)
+        lo, hi = self.T_design_range_C
+        out = np.full(T.shape, np.nan)
+        ok = (T >= lo) & (T <= hi)
+        out[ok] = [100.0 * float(self.table.eta_inband(t, t, self.dEg)) for t in T[ok]]
+        return out
+
+
+_SS_CACHE = {}
+
+
+def get_case(name, dEg=0.0, table=None, **kw):
+    """Cell case object for '2J_opt' / '3J_opt' / '2J_SS'; None for None / 'fit' (the quadratic fit, or a flat
+    efficiency). dEg [eV] and table (a 2J_SS table file, default data/ss_tandem_2J.npz): 2J_SS only."""
+    if 'R_sub' in kw:
+        raise ValueError("2J_SS: R_sub comes from the table's parameter file; edit data/ss_tandem_params.json and "
+                         "regenerate the table (tools/generate_ss_tandem_table.py)")
+    if kw:
+        raise TypeError(f"get_case: unexpected arguments {sorted(kw)}")
     if name is None or str(name).lower() in ('fit', 'none', ''):
         return None
+    if str(name).lower() == '2j_ss':
+        key = (os.path.abspath(table) if table else None, round(float(dEg or 0.0), 9))
+        if key not in _SS_CACHE:
+            _SS_CACHE[key] = SSCase(table, dEg)
+        return _SS_CACHE[key]
+    if float(dEg or 0.0) != 0.0:
+        raise ValueError(f"cell case {name}: the bottom-gap offset dEg applies to 2J_SS only")
     for k, v in OPT_CASES.items():
         if str(name).lower() == k.lower():
             return v
-    raise ValueError(f"unknown cell case {name!r}: None / 'fit' or one of {list(OPT_CASES)}")
+    raise ValueError(f"unknown cell case {name!r}: None / 'fit' or one of {list(OPT_CASES) + ['2J_SS']}")
+
+
+def case_from_cfg(p):
+    """Cell case object of a config's powerstick section (cell_case, cell_dEg, cell_table); None for the fit."""
+    return get_case(p.get('cell_case'), dEg=p.get('cell_dEg') or 0.0, table=p.get('cell_table'))
 
 
 # ---- stick optics (shared with axial.LinerTable) ----------------------------------------------------------
@@ -173,8 +284,14 @@ def design_temperature(case, base_table, f_bare, f_active, r_ratio, eps_in_fn, f
         tab = opt_table(case, base_table, T_d - C2K)
         return brentq(lambda T: cell_flux(tab, T, f_bare, f_active, r_ratio, eps_in_fn, m)[0][0] - flux_wcm2,
                       400.0, 5000.0, xtol=1e-6)
-    lo, hi = 1000.0, 3600.0                    # bracket for the bin-edge temperature (the fit stays positive)
-    g = lambda T_d: T_needed(T_d) - T_d
+    lo, hi = getattr(case, 'design_bracket_K', (1000.0, 3600.0))   # bin-edge temperatures the case covers
+    g = lambda T_d: T_needed(T_d) - T_d                              # noqa: E731
+    g_lo, g_hi = g(lo), g(hi)
+    if g_lo * g_hi > 0:
+        end = hi if g_lo > 0 else lo      # needs a hotter liner than any design: the hot end
+        raise CellDesignOutOfRange(
+            f"{case.name}: no design emitter temperature in {lo - C2K:.0f}-{hi - C2K:.0f} C delivers {flux_wcm2:g} "
+            f"W/cm2 (the cells designed for {end - C2K:.0f} C need the liner at {T_needed(end) - C2K:.0f} C)")
     return float(brentq(g, lo, hi, xtol=1e-4))
 
 
@@ -186,7 +303,7 @@ def design_from_cfg(cfg, base_table=None, eps_in_fn=None):
     p = cfg['powerstick']
     if p.get('cell_efficiency') is not None:
         return None
-    case = get_case(p.get('cell_case'))
+    case = case_from_cfg(p)
     if case is None:
         return None
     if base_table is None:
@@ -201,13 +318,52 @@ def design_from_cfg(cfg, base_table=None, eps_in_fn=None):
         T_d = design_temperature(case, base_table, p['f_bare'], p['f_active'], p['side_len'] / p['liner_side_len'],
                                  eps_in_fn, cfg['storage']['avg_flux'])
         src = f"liner inner face at the {cfg['storage']['avg_flux']:g} W/cm2 target flux"
-    T_d = float(T_d)
+    try:
+        T_d = float(T_d)
+    except (TypeError, ValueError):
+        raise ValueError(f"powerstick.cell_design_T = {T_d!r}: give the design emitter temperature in K, or null "
+                         f"to use the liner inner face at storage.avg_flux (the cell case goes in "
+                         f"powerstick.cell_case)") from None
     T_dC = T_d - C2K
-    if not T_DESIGN_RANGE_C[0] <= T_dC <= T_DESIGN_RANGE_C[1]:
+    rng = case.T_design_range_C
+    if not rng[0] <= T_dC <= rng[1]:
+        if case.strict_range:
+            raise CellDesignOutOfRange(f"{case.name}: design emitter temperature {T_dC:.0f} C outside "
+                                       f"{rng[0]:.0f}-{rng[1]:.0f} C")
         warnings.warn(f"{case.name}: design emitter temperature {T_dC:.0f} C outside the fitted "
-                      f"{T_DESIGN_RANGE_C[0]:.0f}-{T_DESIGN_RANGE_C[1]:.0f} C", stacklevel=2)
-    return dict(case=case.name, T_design_K=T_d, lam_g_um=float(case.bin_edge_um(T_dC)),
-                Eg_eV=float(case.Eg_eV(T_dC)), source=src)
+                      f"{rng[0]:.0f}-{rng[1]:.0f} C", stacklevel=2)
+    out = dict(case=case.name, T_design_K=T_d, lam_g_um=float(case.bin_edge_um(T_dC)),
+               Eg_eV=float(case.Eg_eV(T_dC)), source=src, dEg=case.dEg)
+    if hasattr(case, 'Et_eV'):
+        out.update(Et_eV=float(case.Et_eV(T_dC)), label=case.label, table=case.table.path)
+    return out
+
+
+def liner_T_at_flux(cfg, base_table=None, eps_in_fn=None):
+    """Liner inner-face temperature [K] at which the design's clean cells absorb the target flux
+    (storage.avg_flux), with the stick emissivity table the model uses: an _opt / 2J_SS case's own table (with
+    cell_design_T null this is the design emitter temperature; pinned: the table of the pinned design
+    temperature), else (fit or flat efficiency) the YAML table."""
+    from scipy.optimize import brentq
+    from .properties import graphite_emissivity, liner_eps_in
+    p = cfg['powerstick']
+    flux = float(cfg['storage']['avg_flux'])
+    if base_table is None:
+        base_table = [(tuple(r[0]), float(r[1]), float(r[2]), float(r[3])) for r in cfg['emissivity_tables'][0]['value']]
+    if eps_in_fn is None:
+        em = graphite_emissivity(cfg).emitter
+        mat = cfg.get('liner_material', 'tac')
+        eps_in_fn = lambda wl, T: liner_eps_in(mat, wl, T, em)          # noqa: E731
+    r_ratio = p['side_len'] / p['liner_side_len']
+    case = None if p.get('cell_efficiency') is not None else case_from_cfg(p)
+    table = base_table
+    if case is not None:
+        T_d = p.get('cell_design_T')
+        if T_d is None:
+            return float(design_temperature(case, base_table, p['f_bare'], p['f_active'], r_ratio, eps_in_fn, flux))
+        table = opt_table(case, base_table, float(T_d) - C2K)
+    return float(brentq(lambda T: cell_flux(table, T, p['f_bare'], p['f_active'], r_ratio, eps_in_fn)[0][0] - flux,
+                        400.0, 5000.0, xtol=1e-6))
 
 
 def electric_power(sim, liner, Q_cell, T_liner_in, T_liner_out, A_cell_cm2_seg):
@@ -222,9 +378,11 @@ def electric_power(sim, liner, Q_cell, T_liner_in, T_liner_out, A_cell_cm2_seg):
         return Q_cell * eff
     T_d = float(sim.cell_T_design) - C2K
     T_e = np.asarray(T_liner_in, float) - C2K
-    if not getattr(sim, '_cell_off_design_warned', False) and np.any(np.abs(T_e - T_d) > OFF_DESIGN_MAX_C):
-        sim._cell_off_design_warned = True
-        warnings.warn(f"{case.name}: emitter {np.min(T_e):.0f}-{np.max(T_e):.0f} C is more than "
-                      f"{OFF_DESIGN_MAX_C:.0f} C from the design {T_d:.0f} C (off-design fit range)", stacklevel=2)
+    lim = getattr(case, 'off_design_max_C', OFF_DESIGN_MAX_C)
+    if not getattr(sim, '_cell_off_design_warned', False) and np.any(np.abs(T_e - T_d) > lim):
+        sim._cell_off_design_warned = True                    # once per run
+        warnings.warn(f"{case.name}: emitter {np.min(T_e):.0f}-{np.max(T_e):.0f} C is more than {lim:.0f} C from "
+                      f"the design {T_d:.0f} C (off-design range" + ("; clamped to it)" if case.strict_range else ")"),
+                      stacklevel=2)
     eta = case.eta_inband_pct(T_e, T_d) / 100.0
     return Q_cell * liner.above_frac(T_liner_out) * eta * getattr(sim, 'cell_eff_factor', 1.0)

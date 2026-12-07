@@ -326,8 +326,8 @@ def test_cost_scenario_heater_fixed():
 
 
 def test_cost_scenario_cell_efficiency():
-    """Cell model per scenario (Nate, 2026-12-04; was 2026-11-25 Pilot / FOAK fit, NOAK flat 55%): Pilot the
-    quadratic fit, FOAK 2J_opt, NOAK 3J_opt; design_cfg carries it to powerstick.cell_case, build_tinless to the
+    """Cell model per scenario (Nate, 2026-12-07; 2026-12-04 FOAK 2J_opt, NOAK 3J_opt; 2026-11-25 Pilot / FOAK fit,
+    NOAK flat 55%): Pilot the quadratic fit, FOAK and NOAK 2J_SS; design_cfg carries it to powerstick.cell_case, build_tinless to the
     simulation (sim.cell_case, the design emitter temperature); properties.cell_efficiency returns a flat value
     (or the fit with None)."""
     from thermal import optimize as O
@@ -336,7 +336,7 @@ def test_cost_scenario_cell_efficiency():
     from thermal.properties import cell_efficiency, panel_efficiency
     base = load_config(os.path.join(ROOT, 'tinless_model_input.yaml'))
     d = O.design_from_cfg(base)
-    for sc, case in (('Pilot', None), ('FOAK', '2J_opt'), ('NOAK', '3J_opt'), (None, None)):
+    for sc, case in (('Pilot', None), ('FOAK', '2J_SS'), ('NOAK', '2J_SS'), (None, None)):
         opt = O.build_opt({'economics': {'cost_scenario': sc}})
         assert opt['cells']['efficiency'] is None and opt['cells']['case'] == case
         cfg = O.design_cfg(base, d, opt)
@@ -345,7 +345,7 @@ def test_cost_scenario_cell_efficiency():
         assert m.sim.cell_eff_fixed is None and m.sim.cell_case is CELLS.get_case(case)
         assert (m.cells is None) == (case is None)
         if case:
-            assert 1000 < m.cells['T_design_K'] - 273.15 < 2600
+            assert 1300 <= m.cells['T_design_K'] - 273.15 <= 2200
     flat = O.build_opt({'economics': {'cost_scenario': 'NOAK'}, 'overrides': {'cells': {'efficiency': 0.55}}})
     m = build_tinless(O.design_cfg(base, d, flat), geometry_only=True)
     assert m.sim.cell_eff_fixed == 0.55 and m.sim.cell_case is None          # a flat efficiency wins

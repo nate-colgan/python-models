@@ -16,36 +16,52 @@ liner_material: graphite      # tac = TaC-coated inner face; graphite = uncoated
 shade_bool: True       # True = insulating graphite shade, False = no shade
 print_outputs_bool: True
 
+# -- Graphite emissivity (thermal/properties.py: graphite_emissivity) -----------
+graphite_emissivity:
+  emitter: IG210_spectral  # liner (shield) inner face the cells see: IG210_spectral (measured IG210, Hi-TRACE) |
+                           #   IG210_gray | linear (the old gray 0.679 + 6e-5 T[K])
+  gray: IG210_gray         # every other graphite surface (block cavity walls, liner outer face, heater cavity wall,
+                           #   heater when heater.emissivity is null): IG210_gray (Planck mean of IG210) | linear
+
 # -- Emissivity Table ---------------------------------------------------------
 # Format per band: [[wl_min, wl_max], emis_active, emis_bare, emis_inactive]
 # Use range format to allow time-varying tables (e.g. panels offline during charging)
+# Bands are in wavelength [um]. Light at wavelengths SHORTER than the bandgap wavelength (here 1.24 um) has
+# photons above the bandgap energy: that's the light the cells can convert.
+# powerstick.cell_case 2J_opt / 3J_opt replaces the bin edge and the active-cell absorptances (thermal/cells.py)
 emissivity_tables:
   - range: [0, end_time-1]
     value:
-      - [[0.1, 1.24], 0.9, 0.02, 0.02]   # below bandgap
-      - [[1.24, 20.0], 0.015, 0.02, 0.02]  # above bandgap
+      - [[0.1, 1.24], 0.9, 0.02, 0.02]   # above-gap photons (short wavelengths): absorbed by the cells
+      - [[1.24, 20.0], 0.015, 0.02, 0.02]  # below-gap photons (long wavelengths): mostly reflected
 
 # -- Storage Block ------------------------------------------------------------
 storage:
-  avg_flux: 10            # average power density to extract [W/cm^2]
+  avg_flux: 12.5            # average power density to extract [W/cm^2]
   duration_hr: 50          # discharge duration [hr]
-  T_min: 2173              # minimum (empty) block temperature [K]
-  block_temp_range: 500    # operating temperature swing [K]
-  L: 3                   # axial length [m]
-  block_height: 10       # block + heater + shade height [m]; null -> L. Stick + liner (length L) hang top-aligned
+  T_min: 2113              # minimum (empty) block temperature [K]
+  block_temp_range: 660    # operating temperature swing [K]
+  L: 7.79                  # stick axial length [m]
+  block_height: 10.54       # block + heater + shade height [m]; null -> L. Stick + liner (length L) hang top-aligned
   num_ax_segments: 20      # TOTAL block rings over block_height (split lower/active zone by height)
   num_rad_segments: 5
 
 # -- Powerstick ---------------------------------------------------------------
 powerstick:
-  side_len: 0.13           # square cross-section side length [m]
+  side_len: 0.233           # square cross-section side length [m]
   area_ratio: 10           # r_in / r_ps_eff. IGNORED when shade_bool: true (cavity = minimum that fits the shade around the liner)
   cooling_temp: 323        # powerstick cooling temperature [K]
   f_bare: 0.05
   f_active: .9
-  liner_side_len: 0.25     # square side length of liner [m]; r_liner = 2*side_len/pi
+  liner_side_len: 0.39     # square side length of liner [m]; r_liner = 2*side_len/pi
   liner_thickness: 0.005  # liner wall thickness [m] (grafoil: 0.0005; also the liner-bottom plate)
   tungsten_foil: false   # add W foil between TaC face and powerstick
+  cell_case: 3J_opt        # TPV cells (thermal/cells.py): null = quadratic fit in the emitter T (this table) |
+                         #   2J_opt / 3J_opt = bandgap-optimized 2- / 3-junction cells for the design emitter T
+  cell_design_T: null      # [K] the emitter temperature the 2J_opt / 3J_opt cells are designed for: a number in K,
+                         #   or null -> the liner inner-face temperature at storage.avg_flux (usual choice).
+                         #   Not a case name. Ignored when cell_case is null.
+  cell_efficiency: null  # a number = flat cell efficiency (wins over cell_case)
 
 # -- Insulating Shade -------------------------------------------------------
 # Octagonal shade surrounding the liner.
@@ -54,11 +70,11 @@ powerstick:
 # f_shade is found by bisection to hold cell flux at storage.avg_flux.
 # shade_bool=False disables the shade.
 shade:
-  liner_to_shade_perimeter_ratio: 1.707  # 1 + sqrt(2)/2; octagon with L = liner_side_len
-  thickness: 0.0391          # shade wall thickness [m]
+  liner_to_shade_perimeter_ratio: 1.70711  # 1 + sqrt(2)/2; octagon with L = liner_side_len (legacy porous shade only)
+  thickness: 0.0762          # shade wall thickness [m]
   surface_emissivity: 0.9         # emissivity of shade surfaces
   corner_gap: 0.003175     # gap between adjacent panel edges at fully-closed [m] (= 1/8 in)
-  model: vanes               # axial model only: vanes = 8 centre-pivoted vanes in a square cavity (closed/open
+  model: vanes               # axial model only: vanes = 8 center-pivoted vanes in a square cavity (closed/open
                              #   limits ray-traced; setpoint held when between them) | porous = thin porous sheet
   vane_clearance: 0.005      # [m] vanes: min clearance to liner/wall when open. Vane length = liner side +
                              #   sqrt(2)*clearance; cavity side >= 4*vane length + 2*clearance (bore enlarged if needed)
@@ -76,7 +92,7 @@ bottom_cap:
   temperature: null         # [K]; null -> powerstick.cooling_temp. Emissivity = emis_bare (gas director)
 
 cavity_ends:                # floor + ceiling: thin graphite over Thermax, reradiating
-  emissivity: null          # null -> graphite emissivity gr_emis(T)
+  emissivity: null          # unused (reradiating surfaces)
   ceiling_gap: 0.01         # radial gap ceiling inner edge -> liner outer wall [m] (treated closed)
 
 radiation:
@@ -97,14 +113,14 @@ radiation:
 # Phase 2: T_heater reaches max_temperature; power reduces to hold that temp.
 # Heating stops when block T_avg reaches T_min + block_temp_range.
 heater:
-  voltage: 60.0             # V   DC across the element at full power (tube)
+  voltage: 100.0             # V   DC across the element at full power (tube)
   wall_ratio: 0.1           # -   tube wall thickness / outer diameter (tube)
   legs: 1                   # -   tube slit into this many strips in series (1 = down the tube, separate return)
   density: 1850.0           # kg/m3 element graphite (mass -> cost at the column graphite $/kg)
   area_ratio: 2.81           # D_cavity / D_heater; heater cavity also sets the tank layout (tank.py)
   max_temperature: 2873     # K   (maximum heater surface temperature)
   max_power_per_m: 53900   # W/m (maximum electrical power per m of heater length)
-  emissivity: 0.85           # gray-body emissivity of heater surface
+  emissivity: null           # null -> graphite gray model (graphite_emissivity.gray) at the element T; a number = gray constant
   charge_hr: 50           # target charge time [h] for the heater-cavity search; null -> end_time
 
 # -- System-scale steel tank (thermal/tank.py; steel_tank_system_brief.md) ----
@@ -130,7 +146,7 @@ tank:
     rho_cellular_glass: 120.0  # kg/m3
     hung_kg_per_pair: 1500.0   # kg per stick + heater pair hung from the deck (stick, heater, liner,
                                #   shades, drives) (PLACEHOLDER)
-  thermax: {rho: 640.0}     # kg/m3; k(T) in properties.thermax_tcx
+  thermax: {rho: 640.0, cp: 2000.0}     # kg/m3, J/kgK (cp: whole-plant 2-D only); k(T) in properties.thermax_tcx
   columns:
     thickness: 0.23         # m graphite column thickness (constant); the width varies with height
     w_max: 0.513            # m largest graphite width (hot face). Pitch = sqrt(capacity / areal load),

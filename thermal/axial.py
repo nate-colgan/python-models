@@ -293,7 +293,8 @@ class LinerBottom:
         liner walls; the latter is liner-ring heat that the local liner->stick model
         already credits to the stick sides. So the liner bottom's NET extra heat to
         the stick sides is Q_pad - Q_cap (the cap's share comes out of it), and
-        total heat to the stick = liner rings + Q_pad exactly.
+        total heat to the stick = liner rings + Q_pad exactly. With include_cells, the bottom ring's
+        Q_ps gets + Q_pad (the stick total, cap included) and its Q_cell gets + Q_LB_cells_active.
           Q_LB_cells        net extra heat to the stick sides [W] (may be < 0)
           Q_LB_cells_active its cell share (lowest segment's cell/total ratio)
           Q_LB_sides_gross  radiation absorbed by the stick sides from LB (mostly
@@ -660,7 +661,7 @@ class AxialRadiation:
                 out['Q_cell'] = Q_cell.copy()
                 out['Q_cell'][0] += po['Q_LB_cells_active']
                 out['Q_ps'] = Q_ps.copy()
-                out['Q_ps'][0] += po['Q_LB_cells']
+                out['Q_ps'][0] += po['Q_pad']        # stick total = liner rings + Q_pad (sides + bottom cap)
         out['Q_sink'] = float(Q_sink)
         out['balance_err'] = abs(Q_block.sum() - Q_sink) / max(abs(Q_block.sum()), 1e-30)
         out['dQ_dTw'] = self._dQ_dTw(x, f, E_B, eps_B, Q_tgt)
@@ -923,7 +924,7 @@ class VaneHybridRadiation:
         Q_sink = float(Q_ps.sum()) + pad_out.get('Q_pad', 0.0)
         if inc:
             Q_cell = Q_cell.copy(); Q_cell[0] += pad_out['Q_LB_cells_active']
-            Q_ps = Q_ps.copy(); Q_ps[0] += pad_out['Q_LB_cells']
+            Q_ps = Q_ps.copy(); Q_ps[0] += pad_out['Q_pad']      # sides + bottom cap
         tot = lambda i: float(sols[i]['Q_cell'].sum()) if sols[i] is not None else np.nan
         out = dict(s=s, w=s / 2.0, f=1.0 - s / 2.0, vane_angle=self.angle_of(s),
                    Q_block=Q_block, Q_ps=Q_ps, Q_cell=Q_cell, Q_sink=Q_sink,

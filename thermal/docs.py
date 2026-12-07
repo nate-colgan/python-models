@@ -46,6 +46,39 @@ def run_example(base_cfg, opt, log_dir, verbose=False):
     return top, cy
 
 
+def doc_config(base_cfg, opt, top=None, model_yaml='tinless_model_input.yaml'):
+    """Full model config for the document's base case (sections 2-7) -> (cfg, description).
+    A model YAML with a design is used as it is. The optimizer YAML is slim (only the physics the optimizer
+    uses, no design), so then the model YAML fills in the rest, with the optimizer YAML's values winning, and
+    the design is the example design (top) when there is one, else the model YAML's. The base case always uses
+    the fitted cell efficiency, whatever cell model the YAML picks: section 4.5 covers every cell option."""
+    import copy
+    from . import optimize as O
+    from .build import load_config
+    if O.design_from_cfg(base_cfg) is not None:
+        cfg = copy.deepcopy(base_cfg)
+        pp = cfg['powerstick']
+        pp['cell_case'] = pp['cell_efficiency'] = pp['cell_design_T'] = None
+        return cfg, 'the design in the YAML'
+    if not os.path.exists(model_yaml):
+        raise ValueError(f"the YAML holds no design and {model_yaml} is missing: pass a model YAML config")
+    full = O.merge(load_config(model_yaml), base_cfg)
+    if top is not None:
+        d = dict(top['design'])
+        if top.get('T_min_C') is not None:
+            d['T_min_guess_C'] = top['T_min_C']
+        cfg = O.design_cfg(full, d, O.merge(opt, {'fidelity': O.DETAILED}))
+        src = ("the example design of section 8, with the optimizer YAML's physics and the model YAML "
+               f"({model_yaml}) for the keys the optimizer YAML doesn't have")
+    else:
+        cfg = full
+        src = (f"the design in {model_yaml}, with the optimizer YAML's physics where the two differ (the "
+               "optimizer YAML holds no design)")
+    pp = cfg['powerstick']
+    pp['cell_case'] = pp['cell_efficiency'] = pp['cell_design_T'] = None
+    return cfg, src
+
+
 def latest_run(root='opt_runs'):
     """Most recent run folder under root that has a feasible design."""
     from . import optimize as O
@@ -96,52 +129,96 @@ def opt_inputs_table(doc, opt, groups=None, size=8):
 # --------------------------------------------------------------------------
 def sec_optimizer(doc, opt):
     from . import optimize as O
+    ob = opt.get('objective') or {}
+    mode = str(ob.get('mode') or 'lifetime_cost')
+    ec = opt['economics']
+    g = opt['geometry']
     doc.h1('9. The optimizer')
-    doc.p("The optimizer (thermal/optimize.py, driven by tinless system optimizer.ipynb) searches the design "
-          "variables below for the plant with the lowest lifetime cost. Each candidate is a complete plant: the cell "
-          "model is sized, run, scaled to a plant in a tank, costed and scored. Every evaluation is logged (one JSON "
-          "line per design) so runs can be reloaded and reported.")
-    doc.h2('9.1 Objective')
-    doc.p("One electricity price is used for buying and selling, so lost energy is valued in dollars and traded "
-          "directly against capital cost:")
-    doc.eq(r'\mathrm{minimize}\;\; C_{life} = (1+f_{soft})\,(C_0 + n_{rep}C_{cells} + n_{clean}C_{clean})'
-           r' + p_e\,(E_{AC,in} - E_{AC,net})\,N_{cyc/yr}\,Y',
-           where='first term: lifetime capex; second: value of the electricity lost over the life')
-    doc.p(f"with f_soft = {opt['economics']['soft_cost_frac']}, p_e = ${opt['economics']['elec_price']:.0f}/MWh, "
-          f"N_cyc/yr = {opt['economics']['cycles_per_year']:.2f} (one-week cycle) and Y = "
-          f"{opt['economics']['lifetime_yr']:.0f} years. C_0 is the sum of the initial capex lines, E_AC,in the "
-          "electricity bought per cycle (charge + hold) and E_AC,net the electricity sold per cycle net of fans, "
-          "both at life-average cell condition. Capex is reported without the electricity term. An optional floor "
-          f"RTE >= rte_min ({opt['objective']['rte_min']}) can be imposed.")
-    doc.p("Differential evolution minimizes f:")
-    doc.eq(r'f = C_{life}/10^6\;\;\mathrm{(feasible)},\qquad f = ' + f"{O.INFEASIBLE:g}" +
-           r' + 10^3\sum_i v_i\;\;\mathrm{(infeasible)},\qquad f = ' + f"{O.FAILED:g}" + r'\;\;\mathrm{(model\ error)}',
-           where='v_i: normalized constraint violations (table below).')
-    doc.review("The penalty is a large constant plus a slope, so infeasible designs are ranked among themselves by "
-               "total violation but carry no information about cost; DE recovers by replacing them. A design that "
-               "is barely infeasible is never compared with feasible ones on cost.")
+    doc.p("The optimizer (thermal/optimize.py, run from tinless system optimizer.ipynb) searches over the design "
+          "variables for the cheapest plant that meets the requirements. Each candidate design is built and run as "
+          "a complete plant: the stick and heater cells are sized and simulated, multiplied up into a plant in a "
+          "tank, costed and scored (section 9.3). Every design it evaluates is logged, one line per design, so a "
+          "run can be reloaded, re-ranked and reported later.")
 
+    # ---------------------------------------------------------------- 9.1
+    doc.h2('9.1 What it minimizes')
+    doc.p("There are three objective modes (objective.mode). Since 2026-12-03 the first one is the main one:")
+    doc.bl([
+        [("min_capex: ", {'bold': True}),
+         ("the lowest lifetime capex at a required net round-trip efficiency (RTE). Lifetime capex is the initial "
+          "capex plus the cell replacements and cleanings over the life, all with soft costs. A design whose net "
+          "RTE falls short of the target is infeasible. Nothing in this mode uses an electricity price. That's on "
+          "purpose: the price isn't known, and customers compare plants on capex against RTE. Running it at "
+          "several targets traces a capex vs RTE curve (section 9.8).", {})],
+        [("max_rte: ", {'bold': True}),
+         ("the highest net RTE, keeping every other constraint. Capex only breaks near-ties, with a very weak "
+          f"weight ({O.MAX_RTE_CAPEX_W:g} points of RTE per $, i.e. $1000M per point). Without it, the top design "
+          "could be one that costs far more than a design a hair below it. This gives the right-hand end of a "
+          "capex vs RTE curve: the highest RTE the setup can reach.", {})],
+        [("lifetime_cost: ", {'bold': True}),
+         ("the original mode, still the code default: lifetime capex plus the value of the electricity lost over "
+          "the life, at one price for buying and selling. It trades efficiency against capex in dollars, so the "
+          "best design depends on the price.", {})],
+    ])
+    tgt = ob.get('rte_target')
+    doc.p(("This build: ", {'bold': True}),
+          f"objective.mode = '{mode}'" + (f", RTE target {tgt * 100:.1f} % (tolerance {ob.get('rte_tol', 0.001) * 100:.1f} "
+                                          "point)" if mode == 'min_capex' and tgt else '') + '.')
+    doc.eq(r'\mathrm{min\_capex:}\;\; \mathrm{minimize}\;\; C_{life} = (1+f_{soft})\,(C_0 + n_{rep}C_{cells} + '
+           r'n_{clean}C_{clean})\quad \mathrm{subject\ to}\quad \mathrm{RTE_{net}} \geq \mathrm{RTE_{target}}',
+           where='C_0: the initial capex lines (section 9.5); n_rep, n_clean: cell replacements and bare-area cleanings '
+                 'over the life (section 9.4); f_soft: soft costs (tax, freight, etc.).')
+    doc.eq(r'\mathrm{lifetime\_cost:}\;\; \mathrm{minimize}\;\; C_{life} + p_e\,(E_{AC,in} - E_{AC,net})\,N_{cyc/yr}\,Y')
+    doc.p(f"with f_soft = {ec['soft_cost_frac']}, N_cyc/yr = {ec['cycles_per_year']:.2f} cycles per year and "
+          f"Y = {ec['lifetime_yr']:.0f} years. In lifetime_cost mode p_e = ${ec['elec_price']:.0f}/MWh is the "
+          "electricity price, E_AC,in the electricity bought per cycle (charge + hold) and E_AC,net the electricity "
+          "sold per cycle net of fans, both with the cells at their life-average wear. Reported capex never "
+          "includes the electricity term. lifetime_cost mode can also take an RTE floor, objective.rte_min "
+          f"({ob.get('rte_min', 0)}; 0 = none).")
+    doc.p("The search method (section 9.7) needs one number per design, f. Feasible designs score their objective; "
+          "infeasible ones score a large constant plus their total constraint violation, so they rank only among "
+          "themselves; a design whose model run fails scores an even larger constant:")
+    doc.eq(r'f = C/10^6\;\;\mathrm{(feasible)},\qquad f = ' + f"{O.INFEASIBLE:g}" +
+           r' + 10^3\sum_i v_i\;\;\mathrm{(infeasible)},\qquad f = ' + f"{O.FAILED:g}" + r'\;\;\mathrm{(model\ error)}',
+           where="C: the mode's objective in $ (max_rte: f = 100 (1 - RTE) + its capex weight x capex); v_i: the "
+                 "constraint violations, scaled to be about 1 when a limit is missed by its own size (table in 9.3).")
+    doc.review("Infeasible designs carry no information about cost: a design that just misses a limit is never "
+               "compared with feasible ones. The search recovers by replacing them, but near a limit it can't tell "
+               "a cheap near-miss from an expensive one.")
+
+    # ---------------------------------------------------------------- 9.2
     doc.h2('9.2 Optimized variables and bounds')
-    doc.p("The variables are re-parameterized so that every point in the search box is a buildable geometry "
-          "(the powerstick side is a fraction of the room left in the liner; the block height a fraction between "
-          "the stick length and H_max). Shade thickness is an integer number of 1/8 in.")
+    doc.p("The variables are defined so that every point inside the bounds is a geometry that can be built. For "
+          "example, the powerstick side is a fraction of the room left inside the liner, and the block height a "
+          "fraction of the range between the stick length and H_max. The shade thickness is a whole number of "
+          "1/8 in. A variable whose lower and upper bounds are equal is pinned: it is left out of the search.")
     rows = []
     for name, lo, hi, integer, desc in O.design_vars(opt):
         rows.append([name, f"{lo:g}", f"{hi:g}", 'yes' if integer else 'no', desc])
     doc.table(['variable', 'lower', 'upper', 'integer', 'meaning'], rows, widths=[0.9, 0.6, 0.6, 0.6, 4.4])
-    g = opt['geometry']
-    doc.p("Decoding (optimize.decode):")
+    doc.p("How the fractions turn into dimensions (optimize.decode):")
     doc.eq(r's_{ps} = 0.10 + \phi_{ps}\,\left(\min(0.40,\; s_{liner} - 2g_{ps}) - 0.10\right),\qquad '
            r'H = L + \Delta_0 + \phi_H\,(H_{max} - L - \Delta_0)')
-    doc.p(f"with g_ps = {g['ps_liner_gap']} m (minimum stick-to-liner clearance), H_max = {g['H_max']} m and "
-          f"Delta_0 = min_lower_zone = {g.get('min_lower_zone', 0.25)} m (there is always a lower zone: a floor below "
-          f"the stick, the liner bottom and pad, and radiation through the lower zone). "
-          f"T_max is capped at {g['T_cap_C']:.0f} C. T_min and the swing are not variables: they come out of the "
-          "shade-open sizing (section 6.5).")
+    doc.p(f"with g_ps = {g['ps_liner_gap']} m (the smallest gap between stick and liner), H_max = {g['H_max']} m and "
+          f"Delta_0 = min_lower_zone = {g.get('min_lower_zone', 0.25)} m. The block is always at least Delta_0 taller "
+          "than the stick, so there is always a floor below the stick for the liner bottom, the felt pad and the "
+          f"lower zone. T_max is capped at {g['T_cap_C']:.0f} C. T_min and the temperature swing are not variables: "
+          "they come out of the sizing (section 6.7).")
+    if O.capex_modes(opt):
+        from .heater_leads import LEAD_W_GRID
+        doc.p(("Heater lead choice, lead_w. ", {'bold': True}),
+              "In min_capex and max_rte mode there is one more variable. The heater current leads (section 4.8) "
+              "trade capex against losses: a thicker lead costs more but leaks less heat and loses less power. With "
+              "an electricity price there's one best lead per design; without one there isn't. So the lead table "
+              f"holds a range of leads for each point, one per loss weight w in {list(LEAD_W_GRID)} "
+              "$/MWh, from the cheapest lossy lead (w = 0) to low-loss ones. lead_w picks each design's point in that "
+              "range, so the optimizer finds the cheapest leads that meet the RTE target together with the rest of "
+              "the plant. Above w = 400 the leads barely improve.")
 
+    # ---------------------------------------------------------------- 9.3
     doc.h2('9.3 Evaluation of one design')
-    doc.p("optimize.evaluate_design runs these steps; any failed step returns the design as infeasible with the "
-          "violation that stopped it.")
+    doc.p("optimize.evaluate_design runs these steps. If any step fails, the design is returned as infeasible with "
+          "the violation that stopped it.")
     fig = flowchart({
         'd': (3.6, 9.4, 'Design vector x  ->  decode  ->  model config\n(YAML + design + fidelity settings)', 'io'),
         's': (3.6, 8.2, '1. Shade-open sizing (discharge runs, clean cells)\nT_min, block volume -> shades fully open '
@@ -152,61 +229,74 @@ def sec_optimizer(doc, opt):
         't': (3.6, 3.85, '3. Tank: pass 1 (side/edge share) -> pass 2 sized on AC stick\nN sticks, tank, losses, '
                          'floor, columns, costs', 'proc'),
         'g': (3.6, 2.75, '4. Discharge at 2x life-mean wear (no deposition)', 'proc'),
-        'e': (3.6, 1.75, '5. Energy per cycle (+ heater leads), RTE, capex,\nmaintenance, energy lost, constraints', 'proc'),
+        'e': (3.6, 1.75, '5. Energy per cycle (+ heater leads), RTE, capex,\nmaintenance, constraints', 'proc'),
         'f': (3.6, 0.6, 'f  (logged with all metrics)', 'out'),
         'x': (6.4, 5.4, 'infeasible:\nf = 1e4 + 1e3 sum(v)', 'out'),
     }, [('d', 's'), ('s', 'c1'), ('c1', 'h', 'ok'), ('h', 'w', 'ok'), ('w', 't', 'ok'), ('t', 'g'), ('g', 'e'),
         ('e', 'f'), ('c1', 'x', 'no'), ('h', 'x', 'not met'), ('w', 'x', 'no')], size=(7.2, 10.0))
     doc.fig(fig, 'Steps of one design evaluation (optimize.evaluate_design).', width=5.6, name='Figure 9.1')
+    doc.p(("The charge window. ", {'bold': True}),
+          "The heaters are sized to recharge the block in the charge window: charge_hr, or the cycle minus the "
+          "discharge if that is shorter (optimize.charge_window). The discharge runs a little past the rated "
+          "duration, to the point where the block is used up, e.g. 12.5 h for a 12 h rating. On a 24 h cycle with "
+          "no hold that leaves 11.5 h to charge, not 12. Weekly and monthly cycles have plenty of hold, so there "
+          "the window is just charge_hr.")
     doc.h3('Constraints')
     lim = opt['limits']
-    doc.table(['constraint', 'value', 'normalized violation'], [
+    doc.table(['constraint', 'value', 'scaled violation'], [
         ['target cell flux reachable with the shades fully open', '-', '1 (FluxUnreachable)'],
         ['T_min >= T_min_floor', f"{g['T_min_floor_C']:.0f} C", '(floor - T) / 100'],
         ['swing_min <= swing <= swing_max', f"{g['swing_min']:.0f} - {g['swing_max']:.0f} C", 'excess / 100'],
-        ['charge in charge_hr within the heater power cap', f"{opt['charge_hr']:g} h", 't_charge / target - 1'],
+        ['charge within the charge window at the heater power cap', f"{opt['charge_hr']:g} h or less", 't_charge / target - 1'],
         ['graphite wall between any two cavities', f"{g['min_wall']} m", '(min_wall - wall) / min_wall'],
         ['plant energy >= P_rated x duration (clean)', f"within {opt['sizing']['tol_t']:.0%}", '-mismatch'],
         ['tank diameter / height', f"{lim['D_tank_max']:g} / {lim['H_tank_max']:g} m", 'value / limit - 1'],
         ['floor max / column hot spot <= floor design limit', 'tank.floor.T_limit_design (else Annex M)', 'T / limit - 1'],
         ['foundation pressure', 'tank.soil_allowable', 'p / allowable - 1'],
-        ['charge + discharge fit in the cycle', f"{8760 / opt['economics']['cycles_per_year']:.0f} h", 'excess'],
-        ['net RTE >= rte_min (optional)', f"{opt['objective']['rte_min']}", '1 - RTE / rte_min'],
+        ['charge + discharge fit in the cycle', f"{8760 / ec['cycles_per_year']:.0f} h", 'excess'],
+        ['net RTE >= target (min_capex) or rte_min (lifetime_cost)',
+         (f"{tgt * 100:.1f} %" if mode == 'min_capex' and tgt else f"{ob.get('rte_min', 0)}"), '1 - RTE / target'],
     ], widths=[3.4, 1.4, 2.2])
 
+    # ---------------------------------------------------------------- 9.4
     doc.h2('9.4 Energy accounting per cycle')
-    doc.p("All terms per cycle for the plant of N sticks (N heaters). E_rel is the heat released from the block "
-          "during a discharge (heat into the stick + roof/floor losses while the stick is in), averaged over clean "
-          "and worn cells; E_sink,ch the roof/floor loss of one cell during its charge; Q_side, Q_edge the plant "
-          "side and edge losses at the mid temperature; Q_loss(T_max) the total loss while holding at T_max:")
+    doc.p("All terms are per cycle, for a plant of N sticks and N_h heaters. E_rel is the heat the block releases "
+          "during a discharge (into the stick, plus roof and floor losses while the stick is in), averaged over "
+          "clean and worn cells. E_sink,ch is the roof and floor loss of one cell during its charge. Q_side and "
+          "Q_edge are the plant's side and edge losses at the mid temperature, and Q_loss(T_max) the total loss "
+          "while holding at T_max:")
     doc.eq(r'E_{AC,in} = \frac{N\,(E_{rel} + E_{sink,ch}) + (Q_{side}+Q_{edge})\,t_{ch} + Q_{loss}(T_{max})\,t_{hold}'
            r' + E_{drain} + E_J}{\eta_{in}}',
-           where='E_J, E_drain: heater-lead Joule heat while charging and net heat drawn from the storage (section 4.8; '
-                 'zero when no lead table is used).')
+           where='E_J, E_drain: Joule heat in the heater leads while charging, and the net heat the leads draw from '
+                 'the storage (section 4.8; zero when no lead table is used).')
     doc.eq(r'E_{AC,out} = N\,\eta_{out}\,(1-\pi_{se})\,\frac{E_{e,clean} + E_{e,worn}}{2},\qquad '
            r'E_{AC,net} = E_{AC,out} - P_{floor\,fan}\,t_{cycle} - c_{rej}\,(N\,\overline{E_{rej}} + E_{rej,lead})')
     doc.eq(r'\mathrm{RTE_{net}} = E_{AC,net}/E_{AC,in},\qquad t_{hold} = t_{cycle} - t_{ch} - t_{dis}')
-    doc.p(f"eta_in = eta_out = {opt['economics']['eta_in']}; pi_se is the fraction of the stick's energy lost to "
-          f"side + edge losses (tank.stick_correction); c_rej = {opt['parasitics']['heat_rejection_kWe_per_kWth']} "
-          "kWe per kWth of stick heat rejection (dry coolers); floor fans run the whole cycle. The charge buys back "
-          "the heat the discharge released (steady cycle), not a uniform T_min -> T_max swing, because the stick is "
-          "removed when the volume-average block temperature reaches T_min with a non-uniform field.")
+    doc.p(f"eta_in = {ec['eta_in']} and eta_out = {ec['eta_out']} are the heater supply and inverter efficiencies "
+          "(the cost scenario sets them). pi_se is the fraction of the stick's energy lost to side and edge losses "
+          f"(tank.stick_correction). c_rej = {opt['parasitics']['heat_rejection_kWe_per_kWth']} kWe per kWth is the "
+          "power the dry coolers use per unit of heat the sticks reject; the floor fans run the whole cycle. The "
+          "charge buys back the heat the discharge released (a steady cycle), not a uniform T_min -> T_max swing, "
+          "because the stick comes out when the block's average temperature reaches T_min while the temperature "
+          "field is still uneven.")
     doc.h3('Degradation over the life')
-    doc.p("Deposition per cycle d (nm) comes from the clean discharge. With D = deposit / d_dead, cells are replaced "
-          f"at D_c = {opt['deposition']['cell_replace_D']} and bare areas cleaned at D_b = "
-          f"{opt['deposition']['bare_clean_D']} (also reset at cell replacement). Deposit grows linearly with cycles, "
-          "so D_c and D_b are saw-tooth functions of time. Performance is taken as linear in D, and the life average "
-          "is the clean run averaged with one run at twice the life-mean D's:")
+    doc.p("Carbon deposits on the cells and the bare areas every cycle (d, in nm, from the clean discharge; section "
+          "4.7). D = deposit / d_dead is the resulting degradation. Cells are replaced when D reaches D_c = "
+          f"{opt['deposition']['cell_replace_D']}, and the bare areas cleaned at D_b = "
+          f"{opt['deposition']['bare_clean_D']} (and also when cells are replaced). The deposit grows linearly with "
+          "the number of cycles, so D_c and D_b go up and down in a saw-tooth over the life. Performance is taken as "
+          "linear in D, so the life average is the clean run averaged with one run at twice the life-mean D:")
     doc.eq(r'\bar{X} = \frac{X(0,0) + X(2\bar{D}_c,\,2\bar{D}_b)}{2},\qquad '
            r'\bar{D} = \frac{1}{d_{life}}\int_0^{d_{life}} D(x)\,dx')
-    doc.p("The number of replacements and cleanings over the life is counted from the same saw-tooth; replacement "
-          "cost = cells of all sticks; cleaning cost per stick (bare_clean_per_stick).")
-    doc.review("Performance is assumed linear in D for the averaging. Cell efficiency scales linearly with D, but "
-               "the emissivity rise of bare/inactive areas changes the heat balance and the discharge length "
-               "non-linearly; the error is small for small D but has not been checked at D ~ 0.1.")
+    doc.p("The numbers of replacements and cleanings over the life are counted from the same saw-tooth. A "
+          "replacement costs the cells of every stick; a cleaning costs bare_clean_per_stick per stick.")
+    doc.review("Performance is assumed linear in D for the averaging. Cell efficiency is linear in D, but the "
+               "rising emissivity of the bare and inactive areas changes the heat balance and the discharge length "
+               "non-linearly. The error is small for small D but hasn't been checked at D ~ 0.1.")
 
+    # ---------------------------------------------------------------- 9.5
     doc.h2('9.5 Capital cost model')
-    doc.p("Initial capex lines (all x (1 + soft costs)):")
+    doc.p("Initial capex lines (each x (1 + soft costs)):")
     doc.bl([
         'tank: containment, insulation, supports, floor and foundation (section 5.8, central values of the YAML cost '
         'triples, replaced by the optimizer inputs tank_costs and costs.iso_graphite_per_kg where given);',
@@ -226,69 +316,203 @@ def sec_optimizer(doc, opt):
         'heat rejection: heat_rejection_per_kWth x N x peak heat rejection per stick slot (stick discharge peak + '
         'idle leads, or the leads while charging, whichever is larger).',
     ])
-    doc.h3('Cost and economic inputs')
+    doc.h3('Cost and economic inputs of this build')
     opt_inputs_table(doc, opt, groups=('costs', 'economics', 'tank_costs'))
 
-    doc.h2('9.6 Differential evolution')
-    doc.p("scipy.optimize.differential_evolution with: strategy 'best1bin' (scipy default), mutation factor "
-          "dithered in [0.5, 1.0) each generation, crossover probability 0.7, Sobol initial population, deferred "
-          "updating (the whole generation is evaluated in parallel, then the population is updated), integer handling "
-          "for the shade thickness (integrality), no polishing, the YAML design as one initial member (x0). Population "
-          "= popsize x " + str(len(O.design_vars(opt))) + " variables; stop after maxiter generations, when the population's objective spread "
-          "std(f) <= tol x |mean(f)| (tol = 1e-3), or at the stagnation stop (optimize.StallStop): after min_gen "
-          "generations, when the best objective improved by less than stall_tol over the last stall_gens "
-          "generations. Designs are evaluated in a process pool (one thread per worker). Each generation also logs "
-          "the population diversity: the mean over the design variables of the population's standard deviation in "
-          "variables scaled to their bounds (0.29 for a uniform random population, falling toward 0 as it "
-          "collapses).")
-    doc.p("Typical settings in the notebook: WORKERS 20, POPSIZE 10 (100 designs per generation), MAXITER 40, "
-          "stall_gens 12, stall_tol 0.25 %, min_gen 20, SEED 0. The scipy spread test is rarely reached: 1e-3 is "
-          "finer than the screening noise (~0.5 %), so the stagnation stop or MAXITER ends a run. Runs to 25 "
-          "generations (2026-11-25 batch) were still improving 0.4-0.6 % in their last generation after long flat "
-          "stretches (the stick count changes in steps), hence the long stall window.")
-    doc.p("Batch runs (thermal/batch.py, notebook cell opt_batch): a list of cases (cost scenario x electricity "
-          "price), each taken through the heater lead table (reused when one is saved for the same inputs), the "
-          "optimizer, the results figures, a detailed re-check of the top designs, a one-week cycle of the optimum, "
-          "the lead design of the optimum and the run report. Each step is guarded (a failure is logged and the "
-          "batch goes on); each case is seeded from the batch's earlier cases of the same cost scenario. The batch "
-          "runs as a separate background process with a log file (opt_runs/batch_<time>.log); its worker "
-          "processes have no console window, and it keeps Windows from sleeping on idle.")
-    doc.p("Run time (2026-11-25 speed-ups; one screening evaluation of the p87 pilot optimum on one core: 54 s before, "
-          "19 s after with one layout pattern, 21-29 s with all four):")
+    # ---------------------------------------------------------------- 9.6
+    _sec_scenarios(doc, opt)
+
+    # ---------------------------------------------------------------- 9.7
+    doc.h2('9.7 Search method: differential evolution')
+    nv = len(O.design_vars(opt))
+    doc.p("The search uses differential evolution (DE; scipy.optimize.differential_evolution). DE keeps a "
+          f"population of designs, popsize x {nv} variables of them. Each generation it makes one trial design per "
+          "member: it takes the best design so far, adds a scaled difference between two other members "
+          "(strategy 'best1bin'), and swaps in some of the member's own variables (crossover). The trial replaces "
+          "the member if it scores better. DE needs no gradients and copes with an objective that is noisy and "
+          "changes in steps, like this one (the stick count changes in whole sticks), which is why it is used.")
+    doc.p("Settings: mutation factor varied randomly in [0.5, 1.0) each generation, crossover probability 0.7, "
+          "first population spread evenly over the bounds (a Sobol sample), the whole generation evaluated in "
+          "parallel before the population is updated, the shade thickness kept an integer, and no gradient polish "
+          "at the end. The YAML design is one member of the first population. A run stops after maxiter "
+          "generations, when the population has converged (the spread of f under 0.1 % of its mean), or at the "
+          "stagnation stop (optimize.StallStop): after min_gen generations, when the best design improved by "
+          "less than stall_tol over the last stall_gens generations. An RTE-target run also stops after "
+          "nofeas_gens generations with no design that reaches the target (section 9.8).")
+    doc.p("Typical settings: 20 workers, popsize 10, maxiter 40, stall_gens 12, stall_tol 0.25 %, min_gen 20, seed 0. "
+          "The convergence test is rarely reached: 0.1 % is finer than the model's numerical noise (about 0.5 %), "
+          "so the stagnation stop or maxiter ends a run. The stall window is long because runs often sit flat for "
+          "several generations and then improve again when the stick count steps.")
+    doc.p("Each generation also logs the population diversity: the average over the variables of the population's "
+          "standard deviation, in variables scaled to their bounds. It is 0.29 for a random population and falls "
+          "toward 0 as the population collapses onto one design.")
+    doc.h3('Screening and detailed settings')
+    doc.p("The search runs the model at coarser 'screening' settings to save time, and the best designs are "
+          f"re-checked at 'detailed' settings. Screening: ring height {opt['fidelity']['dz']:g} m, "
+          f"{opt['fidelity']['vane_rays']} rays for the vane view factors, radiation solver tolerance "
+          f"{opt['fidelity'].get('newton_tol', 1e-9):g} x the largest sigma T_w^4. A sensitivity study (8 designs, one "
+          "setting at a time) put screening within 0.6 % mean / 1.4 % max of detailed on cost and within 0.1 point "
+          f"on RTE, at 0.44x the time. Detailed settings: {O.DETAILED}.")
+    doc.p("Other speed-ups (2026-11-25; one screening evaluation went from 54 s to about 20-30 s):")
     doc.bl([
-        "Screening fidelity from a sensitivity study (8 designs of the p87 pilot run, one setting at a time, against "
-        f"the detailed settings): ring height {opt['fidelity']['dz']:g} m, {opt['fidelity']['vane_rays']} vane rays and a "
-        f"radiation Newton tolerance of {opt['fidelity'].get('newton_tol', 1e-9):g} x max sigma T_w^4: capex + energy "
-        "within 0.6 % mean / 1.4 % max of detailed, RTE within 0.1 points, 0.44x the time of 0.5 m / 4096 rays / "
-        "1e-9. Longer time steps (x3, x4) were rejected: under 20 % faster, and the stick count changed on 3 of 8 "
-        "designs.",
-        "View factors: the three vane enclosures are traced once per design (in-memory cache by geometry): the "
-        "sizing loop rebuilds the same cavity for every discharge.",
-        "Vane positions: each step solves the 10 deg anchor and then only the anchor that brackets the setpoint "
-        "(closed or open): two Newton solves instead of three, the same blend.",
-        "Layouts: with layout.pattern = 'all' (or a list) the sizing, deposition and worn-cell discharge are shared and "
-        "only the heater search, plant, energy and capex run per pattern; the design is scored by its best pattern and "
-        "every pattern's result is logged (optimize.layout_bests).",
-        "Warm start (sizing.warm_start): the shade-open sizing starts from the swing and volume factor of the nearest "
-        f"design already sized in the run (within {opt['sizing'].get('warm_dist', 0.25):g} in normalized design "
-        "variables) or in the seed runs; typically one sizing discharge fewer.",
-        "Seeding (run_de seed_rows): up to 30 % of the first population are the best feasible designs of earlier "
-        "runs, encoded with this run's bounds; the rest a Sobol sample.",
-        "The roof / floor sink table of a plant (TankResult.cell_sink) is built only on first use, and the heater "
-        "search builds its provisional sink once instead of for every charge run.",
+        "View factors: the three vane positions' view factors are traced once per design and reused by every "
+        "sizing run.",
+        "Vane positions: each time step solves the 10 deg vane position plus the one end position (closed or "
+        "open) on the same side of the setpoint: two radiation solves instead of three, with the same result.",
+        "Layouts: with layout.pattern = 'all' the sizing, deposition and worn-cell runs are shared, and only the "
+        "heater search, plant, energy and capex run for each layout pattern. A design is scored by its best pattern, "
+        "and every pattern's result is logged.",
+        "Warm start: the sizing starts from the swing and volume of the nearest design already sized "
+        f"(within {opt['sizing'].get('warm_dist', 0.25):g} in scaled design variables); usually one sizing run fewer.",
+        "Seeding: up to 30 % of the first population can be the best feasible designs of earlier runs.",
     ])
-    doc.review(f"Screening fidelity ({opt['fidelity']['dz']:g} m rings, {opt['fidelity']['vane_rays']} vane rays, "
-               f"{opt['fidelity']['dt_scale']:g}x timestep, {opt['fidelity']['heater_ar_tol']:g} heater-cavity tolerance, "
-               f"{opt['sizing']['tol_T']:g} K / {opt['sizing']['tol_t'] * 100:g}% sizing tolerances) gives numerical noise of "
-               "about 0.5 % in capex + energy, comparable to the spread among the best designs. Small plants are "
-               "sensitive near a stick-count boundary: a ~1.5 % change in stick power can move N_req across it and, with "
-               "the feasible counts below 20 sticks, jump the plant by a whole layout step (7 -> 10 sticks for honeycomb, "
-               "+44 % in the study); cell replacements jump the objective by whole replacements in the same way. "
-               "The top designs must be re-checked at detailed settings (verify cell).")
-    doc.h3('Fixed (non-optimized) inputs of the optimizer')
+    doc.review("Screening settings give numerical noise of about 0.5 % in cost, about the same as the spread among "
+               "the best designs. Small plants are sensitive near a stick-count boundary: a ~1.5 % change in stick "
+               "power can move the required stick count across it and jump the plant by a whole layout step (7 -> 10 "
+               "sticks for honeycomb, +44 % in the study). Cell replacements jump the objective by whole "
+               "replacements in the same way. That's why the top designs are re-checked at detailed settings.")
+    doc.h3('Fixed (not optimized) inputs of this build')
     opt_inputs_table(doc, opt, groups=('plant', 'objective', 'cells', 'parasitics', 'deposition', 'flux_band_tol', 'sizing',
                                        'geometry', 'limits', 'fidelity'))
-    doc.p(f"Detailed settings used for verification: {O.DETAILED}.")
+
+    # ---------------------------------------------------------------- 9.8
+    _sec_batches(doc, opt)
+
+
+def _sec_scenarios(doc, opt):
+    from .cost_scenarios import SCENARIOS, NOTES
+    doc.h2('9.6 Cost scenarios: Pilot, FOAK and NOAK')
+    doc.p("A cost scenario sets the unit costs and efficiencies for one stage of the product: Pilot (2027), FOAK "
+          "(first of a kind, 2028 Phase 1) and NOAK (Nth of a kind, 2034 Phase 3). The numbers come from the "
+          "company system cost model (docs/cost_scenarios_pilot_foak_noak.md). The scenario also picks the cell "
+          "model (section 4.5) and the heater supply voltage. Everything else, including the plant rating, "
+          "duration and cycle, comes from the case or the optimizer inputs. The scenario is applied last: "
+          "OPT_DEFAULTS, then the notebook inputs, then the scenario (thermal/cost_scenarios.py). A batch case's "
+          "overrides go on top of the scenario.")
+    names = list(SCENARIOS)
+    flat = {n: _flatten(SCENARIOS[n]) for n in names}
+    keys = []
+    for n in names:
+        for k in flat[n]:
+            if k not in keys:
+                keys.append(k)
+    rows = []
+    for k in keys:
+        unit, sc, desc = OPT_DESC.get(k, ('', 1, ''))
+        vals = []
+        for n in names:
+            v = flat[n].get(k, '-')
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and sc != 1:
+                v = v * sc
+            vals.append('fit' if (k == 'cells.case' and v is None) else _fmt(v))
+        rows.append([k, unit] + vals)
+    doc.table(['input', 'unit'] + [n.upper() if n != 'pilot' else 'Pilot' for n in names], rows,
+              widths=[2.4, 0.8] + [1.3] * len(names), size=7.5)
+    doc.p("Notes on the scenarios:")
+    doc.bl([f"{(n.upper() if n != 'pilot' else 'Pilot')}: {NOTES[n].split(': ', 1)[-1]}" for n in names if n in NOTES])
+    sc = (opt.get('economics') or {}).get('cost_scenario')
+    doc.p(("This build: ", {'bold': True}), f"cost_scenario = {sc!r}" + (" (the inputs as written)." if not sc else "."))
+
+
+def _sec_batches(doc, opt):
+    from . import batch as B
+    from . import optimize as O
+    st = B.SETTINGS_DEFAULTS
+    doc.h2('9.8 Batch runs')
+    doc.p("A batch (thermal/batch.py, notebook cell [opt_batch]) runs a list of cases one after another, each through "
+          "the whole pipeline of the optimizer notebook. It runs as a separate background process with a log file "
+          "(opt_runs/batch_<time>.log), so it keeps going when the notebook is closed. Each step is guarded: if one "
+          "fails, it is logged and the batch moves on.")
+    doc.h3('Cases')
+    doc.p("A case is a cost scenario plus either an RTE target (min_capex mode) or an electricity price "
+          "(lifetime_cost mode), for example dict(scenario='NOAK', P_rated_MW=25, rte_target=0.44). A case can also "
+          "set the operating mode:")
+    doc.bl([
+        "cycle_hr: the cycle length (sets the cycles per year and the full-cycle check);",
+        "duration_hr: the rated discharge duration;",
+        "charge_hr, or charge_ratio = charge time / discharge time;",
+        "overrides: any optimizer inputs, applied after the cost scenario so they win over it (e.g. a different cell "
+        "cost);",
+        "tag: a name for the setup.",
+    ])
+    doc.p("The notebook builds the cases from its operating modes x RTE targets. The first set was daily (24 h = 12 h "
+          "charge + 0 h hold + 12 h discharge), weekly (168 h = 50 + 68 + 50) and monthly (720 h = 50 + 620 + 50). A "
+          "batch refuses to start if any case's charge + discharge is longer than its cycle. Cases with the same "
+          "setup (everything except the RTE target or price) form one curve and seed each other, so the targets "
+          "are run in increasing order.")
+    doc.h3('Steps for each case')
+    doc.nl([
+        "Optimizer inputs: the notebook inputs, the cost scenario, the case's settings and overrides.",
+        "Heater lead table for the case's costs (section 4.8), with the loss-weight axis for RTE-target cases. "
+        "Tables are cached by an input hash and reused.",
+        "Differential evolution (section 9.7), seeded from earlier runs and from the batch's earlier cases of the "
+        "same setup.",
+        "Results figures: best designs, cost figure, variable scatter, cell-flux band of the optimum.",
+        f"Re-check of the top {st.get('n_verify', 3)} designs at detailed settings; for an RTE-target case, the RTE "
+        "trim (below).",
+        "A full charge-hold-discharge cycle of the optimum at detailed settings, the 2-D plan-view check (below) and "
+        "the optimum's full lead design.",
+        "The run report (Word) of the case.",
+    ])
+    doc.h3('RTE trim')
+    doc.p("The search runs at screening settings, which differ from detailed ones by about 0.1 point of RTE, and it "
+          "stops when the cost stalls. So its best design can sit a few tenths of a point above or below the target. "
+          "The trim (thermal/rte_target.py) re-runs the best design at detailed settings and, if the RTE target is "
+          "what limits the design, moves it into the band [target, target + rte_tol]. It searches along a line "
+          "toward the nearest logged design on the other side of the band (2 rounds of "
+          f"{st.get('trim_n_line', 10)} detailed runs in parallel) and keeps the cheapest design that meets the "
+          "target. The result is saved as optimum.json in the run folder, with a status:")
+    doc.bl([
+        "'in band': RTE within [target, target + tol];",
+        "'not limiting': the cheapest design already beats the target, so the target doesn't affect the design "
+        "(the flat part of a capex vs RTE curve);",
+        "'cheaper above band': a design above the band was cheaper than every design in it;",
+        "'not reached': no design in the band was found (RTE changes in steps with the stick count, for example);",
+        "'failed'.",
+    ])
+    doc.h3('Targets out of reach and the maximum-RTE end point')
+    doc.p(f"An RTE-target run stops after {st.get('nofeas_gens', 6)} generations with no design that reaches the target. "
+          "The setup's later cases at that target or higher are then skipped, and a maximum-RTE case of the setup "
+          "runs instead (objective.mode 'max_rte', once per setup). It finds the highest RTE the setup can reach, "
+          "the right-hand end of its capex vs RTE curve. After the search it re-runs at detailed settings the "
+          f"{st.get('max_rte_n_cand', 6)} cheapest logged designs within {st.get('max_rte_window', 0.002) * 100:g} point "
+          "of the highest screening RTE, plus the checked top designs, and keeps the best by the same objective.")
+    doc.h3('Reusing earlier runs')
+    doc.p("Before an RTE-target or maximum-RTE case runs, the batch looks for a finished earlier run with the same "
+          "inputs (batch.find_reusable) and uses it instead of running again. 'Same inputs' means the same effective "
+          "optimizer inputs (scenario and overrides applied, numbers to 10 digits), the same YAML and lead inputs, "
+          "and the same model revision. The model revision (optimize.MODEL_REV, now "
+          f"'{O.MODEL_REV}') is a label changed whenever a code "
+          "change moves the results for the same inputs; a run from an older revision is never reused. Other code "
+          "changes aren't detected, so the label has to be changed by hand.")
+    doc.h3('Outputs')
+    doc.bl([
+        "Each case: its run folder opt_runs/<time>_rte<target>_<scenario>... with the evaluation log, optimum.json, "
+        "figures and the run report.",
+        "Batch summary report (thermal/batch_report.py, opt_runs/batch_<time>_summary.docx, written at the end of "
+        "the batch or by cell [opt_batch_report]): the case outcomes, the capex vs RTE plot, the cost of each step "
+        "in RTE, the optimal designs and their lifetime capex side by side, and the setup and bounds.",
+        "Capex vs RTE curves (thermal/rte_curve.py, cell [opt_rte_curve]): one line per setup, lifetime capex (or "
+        "initial capex, $/kW, $/kWh) against RTE. Filled markers: the target limits the design; hollow: it doesn't; "
+        "a diamond: the maximum-RTE end point. A thin step line shows the cheapest logged design at each RTE "
+        "(screening settings).",
+    ])
+    doc.h3('Checks run on an optimum')
+    doc.bl([
+        [("2-D plan-view check ", {'bold': True}),
+         ("(thermal/plan2d.py): a 2-D conduction model of one repeating cell of the stick and heater layout, run "
+          "through the optimum's full cycle. The 1-D model treats each stick and heater as a ring of graphite around "
+          "a round cavity; this check resolves the square cavities and the real spacing, and shows how evenly the "
+          "graphite between them charges and discharges.", {})],
+        [("Whole-plant 2-D model ", {'bold': True}),
+         ("(thermal/plant2d.py): the same kind of model for every stick and heater of a small plant (the Pilot), "
+          "with the insulation and tank shell. It shows the edge effects the repeating cell can't: how the outer "
+          "sticks and heaters run against the center ones. Too large for a 25 MW plant.", {})],
+        [("Matched case ", {'bold': True}),
+         ("(thermal/matched.py): a plant built from another run's optimum instead of optimized for its own rating "
+          "and costs, e.g. a Pilot-sized slice of the NOAK optimum. Comparing it with the Pilot optimum shows how "
+          "much a Pilot built to the NOAK design gives up.", {})],
+    ])
 
 
 # --------------------------------------------------------------------------
@@ -297,10 +521,15 @@ def sec_optimizer(doc, opt):
 def sec_cycle(doc, cy, top, opt):
     from .cycle import plot_layout, plot_timeseries, plot_losses, J_MWh
     doc.h1('8. Plant cycle and example design')
-    doc.p("thermal/cycle.py runs one full charge - hold - discharge cycle for a design and splits the electricity "
-          "bought into where it ends up (the ledger). The optimizer uses the same accounting (section 9.4). This "
-          "section shows it for the example design: the best design of the optimizer run "
-          f"(objective rank 1), re-run at detailed settings with clean cells.")
+    doc.p("Sections 2-7 describe the pieces. This section puts them together for one design and follows it "
+          "through a full cycle: charge the block with the heaters, hold it hot, then discharge it through the "
+          "sticks (thermal/cycle.py). The electricity bought during the cycle is then split up by where it ends "
+          "up: losses through the insulation, heat the stick absorbs but doesn't convert, power-electronics "
+          "losses, fans and pumps, and the net electricity sold back. We call this split the ledger. The "
+          "optimizer uses the same accounting to score every design (section 9.4).")
+    doc.p("The design shown is the example design: the best design of the optimizer run (rank 1 by its "
+          "objective), run again at the detailed settings (finer mesh and time steps than the optimizer's search "
+          "uses) with clean cells, i.e. no wear from carbon deposition.")
     d = top['design']
     doc.kv([
         ('Liner / powerstick', f"{d['liner_side'] * 1e3:.0f} mm / {d['ps_side'] * 1e3:.0f} mm square, stick "
@@ -309,42 +538,56 @@ def sec_cycle(doc, cy, top, opt):
                   f"{cy.T_min_C:.0f} - {cy.T_max_C:.0f} C"),
         ('Shade', f"{d['shade_thickness'] / INCH:.3f} in"),
         ('Flux target', f"{d['avg_flux']:.2f} W/cm2"),
-        ('Heater', f"{cy.hm.heater.max_power / 1e3:,.0f} kW, cavity {2 * cy.hm.r_in * 1e3:.0f} mm"),
+        ('Heater', f"{cy.hm.heater.max_power / 1e3:,.0f} kW, cavity {np.pi * cy.hm.r_in / 2 * 1e3:.0f} mm square"),
         ('Plant', f"{cy.N} sticks + {getattr(cy, 'N_h', cy.N)} heaters ({getattr(cy, 'layout', 'checkerboard')}), tank {cy.tank.geo.D_tank:.1f} x {cy.tank.geo.H_tank:.1f} m"),
         ('Cycle', f"charge {cy.t_charge_hr:.1f} h, hold {cy.t_hold_hr:.1f} h, discharge {cy.t_discharge_hr:.1f} h"),
         ('Net round trip (clean cells)', f"{cy.RTE * 100:.1f}%"),
     ])
     fig, _ = plot_layout(cy)
-    doc.fig(fig, 'Example design to scale. Plan: sticks (blue) in square cavities with liner and octagonal RGF '
-                 'shade vanes (solid closed, dashed open), heaters (red) in round cavities, in the run\'s layout '
-                 f"pattern ({getattr(cy, 'layout', 'checkerboard')}) in one graphite matrix; dashed circles are the "
-                 'annular cells the model analyses. Profile: vertical section through a stick and its nearest heater.',
+    doc.fig(fig, 'Example design to scale. Plan view (left): sticks (blue) in square cavities, each inside its liner '
+                 'and ring of eight shade vanes (RGF, rigid graphite felt; solid = closed, dashed = open), and '
+                 'heaters (red) in square cavities, arranged in the run\'s layout pattern '
+                 f"({getattr(cy, 'layout', 'checkerboard')}) in one graphite block. The dashed circles are the "
+                 'round cells the model actually solves: each stick or heater with its share of graphite around it '
+                 '(section 3). Profile (right): a vertical cut through a stick and its nearest heater.',
             name='Figure 8.1')
     fig, _ = plot_timeseries(cy)
-    doc.fig(fig, 'One-week cycle of the example design: temperatures, power per stick / heater and, during the '
-                 'discharge, cell flux and shade position.', name='Figure 8.2')
+    doc.fig(fig, 'One cycle of the example design: temperatures, power per stick and per heater, and, during the '
+                 'discharge, the cell flux and the shade position.', name='Figure 8.2')
     fig, _ = plot_losses(cy)
-    doc.fig(fig, 'Where the electricity bought in one cycle goes (% of AC in).', name='Figure 8.3')
+    doc.fig(fig, 'Where the electricity bought in one cycle goes, as a percentage of the AC (grid) electricity '
+                 'bought.', name='Figure 8.3')
     rows, last = [], None
     for g, lab, v in cy.ledger:
         rows.append([g if g != last else '', lab, f"{v * J_MWh:,.1f}", f"{v / cy.AC_in * 100:.1f}%"])
         last = g
     doc.table(['group', 'item', 'MWh / cycle', '% of AC in'], rows, widths=[1.6, 3.2, 1.1, 1.1])
     doc.h2('8.1 Ledger definitions')
+    doc.p("What each line of the table above contains, and how it's estimated. 'AC in' is the grid electricity "
+          "bought to charge; eta_in and eta_out are the efficiencies of the heater power supply and of the "
+          "inverter that turns the cells' DC output into AC.")
     doc.bl([
-        'power electronics: heater supply (1 - eta_in) on everything bought; inverter (1 - eta_out) on the DC output.',
-        'insulation, charge: roof + floor loss of every cell during its charge run (cell loss sink) + side + edge '
-        'losses of the plant at the mid temperature for the charge time.',
-        'insulation, hold: every loss path at T_max for the hold time (the heaters make it up; stick retracted, '
-        'door closed, door loss not modeled).',
-        'insulation, discharge: roof + floor (sink in the discharge run) + side + edge (taken out of the heat the '
-        'sticks would otherwise absorb).',
-        'stick: heat absorbed on the bare and inactive areas + the cells\' conversion loss.',
-        'heater leads (with a lead table): Joule heat while charging and the net heat the leads draw from the storage '
-        '(section 4.8).',
-        'parasitics: floor-cooling fans for the whole cycle; dry-cooler fans and pumps on the heat the sticks (and '
-        'the water-cooled leads) reject.',
-        'The ledger closes against the AC bought (checked in code).',
+        'Power electronics: the heater supply loses (1 - eta_in) of everything bought, and the inverter loses '
+        '(1 - eta_out) of the DC the cells make.',
+        'Insulation, charge: the roof and floor losses of each heater cell during its charge run (taken from the '
+        'per-cell loss sink, section 5.7), plus the side and edge losses of the whole plant. The side and edge '
+        'losses are estimated with the block at its mid temperature, halfway between T_min and T_max, for the '
+        'whole charge time, because the block warms roughly steadily from one to the other.',
+        'Insulation, hold: every loss path with the block at T_max for the whole hold. The heaters make this up, '
+        'so the block stays at T_max. During the hold the sticks are pulled out and the door is closed. We don\'t '
+        'model the loss through the door.',
+        'Insulation, discharge: the roof and floor losses (the loss sink in the discharge run) plus the side and '
+        'edge losses. The side and edge heat is taken out of the heat the sticks would otherwise absorb, since it '
+        'leaves the same block.',
+        'Stick: heat the stick absorbs on its bare and inactive areas (no cells there), plus the heat the cells '
+        'absorb but don\'t convert to electricity. All of it goes into the stick\'s cooling water.',
+        'Heater leads (only when a lead table is set, section 4.8): the Joule (resistive) heat in the leads '
+        'while charging, and the net heat the leads conduct out of the hot block over the cycle, which the '
+        'heaters have to put back.',
+        'Parasitics: the floor-cooling fans run for the whole cycle. The dry-cooler fans and pumps draw power in '
+        'proportion to the heat the sticks (and water-cooled leads) reject to the cooling water.',
+        'Check: the lines add up to the AC bought. The code stops with an error if they differ by more than '
+        'one part per million.',
     ])
 
 
@@ -353,22 +596,22 @@ def sec_cycle(doc, cy, top, opt):
 # --------------------------------------------------------------------------
 def sec_overview(doc, ctx):
     doc.h1('1. Overview')
-    doc.p("This document describes the tinless thermal-battery system model in enough detail to be critiqued: "
-          "what goes in, how each component is modeled, which numbers are fixed in the code, how the transient "
-          "runs, how a plant is assembled and costed, and how the optimizer searches designs. Statements marked "
-          "Review flag approximations, placeholders or possible errors found while writing it; they are collected "
-          "in section 11. Numbers in tables are read from the code and the YAML when the document is generated, "
-          "so they match the code version on the title page.")
+    doc.p("This document describes the tinless thermal-battery system model in enough detail to check it: what "
+          "goes in, how each part is modeled, which numbers are fixed in the code, how the time-stepping runs, how "
+          "a plant is assembled and costed, and how the optimizer searches for designs. Notes marked Review flag "
+          "approximations, placeholders or possible errors; section 11 lists them all. Numbers in the tables are "
+          "read from the code and the YAML when the document is generated, so they match the code version on the "
+          "title page.")
     doc.h2('1.1 The system')
     doc.p("Electricity heats a large graphite block through resistive heaters (charge). The block is held hot "
           "(hold) and discharged through thermophotovoltaic (TPV) powersticks: water-cooled square sticks covered "
           "in PV cells, lowered into square cavities in the block only while discharging. Each stick hangs inside "
-          "a thin graphite liner (which keeps graphite vapour off the cells) and is surrounded by eight rotating "
+          "a thin graphite liner (which keeps graphite vapor off the cells) and is surrounded by eight rotating "
           "vanes (the shades) that throttle radiation from the hot cavity wall so the cells see a constant flux as "
-          "the block cools. The vanes are rigid graphite felt (RGF). Heaters sit in their own round cavities. Sticks "
-          "and heaters form a regular layout (checkerboard, hex6, honeycomb or hex3, section 5.1) with heaters all "
-          "round the perimeter, in one continuous graphite matrix (the hot zone), inside a gas-tight, insulated steel tank standing on "
-          "graphite / oxide columns over an air-cooled floor.")
+          "the block cools. The vanes are rigid graphite felt (RGF). Heaters (graphite tube elements) sit in their own "
+          "square cavities. Sticks and heaters form a regular layout (checkerboard, hex6, honeycomb or hex3, section "
+          "5.1) with heaters all round the perimeter, in one continuous graphite matrix (the hot zone), inside a "
+          "gas-tight, insulated steel tank standing on graphite / oxide columns over an air-cooled floor.")
     doc.h2('1.2 How the model is organized')
     doc.p("The plant is built up from one repeating cell. One stick and one heater are each analyzed as an annulus "
           "of graphite with an adiabatic outer radius (the layout's symmetry lines replaced by a circle). The stick "
@@ -392,33 +635,100 @@ def sec_overview(doc, ctx):
         ('z', 'h', 'T_min, block'), ('z', 'd'), ('z', 't', 'stick energy, power'), ('h', 't', 'heater cavity'),
         ('d', 'c'), ('t', 'c'), ('c', 'f')], size=(7.0, 9.2))
     doc.fig(fig, 'Model hierarchy: what feeds what.', width=5.4, name='Figure 1.1')
-    doc.h2('1.3 Conventions')
+    doc.h2('1.3 What changed in this version')
+    doc.p("The main changes since the previous version of this document (2026-11-25):")
+    doc.bl([
+        [("Contractor cell model for FOAK and NOAK (4.5). ", {'bold': True}),
+         ("FOAK and NOAK now use the contractor's 2-junction tandem model (2J_SS), tabulated from their "
+          "detailed-balance model. It is about 2-3 points below 2J_opt. Fluxes that need cells designed outside "
+          "1300-2200 C are infeasible.", {})],
+        [("Cell models by cost scenario (4.5). ", {'bold': True}),
+         ("FOAK and NOAK now use 2- and 3-junction cells with bandgaps optimized for each design's emitter "
+          "temperature (2J_opt, 3J_opt). Their efficiency applies only to light absorbed above the bandgap. Pilot "
+          "keeps the fitted efficiency. NOAK was a flat 55 % before.", {})],
+        [("Measured graphite emissivity (7.2). ", {'bold': True}),
+         ("IG210 isotropic graphite: the measured spectrum on the liner inner face (the emitter the cells see), and "
+          "its Planck mean as a gray value on every other graphite surface, heater included. The old linear model "
+          "is still selectable.", {})],
+        [("RTE-target optimization (9.1, 9.8). ", {'bold': True}),
+         ("The main mode is now the lowest lifetime capex at a required RTE, with no electricity price. A "
+          "heater-lead variable (lead_w), an RTE trim at detailed settings, a maximum-RTE mode for the end of each "
+          "curve, capex vs RTE curves and a batch summary report go with it.", {})],
+        [("Operating modes and run reuse (9.3, 9.8). ", {'bold': True}),
+         ("Batch cases set the cycle, duration and charge time (daily, weekly, monthly); the heaters are sized for "
+          "the time actually left to charge; finished runs with the same inputs and model revision are reused.", {})],
+        [("Cost scenarios (9.6). ", {'bold': True}),
+         ("Pilot, FOAK and NOAK set costs, efficiencies, the cell model and the heater supply voltage.", {})],
+        [("Plant and heaters (4.8, 5.1, 9.8). ", {'bold': True}),
+         ("Square heater cavities, the heater-lead joint model with passive copper leads, a 2-D plan-view check, "
+          "a whole-plant 2-D model for small plants and matched cases.", {})],
+    ])
+    doc.p("Results from before these changes (NOAK and FOAK in particular) aren't comparable with newer ones.")
+    doc.h2('1.4 Conventions')
     doc.bl([
         'Temperatures are in K inside the cell model and in C in the tank model and optimizer outputs; tables say '
         'which.',
         'Cell flux and target flux are in W/cm2 of active cell area.',
-        "'Screening' and 'detailed' settings refer to the optimizer's fidelity levels (section 9.6).",
+        "'Screening' and 'detailed' settings refer to the optimizer's fidelity levels (section 9.7).",
         'file.py:line references point at the code version on the title page.',
+        f"Sections 2-7 use one base case for their numbers ('the YAML case'): {ctx.get('case_src', 'the design in the YAML')}, "
+        "with the fitted cell efficiency (option 1 of section 4.5) whatever cell model the YAML picks, so the "
+        "numbers in sections 2-7 don't change when the cell model does.",
     ])
-    doc.h2('1.4 Document map')
+    doc.h2('1.5 Terms used in this document')
+    doc.table(['term', 'meaning'], [
+        ['RTE (net)', "round-trip efficiency: electricity sold per cycle, after the plant's own fans, divided by "
+                      "electricity bought per cycle (the charge plus the heat needed to hold the block hot)"],
+        ['TPV, powerstick', 'thermophotovoltaic: PV cells that convert the infrared light from a hot surface. A '
+                            'powerstick is the water-cooled square tube carrying them'],
+        ['liner (shield)', 'the thin graphite box around the stick. Its inner face is the emitter the cells see'],
+        ['shades, vanes', 'the eight rotating graphite-felt vanes between the block wall and the liner. They throttle '
+                          'the radiation to hold the cell flux at the target'],
+        ['target flux', 'the light power absorbed per cm2 of active cell that the shades hold during a discharge'],
+        ['bandgap', "the photon energy a PV cell needs to make electricity. Light at wavelengths longer than the "
+                    "bandgap wavelength lambda_g can't be converted"],
+        ['emissivity, absorptance', 'how much a surface emits or absorbs compared with a perfect (black) surface; '
+                                    'for these opaque surfaces the two are equal'],
+        ['spectral, gray', 'spectral: emissivity that changes with wavelength. Gray: one value for all wavelengths '
+                           '(it can still change with temperature)'],
+        ['Planck mean', 'the spectral emissivity averaged over the blackbody spectrum at a temperature: the gray '
+                        'value that emits the same total heat'],
+        ['view factor', 'the fraction of the radiation leaving one surface that lands directly on another'],
+        ['stick cell, heater cell', 'the 1-D models of one stick and one heater, each with its share of the graphite '
+                                    '(section 1.2)'],
+        ['T_min, T_max, swing', 'the block temperature at the end of a discharge and at full charge; swing = '
+                                'T_max - T_min'],
+        ['lifetime capex', 'initial capex plus cell replacements and cleanings over the life, with soft costs'],
+        ['Pilot, FOAK, NOAK', 'cost scenarios for the 2027 Pilot, the first-of-a-kind plant (2028) and the Nth-of-a-'
+                              'kind plant (2034)'],
+        ['screening, detailed', 'the coarse model settings used during the search, and the fine ones used to '
+                                're-check the best designs'],
+        ['RGF, Thermax', "rigid graphite felt (vanes, pad); the tank's board insulation"],
+    ], widths=[1.6, 5.5], size=8.5)
+    doc.h2('1.6 Document map')
     doc.p('2 Inputs; 3 Geometry and discretization; 4 Component physics (block, radiation, shades, liner, stick and '
-          'cells, heater, deposition, heater sizing and current leads); 5 Tank and plant; 6 Transient simulation; 7 Material properties; 8 Plant '
-          'cycle and example design; 9 Optimizer; 10 Numerical settings; 11 Items to review; Appendix A '
-          'alternative model options; Appendix B code map.')
+          'cells, heater, deposition, heater sizing and current leads); 5 Tank and plant; 6 Transient simulation; '
+          '7 Material properties; 8 Plant cycle and example design; 9 Optimizer (objective modes, cost scenarios, '
+          'batch runs); 10 Numerical settings; 11 Items to review; Appendix A alternative model options; '
+          'Appendix B code map.')
 
 
 def sec_numerics(doc, rows):
     doc.h1('10. Numerical settings summary')
-    doc.p("Discretization, iteration counts, tolerances, initial guesses and clamps used by the in-use model "
-          "path, gathered from the sections above.")
+    doc.p("The numerical settings the model uses, gathered in one place from the sections above: how finely "
+          "space and time are divided (mesh and time steps), how many iterations the solvers take and when they "
+          "stop (tolerances), the starting guesses, and the limits (clamps) put on values to keep the solvers "
+          "stable. Only the settings on the path the model actually uses are listed. The 'where' column points "
+          "to the code.")
     doc.table(['area', 'setting', 'value', 'where'], [list(r) for r in rows], widths=[1.2, 2.6, 1.6, 1.7], size=8)
 
 
 def sec_review(doc):
     doc.h1('11. Items to review')
-    doc.p("Every Review note in the document, in order, with the section it appears in. Confidence and "
-          "estimated effect are given in the note where known. These are candidates for refinement, not "
-          "confirmed errors.")
+    doc.p("Every Review note in the document, in order, with the section it's in. A review note marks something "
+          "we're unsure of: an assumption we haven't checked, a number with no recorded source, or code that may "
+          "not do what its description says. Where we know roughly how much it matters, the note says so. These "
+          "are things to look at, not known errors.")
     rows = [[i + 1, sec, txt] for i, (sec, txt) in enumerate(doc.reviews)]
     doc.table(['#', 'section', 'item'], rows, widths=[0.35, 1.6, 5.15], size=8)
 
@@ -433,8 +743,12 @@ CODE_MAP = [
                          'VaneHybridRadiation (vane positions), LinerTable, LinerBottom.'),
     ('thermal/viewfactors.py', 'Analytic and Monte Carlo view factors, axial mesh, enclosure assembly.'),
     ('thermal/correlations.py', 'Vane geometry and ray tracing (square cavity), vane studies.'),
-    ('thermal/properties.py', 'Material properties (graphite, storage, insulation, emissivities, cell efficiency).'),
-    ('thermal/deposition.py', 'Carbon deposition on the cells (vapour transport across the liner gap).'),
+    ('thermal/properties.py', 'Material properties (graphite incl. the IG210 emissivity models, storage, insulation, '
+                              'emissivities, the fitted cell efficiency).'),
+    ('thermal/cells.py', 'Cell efficiency models: the fit / flat path, the bandgap-optimized 2J_opt / 3J_opt cells and the '
+                         'contractor 2J_SS cells (thermal/ss_tandem.py, data/ss_tandem_2J.npz) '
+                         '(design temperature, two-band table, stick optics, electric power).'),
+    ('thermal/deposition.py', 'Carbon deposition on the cells (vapor transport across the liner gap).'),
     ('thermal/sizing.py', 'run_discharge, shade-open sizing of T_min and block volume.'),
     ('thermal/layout.py', 'Stick / heater layout patterns (checkerboard, hex6, honeycomb, hex3): feasible (Tier A) '
                           'stick counts below 20 (layout_tier_a.json), round clusters above, heater counts, spacing, '
@@ -444,22 +758,35 @@ CODE_MAP = [
     ('thermal/heater.py', 'Heater element sizing (graphite tube from power, voltage and resistivity), element mass.'),
     ('thermal/heater_leads.py', 'Heater current leads: material library, 1-D lead model, lifetime cost, lead '
                                 'optimizer, lead table (build + interpolation), full lead optimization of a design.'),
+    ('thermal/lead_compare.py', 'Lead comparison report (copper / stainless, passive / water-cooled, connected / '
+                                'disconnected) for one design.'),
     ('thermal/cycle.py', 'Full charge-hold-discharge cycle, energy ledger, layout and cycle plots.'),
-    ('thermal/optimize.py', 'Design variables, evaluation pipeline, objective, differential evolution, run log.'),
+    ('thermal/optimize.py', 'Design variables, evaluation pipeline, objective modes, differential evolution, run log, '
+                            'MODEL_REV.'),
+    ('thermal/cost_scenarios.py', 'Pilot / FOAK / NOAK cost, efficiency, cell-model and heater-voltage overrides.'),
+    ('thermal/batch.py', 'Batch runs: cases, operating modes, lead tables, seeding, verify, run reuse, the per-case '
+                         'pipeline.'),
+    ('thermal/rte_target.py', 'RTE trim of a min_capex optimum at detailed settings.'),
+    ('thermal/rte_curve.py', 'Capex vs RTE curves from RTE-target runs.'),
+    ('thermal/batch_report.py', 'Batch summary report (Word).'),
+    ('thermal/matched.py', "Matched case: a plant built from another run's optimum."),
+    ('thermal/plan2d.py', '2-D plan-view conduction of one repeating layout cell over a full cycle.'),
+    ('thermal/plant2d.py', '2-D plan-view model of a whole small plant (edge effects).'),
     ('thermal/report.py', 'Run report (Word) of an optimizer run.'),
     ('thermal/docs*.py', 'This document.'),
 ]
 
 
-def build_docs(path, base_cfg, opt, yaml_path='tinless_model_input.yaml', example_dir=None, cy=None, top=None,
+def build_docs(path, base_cfg, opt, yaml_path=None, example_dir=None, cy=None, top=None,
                verbose=True, run_example_design=True, lead_detail=None):
     """Write the model documentation to `path` (.docx). example_dir: optimizer run whose best
     design is re-run as the example (default: the latest run in opt_runs/); pass cy / top to
-    reuse an example already run; run_example_design=False skips it (quick check). lead_detail:
+    reuse an example already run; run_example_design=False skips it (quick check). base_cfg: the model or
+    optimizer YAML config (see doc_config); yaml_path: its file (None: guessed from it). lead_detail:
     heater_leads.lead_for_design result for the example lead figure (else a lead-table point). -> path"""
     import importlib
-    from . import docs_secA, docs_secB, docs_secC, docs_secD, docs_secE
-    for mod in (docs_secA, docs_secB, docs_secC, docs_secD, docs_secE):
+    from . import docs_secA, docs_secB, docs_secC, docs_secD, docs_secE, docs_secF
+    for mod in (docs_secA, docs_secF, docs_secB, docs_secC, docs_secD, docs_secE):
         importlib.reload(mod)
     say = print if verbose else (lambda *a, **k: None)
     if cy is None and run_example_design:
@@ -467,7 +794,12 @@ def build_docs(path, base_cfg, opt, yaml_path='tinless_model_input.yaml', exampl
         if example_dir:
             say(f"example: best design of {example_dir}, detailed settings ...", flush=True)
             top, cy = run_example(base_cfg, opt, example_dir)
-    ctx = dict(base_cfg=base_cfg, opt=opt, yaml_path=yaml_path, cy=cy, top=top, example_dir=example_dir,
+    doc_cfg, case_src = doc_config(base_cfg, opt, top)
+    if yaml_path is None:
+        from . import optimize as O
+        yaml_path = ('tinless_model_input.yaml' if O.design_from_cfg(base_cfg) is not None
+                     else 'tinless_optim_input.yaml')
+    ctx = dict(base_cfg=doc_cfg, opt=opt, yaml_path=yaml_path, cy=cy, top=top, example_dir=example_dir, case_src=case_src,
                lead_detail=lead_detail)
     doc = Doc()
     now = _dt.datetime.now().strftime('%Y-%m-%d')
@@ -499,6 +831,9 @@ def build_docs(path, base_cfg, opt, yaml_path='tinless_model_input.yaml', exampl
     sec_numerics(doc, numerics)                                        # 10
     sec_review(doc)                                                    # 11
     doc.h1('Appendix A. Alternative model options')
+    doc.p('The code keeps some older or alternative models that the current YAML settings switch off. They are '
+          'listed here, with the setting that selects them, so a reader knows they exist and that the results '
+          "above don't use them.")
     for mod in (docs_secA, docs_secB, docs_secC, docs_secD):
         f = getattr(mod, 'alternatives', None)
         if f:

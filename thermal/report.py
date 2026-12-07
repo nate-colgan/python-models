@@ -108,9 +108,12 @@ DESC = {
                                  'None = the cells.case model'),
     'cells.case': ('-', 1, 'TPV cell model: None = quadratic fit in the emitter (liner) temperature with the flux '
                            'derate; 2J_opt / 3J_opt = bandgap-optimized 2- / 3-junction cells for the design emitter '
-                           'temperature (scenarios: Pilot fit, FOAK 2J_opt, NOAK 3J_opt)'),
-    'cells.design_T_C': ('C', 1, '2J_opt / 3J_opt design emitter temperature; None = the liner inner face at the '
-                                 "design's target flux"),
+                           "temperature; 2J_SS = 2-junction tandem on the cell contractor's model (lookup table) "
+                           '(scenarios: Pilot fit, FOAK and NOAK 2J_SS)'),
+    'cells.design_T_C': ('C', 1, '2J_opt / 3J_opt / 2J_SS design emitter temperature; None = the liner inner face at '
+                                 "the design's target flux"),
+    'cells.dEg': ('eV', 1, '2J_SS bottom-gap offset below the efficiency optimum (more power per cm2), -0.40..0'),
+    'cells.table': ('-', 1, '2J_SS lookup table file; None = data/ss_tandem_2J.npz'),
     'deposition.d_dead_nm': ('nm', 1, 'deposit at which cells are dead (D = deposit / d_dead)'),
     'deposition.emis_end': ('-', 1, 'bare / inactive area emissivity at D = 1'),
     'deposition.cell_replace_D': ('-', 1, 'replace cells at this degradation'),
@@ -624,7 +627,7 @@ def _heaters(doc, b, ctx, out_dir):
     N = b.get('N_h', b['N_ps'])                     # heaters
     eco = opt['economics']
     ld = b.get('leads')
-    doc.para("Every heater sits in its own round cavity; every stick is fully surrounded by heaters (layout pattern "
+    doc.para("Every heater sits in its own square cavity; every stick is fully surrounded by heaters (layout pattern "
              f"{b.get('layout', 'checkerboard')}: {b['N_ps']} sticks, {N} heaters). The optimizer sizes each design's heater for the "
              f"target charge time (charge_hr {opt['charge_hr']:g} h): the smallest power that charges the block in "
              "that time with the cavity at its minimum clearance; the cavity grows only if the power cap is not "
@@ -1179,23 +1182,46 @@ def _opt_cells(doc, case_name, cy, cfg, out_dir):
     """Cell-efficiency section of a run with bandgap-optimized cells (thermal/cells.py)."""
     import matplotlib.pyplot as plt
     from . import cells as CELLS
-    case = CELLS.get_case(case_name)
+    case = None
+    try:
+        case = CELLS.case_from_cfg(cfg['powerstick']) if cfg is not None else None
+    except Exception:                                  # noqa: BLE001
+        case = None
+    case = case or CELLS.get_case(case_name)
     info = None
     try:
         info = CELLS.design_from_cfg(cfg) if cy is not None else None
     except Exception:                                  # noqa: BLE001
         info = None
     doc.h2('Cell efficiency in this run')
-    doc.para(f"This run uses the {case.name} cells: bandgap-optimized monolithic series-connected "
-             f"{case.name[0]}-junction cells (thermal/cells.py), designed for one emitter (liner inner-face) "
-             f"temperature T_design. The bottom bandgap sets the cell bin edge; absorptance {case.abs_above:g} above "
-             f"the gap and {case.abs_below:g} below it. The efficiency applies to the power absorbed ABOVE the gap, "
-             f"eta_inband(T_emitter, T_design), with an off-design correction away from T_design; all below-gap "
-             f"absorption is heat. The 'DC / absorbed' efficiency in this report (eta_total) therefore includes the "
-             f"below-gap share, and x (1 - D_cell) for deposition wear.")
+    if case.name == '2J_SS':
+        pf = case.table.meta['params']
+        doc.para(f"This run uses the 2J_SS cells: series-connected 2-junction tandems on the cell contractor's model "
+                 f"({case.source}; table {case.label}, thermal/ss_tandem.py), designed for one emitter (liner "
+                 f"inner-face) temperature T_design. Her assumptions: blackbody emitter, view factor 1, "
+                 f"{pf['R_sub'] * 100:g}% sub-gap reflectance, {pf['f_parasitic'] * 100:g}% of the absorbed above-gap "
+                 f"photons make no current (lost as heat in the cell), Voc = Eg/q - {pf['W_oc_V']:g} V at "
+                 f"{pf['T_ref_C']:g} C and {pf['dVoc_dT_V_per_K'] * 1e3:g} mV/C per junction, an ideal diode (n = "
+                 f"{pf['n_ideal']:g}), cells at a {pf['T_sink_C']:g} C sink + {pf['R_th_K_cm2_per_W']:g} K cm2/W. The "
+                 f"bottom bandgap maximizes the total efficiency at T_design" + (f", lowered by {-case.dEg:.2f} eV for "
+                 f"more power per cm2" if case.dEg else '') + f"; the top gap maximizes power for it. The bottom gap "
+                 f"sets the cell bin edge; absorptance {case.abs_above:g} above the gap (the {pf['f_parasitic'] * 100:g}% "
+                 f"loss is inside the efficiency) and {case.abs_below:g} below it. The efficiency applies to the power "
+                 f"absorbed ABOVE the gap, eta_inband(T_emitter, T_design), with both gaps fixed away from T_design; "
+                 f"all below-gap absorption is heat. The 'DC / absorbed' efficiency in this report (eta_total) therefore "
+                 f"includes the below-gap share, and x (1 - D_cell) for deposition wear.")
+    else:
+        doc.para(f"This run uses the {case.name} cells: bandgap-optimized monolithic series-connected "
+                 f"{case.name[0]}-junction cells (thermal/cells.py), designed for one emitter (liner inner-face) "
+                 f"temperature T_design. The bottom bandgap sets the cell bin edge; absorptance {case.abs_above:g} above "
+                 f"the gap and {case.abs_below:g} below it. The efficiency applies to the power absorbed ABOVE the gap, "
+                 f"eta_inband(T_emitter, T_design), with an off-design correction away from T_design; all below-gap "
+                 f"absorption is heat. The 'DC / absorbed' efficiency in this report (eta_total) therefore includes the "
+                 f"below-gap share, and x (1 - D_cell) for deposition wear.")
     if info:
         doc.kv([('Design emitter temperature', f"{info['T_design_K'] - C2K:.0f} C ({info['source']})"),
-                ('Bottom bandgap / bin edge', f"{info['Eg_eV']:.3f} eV / {info['lam_g_um']:.3f} um")])
+                ('Bottom bandgap / bin edge', f"{info['Eg_eV']:.3f} eV / {info['lam_g_um']:.3f} um")]
+               + ([('Top bandgap', f"{info['Et_eV']:.3f} eV")] if info.get('Et_eV') is not None else []))
     T = np.array([])
     if cy is not None:
         T, eff, E, th = _liner_trajectory(cy)

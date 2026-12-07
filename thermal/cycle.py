@@ -57,10 +57,25 @@ def _charge(m, cfg, end_hr, P=None):
                        E_sink=float(np.sum(r['Q_sink'][1:] * dt)))
 
 
+def heater_cell_ratio(cfg, m, rd, opt=None, charge_hr=None):
+    """Graphite of one heater cell as a multiple of a stick cell's: N_ps / N_h of the plant layout for the
+    design in cfg, from its discharge run (m, rd), as run_cycle and the optimizer set
+    heater.cell_graphite_ratio (heaters around the plant's edge make N_h > the interior count).
+    -> (ratio, (N_ps, N_h))"""
+    from . import optimize as O
+    opt = O.apply_scenario(O.merge(O.OPT_DEFAULTS, opt or {}))
+    if charge_hr:
+        opt = O.merge(opt, {'charge_hr': float(charge_hr)})
+    counts = O.plant_counts(tk.stick_from_run(m, rd), m, cfg, opt)
+    return counts[0] / counts[1], counts
+
+
 def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, charge_hr=None, P_tol=0.01,
               resize_block=False, size_heater_cavity=False, resize_kw=None, lead_w=None):
     """Full cycle for the design in `cfg` (a loaded YAML). `opt` overrides
-    thermal.optimize.OPT_DEFAULTS (efficiencies, cycles, parasitics); `degradation`
+    thermal.optimize.OPT_DEFAULTS (efficiencies, cycles, parasitics). A cost scenario
+    (opt economics.cost_scenario) or opt['cells'] also sets the cell model, and the scenario's
+    heater voltage replaces the YAML's, as in the optimizer; `degradation`
     e.g. {'cell': 0.05, 'bare': 0.005} for a part-worn stick (default clean).
     cycle_hr: cycle length [h] (default 8760 / cycles_per_year); hold = cycle - charge -
     discharge. charge_hr: target charge time [h]: the heater power is cut (bisection, at
@@ -75,9 +90,12 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
     lead_w: the design's heater-lead loss weight [$/MWh] (min_capex mode: a lead table with a loss-weight axis).
     -> SimpleNamespace(RTE, ledger, groups, N, times, runs, tank, cfg (as run), ...)"""
     from . import optimize as O
-    opt = O.apply_scenario(O.merge(O.OPT_DEFAULTS, opt or {}))     # cost scenario: efficiencies, parasitics
+    given = opt or {}
+    opt = O.apply_scenario(O.merge(O.OPT_DEFAULTS, given))          # cost scenario: efficiencies, parasitics
     eco, par = opt['economics'], opt['parasitics']
-    c = copy.deepcopy(cfg)
+    c = O.case_cfg(cfg, opt)          # heater supply voltage: opt / cost scenario, else the YAML's
+    if O.scenario_name(opt) or 'cells' in given:
+        O.set_cells(c, opt)           # cell model of the cost scenario / opt; else the YAML's powerstick cells
     if degradation:
         c['degradation'] = degradation
     cycle_hr = float(cycle_hr) if cycle_hr else 8760.0 / eco['cycles_per_year']

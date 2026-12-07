@@ -222,7 +222,11 @@ def yaml_with_comments(path):
     YAML file; comment-only lines indented under a key are appended to its comment."""
     out, stack = [], []
     last = None
-    for raw in open(path, encoding='utf-8').read().splitlines():
+    try:
+        text = open(path, encoding='utf-8').read()
+    except UnicodeDecodeError:          # written by a kernel without UTF-8 mode (Windows code page)
+        text = open(path, encoding='cp1252').read()
+    for raw in text.splitlines():
         if not raw.strip():
             continue
         ind = len(raw) - len(raw.lstrip(' '))

@@ -1,0 +1,22 @@
+{
+  "label": "SS_2026-12",
+  "source": "Sylvia Spruytte, tandem TPV efficiency and power-density maps, Dec 2026",
+  "n_junctions": 2,
+  "emitter": "blackbody",
+  "view_factor": 1.0,
+  "R_sub": 0.98,
+  "a_above": 1.0,
+  "f_parasitic": 0.10,
+  "W_oc_V": 0.200,
+  "T_ref_C": 25.0,
+  "dVoc_dT_V_per_K": -0.002,
+  "n_ideal": 1.0,
+  "Rs_ohm_cm2": 0.0,
+  "R_th_K_cm2_per_W": 0.5,
+  "T_sink_C": 25.0,
+  "grid": {
+    "T_design_C":   [1300, 2200, 25],
+    "dEg_eV":       [-0.40, 0.0, 0.05],
+    "dT_emitter_C": [-400, 400, 25]
+  }
+}

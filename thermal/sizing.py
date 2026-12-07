@@ -137,6 +137,11 @@ def shade_open_resize(cfg, tol_T=2.0, tol_t=0.005, max_iter=8, step_down=100.0, 
                 converged = True
                 break
             T_next = T_open
+            if t_open <= 0.0 or T_max - T_next < 1.0:
+                # the shades open (almost) at the start: the block holds the target flux only right at
+                # T_max, so there is no swing to size (the next pass would divide by zero)
+                raise FluxUnreachable(f"shades fully open at {T_open:.0f} K, {t_open / 3600:.2f} h: the target "
+                                      f"flux is held only at T_max {T_max:.0f} K")
         if T_min_floor is not None and T_next < T_min_floor:
             below = True
             break

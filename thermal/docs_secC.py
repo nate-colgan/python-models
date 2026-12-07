@@ -119,110 +119,135 @@ def _sec_heater(doc, cfg, opt, cy):
     P_cap = heater_max_power(h, H)
     _FIG['n'] = 0
     doc.h2('4.6 Heater and the charge cell')
-    doc.p("Charging is modeled on a separate cell: one resistive heater in its own round cavity in the "
-          "graphite. The layout (section 5.1) has N_h heaters for N_ps sticks, and the heaters charge the stick "
-          "cells' graphite, so the heater cell holds N_ps / N_h of a stick cell's graphite "
-          "(heater.cell_graphite_ratio): the charge and the discharge describe the same material from the point of "
-          "view of the two kinds of cavity. The cell is built by ",
-          ('build.build_heater', {'mono': True}), f" ({_ref('build.py', 'def build_heater')}) from a built stick "
-          "model, and is run by ", ('TinlessSimulation.run_heating_simulation', {'mono': True}),
-          f" ({_ref('tinless.py', 'def run_heating_simulation')}). The time loop is in section 6.6.")
+    doc.p("We model charging on its own cell, separate from the discharge. A cell here means the share of "
+          "graphite that belongs to one cavity. The heater cell is one resistive heater in its own square cavity "
+          "in the graphite, modeled as a round cavity with the same perimeter (section 3.2). The layout (section 5.1) has N_h heaters for N_ps sticks (powersticks, the "
+          "water-cooled TPV receivers), and the heaters heat the same graphite the sticks later drain. So the "
+          "heater cell holds N_ps / N_h times a stick cell's graphite (heater.cell_graphite_ratio). Charge and "
+          "discharge then describe the same block, seen from the two kinds of cavity. The heater cell is built by ",
+          ('build.build_heater', {'mono': True}), f" ({_ref('build.py', 'def build_heater')}) from an already "
+          "built stick model, and run by ", ('TinlessSimulation.run_heating_simulation', {'mono': True}),
+          f" ({_ref('tinless.py', 'def run_heating_simulation')}). The time loop is described in section 6.6.")
     doc.h3('Geometry')
+    doc.p("The heater cell is a hollow cylinder of graphite around the heater cavity. Its outer radius is set so "
+          "that it holds the right graphite volume:")
     doc.eq(r'r_h = \frac{D}{2},\qquad r_{in,h} = a_h\,r_h,\qquad '
            r'r_{out,h} = \sqrt{\frac{V_{block}}{\pi H} + r_{in,h}^2},\qquad '
-           r'V_{block} = \pi\,(r_{out}^2 - r_{in}^2)_{stick}\,H',
-           where='D: outer diameter of the tube element (section 4.8, sized from power and voltage); '
-                 'a_h: heater.area_ratio (cavity radius / heater radius); H: block height.')
+           r'V_{block} = \pi\,(r_{out}^2 - r_{in}^2)_{stick}\,H\,\frac{N_{ps}}{N_h}',
+           where='r_h [m]: heater radius; D [m]: outer diameter of the graphite tube element (section 4.8, sized from '
+                 'its power and supply voltage); a_h: heater.area_ratio, cavity radius / heater radius; r_in,h, '
+                 'r_out,h [m]: inner (cavity) and outer radius of the heater cell; V_block [m3]: graphite volume of '
+                 'the heater cell, the stick cell\'s volume times N_ps / N_h (heater.cell_graphite_ratio); H [m]: '
+                 'block height.')
     doc.bl([
         'The heater cell uses the same axial ring edges and the same number of radial rings as the stick cell '
-        f"({_ref('build.py', 'storage.set_axial_mesh(st.axial_edges)')}).",
-        'The heater spans the full block height. The cavity has no liner and no shade, and the placeholder '
-        'powerstick in the heater model is never used.',
-        'The outer radius is adiabatic: it stands for the symmetry line between a heater and its neighboring '
-        'sticks. Roof and floor losses are applied as a sink on the top and bottom rings (section 6.8).',
-        f"Initial state: every node at T_min ({_ref('build.py', 'np.full((nA, nR), float(m.T_min))')}). This is "
-        "not the field left by a discharge.",
+        f"({_ref('build.py', 'storage.set_axial_mesh(st.axial_edges)')}), so the two runs have matching meshes.",
+        'The heater runs the full block height. The cavity has no liner and no shade. The heater model carries a '
+        'placeholder powerstick that is never used.',
+        'No heat crosses the outer radius (adiabatic). It stands for the symmetry line halfway between a heater '
+        'and its neighboring sticks. Roof and floor losses are taken out of the top and bottom rings as a heat '
+        'sink (section 6.8).',
+        f"Starting state: every node at T_min ({_ref('build.py', 'np.full((nA, nR), float(m.T_min))')}). This is "
+        "a simplification: it is not the temperature field a discharge actually leaves behind.",
     ])
     doc.table(['YAML heater input', 'value', 'use'], [
-        ['element', 'graphite tube', f"element at the power cap: {describe(el)}; r_h = {r_h:.4f} m "
-                                                    f"({_ref('heater.py', 'def element')}). Tube: D = sqrt(rho_e legs^2 H P "
-                                                    "/ (V^2 pi w (1 - w))), rho_e = the highest of "
+        ['element', 'graphite tube', f"element sized at the power cap: {describe(el)}; r_h = {r_h:.4f} m "
+                                                    f"({_ref('heater.py', 'def element')}). Tube diameter D = sqrt(rho_e legs^2 H P "
+                                                    "/ (V^2 pi w (1 - w))), with P the heater power, V the supply voltage, "
+                                                    "w the wall ratio and rho_e the electrical resistivity: the highest value of "
                                                     "properties.heater_graphite_resistivity (Mersen 2020 data to 2002 C, extrapolated above) over "
-                                                    "[T_min, max_temperature]; the element is resized for every heater "
+                                                    "[T_min, max_temperature]. The element is resized for every heater "
                                                     "power the charge search tries"],
         ['heater.voltage / wall_ratio / legs', f"{h.get('voltage')} V / {h.get('wall_ratio')} / {h.get('legs', 1)}",
-         'tube: DC supply voltage at full power (sets the heater current I = P / V that the leads carry, section 4.8), wall thickness / OD, strips in series'],
-        ['heater.density', f"{h.get('density', 1850.0)} kg/m3", 'element mass = A_cross x H_block x density with the '
-                                                               'heater leads modeled (section 4.8), else x (H_block + '
-                                                               't_top); costed at heater_graphite_per_kg'],
+         'DC supply voltage at full power (sets the current I = P / V the leads carry, section 4.8); tube wall '
+         'thickness / outer diameter; number of strips in series'],
+        ['heater.density', f"{h.get('density', 1850.0)} kg/m3", 'element mass = cross-section area x block height x '
+                                                               'density when the heater leads are modeled (section 4.8), '
+                                                               'otherwise x (block height + t_top); costed at '
+                                                               'heater_graphite_per_kg'],
         ['heater.area_ratio', f"{h['area_ratio']}", f"cavity radius {h['area_ratio'] * r_h:.3f} m; the optimizer "
-                                                   "searches it (section 9)"],
-        ['heater.max_temperature', f"{h['max_temperature']} K", f"surface temperature limit "
+                                                   "searches over it (section 9)"],
+        ['heater.max_temperature', f"{h['max_temperature']} K", f"limit on the heater surface temperature "
                                                                 f"({h['max_temperature'] - C2K:.0f} C)"],
-        ['heater.max_power_per_m', f"{h['max_power_per_m']:,.0f} W/m", f"cap = max_power_per_m x H = "
+        ['heater.max_power_per_m', f"{h['max_power_per_m']:,.0f} W/m", f"power cap = max_power_per_m x H = "
                                                                        f"{P_cap / 1e6:.2f} MW at H = {H:g} m"],
-        ['heater.max_power', str(h.get('max_power')), 'absolute override of the cap (used by the power searches '
-                                                       'in cycle.py / optimize.py)'],
-        ['heater.emissivity', f"{h.get('emissivity')}", 'gray, constant; null = the graphite gray model '
-                                                        '(graphite_emissivity.gray) at the element temperature'],
-        ['heater.charge_hr', f"{h.get('charge_hr')}", 'target charge time for the heater search'],
+        ['heater.max_power', str(h.get('max_power')), 'sets the power cap directly, overriding the line above (used by '
+                                                       'the power searches in cycle.py / optimize.py)'],
+        ['heater.emissivity', f"{h.get('emissivity')}", 'one constant value for all wavelengths (gray); null = use the '
+                                                        'graphite gray model (graphite_emissivity.gray) at the element '
+                                                        'temperature'],
+        ['heater.charge_hr', f"{h.get('charge_hr')}", 'target charge time [h] for the heater-power search'],
     ], widths=[1.7, 1.3, 4.1])
 
     doc.h3('Radiation from the heater')
-    doc.p("Each axial ring is treated as two long concentric gray cylinders (heater and cavity wall), with view "
-          f"factor 1 from heater to wall ({_ref('tinless.py', 'def _q_segs')}):")
+    doc.p("The heater heats the block only by radiation to the cavity wall. For each axial ring we use the "
+          "textbook result for two long concentric cylinders, one inside the other: the heater and the cavity wall. "
+          "Both are gray (emissivity the same at all wavelengths). All radiation leaving the heater lands on the "
+          "wall, so the view factor (the fraction of radiation leaving one surface that reaches another) from heater "
+          f"to wall is 1 ({_ref('tinless.py', 'def _q_segs')}):")
     doc.eq(r'Q_i = \frac{\sigma\,(T_h^4 - T_{w,i}^4)\,A_{h,i}}'
            r'{\frac{1-\varepsilon_h}{\varepsilon_h} + 1 + \frac{A_{h,i}}{A_{w,i}}\,\frac{1-\varepsilon_{gr}(T_{w,i})}'
            r'{\varepsilon_{gr}(T_{w,i})}},\qquad A_{h,i} = \pi D_h\,\Delta z_i,\quad A_{w,i} = 2\pi r_{in,h}\,\Delta z_i',
-           where='T_h: heater temperature (one value for the whole heater); T_w,i: inner-wall node of ring i; '
-                 'eps_gr (and eps_h when heater.emissivity is null) from the graphite gray model '
-                 '(properties.graphite_emissivity: graphite_emissivity.gray).')
-    doc.p("Rings do not exchange radiation with each other, and the cavity floor and ceiling are not modeled. "
-          "The power each ring receives therefore depends only on its own wall temperature.")
+           where='Q_i [W]: heat into ring i; sigma: Stefan-Boltzmann constant; T_h [K]: heater temperature (one '
+                 'value for the whole heater); T_w,i [K]: temperature of the cavity-wall node of ring i; A_h,i, '
+                 'A_w,i [m2]: heater and wall areas of ring i; D_h [m]: heater diameter; dz_i [m]: ring height; '
+                 'eps_h, eps_gr: heater and wall emissivity. eps_gr (and eps_h when heater.emissivity is null) come '
+                 'from the graphite gray model (properties.graphite_emissivity: graphite_emissivity.gray).')
+    doc.p("Rings don't exchange radiation with each other, and we don't model the cavity floor and ceiling. So "
+          "the power each ring receives depends only on its own wall temperature.")
     doc.h3('Heater temperature and power control')
-    doc.p(f"Each step, _solve_T_heater ({_ref('tinless.py', 'def _solve_T_heater')}) sets T_h from the "
-          "start-of-step wall temperatures:")
+    doc.p("The heater has two limits: a power cap P_max and a surface-temperature limit (heater.max_temperature). "
+          "It runs at whichever one it hits first. Early in the charge the wall is cold, so the heater can push "
+          "its full power at a moderate temperature (phase 1, power-limited). As the wall heats up, the heater "
+          "has to run hotter to push the same power, until it reaches its temperature limit. From then on it "
+          "stays at that limit and the power falls (phase 2, temperature-limited). At each time step "
+          f"_solve_T_heater ({_ref('tinless.py', 'def _solve_T_heater')}) picks T_h from the wall temperatures at "
+          "the start of the step:")
     _nl(doc, [
-        'If the hottest wall node is at or above heater.max_temperature: no heat (Q = 0).',
-        'Otherwise evaluate the total power at T_h = max_temperature. If it is at least the power cap P_max '
-        '("phase 1", power-limited): solve sum_i Q_i(T_h) = P_max for T_h with Brent\'s method on '
-        '[max T_w + 0.1 K, max_temperature], xtol 1 K, at most 50 iterations. If there is no sign change in that '
-        'bracket, T_h = max_temperature is used.',
-        'Otherwise ("phase 2", temperature-limited): T_h = max_temperature, and the power is whatever the wall '
-        'accepts at that temperature (< P_max).',
+        'If the hottest wall node is already at or above heater.max_temperature: no heat this step (Q = 0).',
+        'Otherwise, compute the total power at T_h = max_temperature. If that is at least P_max, the heater is '
+        'power-limited (phase 1). Solve sum_i Q_i(T_h) = P_max for T_h with Brent\'s method (a standard '
+        'bracketing root finder) between max T_w + 0.1 K and max_temperature, to within 1 K, in at most 50 '
+        'iterations. If the power doesn\'t cross P_max in that range, use T_h = max_temperature.',
+        'Otherwise the heater is temperature-limited (phase 2): T_h = max_temperature, and the power is whatever '
+        'the wall takes at that temperature (less than P_max).',
     ])
-    doc.p("All of P_max goes into the block as radiation: the element is lossless inside the transient. The heater "
-          "efficiency (economics.heater_eff / eta_in) is applied only in the plant accounting (sections 8, 9).")
+    doc.p("All of the heater power goes into the block as radiation: the element has no losses inside the "
+          "transient. The heater efficiency (economics.heater_eff / eta_in) is applied only in the plant energy "
+          "accounting (sections 8, 9).")
     fig = _fig_heater_curve(h, H, cfg)
     if fig is not None:
         dP = getattr(_fig_heater_curve, 'dP', np.nan)
-        doc.fig(fig, "Heater power per meter and heater temperature against a uniform cavity-wall temperature, from "
-                     "the equations above, for the YAML heater. Left of the knee the heater is at its power cap "
-                     "(phase 1); right of it, at its temperature limit (phase 2). Charging slows sharply once the "
-                     "wall approaches the heater limit. The cavity area ratio hardly enters the exchange (between "
-                     f"area ratios 3 and 7 the power differs by at most {dP * 100:.1f}%). The cavity size matters "
-                     "through the wall area the power spreads over (wall-to-bulk temperature difference) and the "
-                     "graphite it displaces.", width=6.4, name=_figname('4.6'))
+        doc.fig(fig, "Heater power per meter and heater temperature against cavity-wall temperature (the same at all "
+                     "heights), from the equations above, for the YAML heater. Left of the knee the heater is at its "
+                     "power cap (phase 1); right of it, at its temperature limit (phase 2). Charging slows sharply as "
+                     "the wall gets close to the heater limit. The cavity area ratio barely changes the radiation "
+                     f"exchange: between area ratios 3 and 7 the power differs by at most {dP * 100:.1f}%. The cavity "
+                     "size matters in other ways: it sets the wall area the power spreads over (so how much hotter "
+                     "the wall runs than the graphite behind it) and how much graphite the cavity displaces.",
+                width=6.4, name=_figname('4.6'))
     if cy is not None:
         hm = cy.hm
         doc.p(f"Example design (section 8): heater {hm.heater.max_power / 1e3:,.0f} kW over {hm.H:.2f} m, cavity "
               f"radius {hm.r_in:.3f} m (area ratio {hm.area_ratio:.2f}), cell outer radius {hm.r_out:.3f} m, charge "
               f"{cy.t_charge_hr:.1f} h from {hm.T_min - C2K:.0f} C to a volume-average {hm.T_max - C2K:.0f} C. "
               "The run is shown in section 6.6.")
-    doc.review(f"Uniform-temperature heater: one T_h for the whole element, so the power per ring follows the local "
-               f"wall temperature ({_ref('tinless.py', 'def _q_segs')}). A series resistive element has roughly "
-               "uniform power per length and a varying temperature. The model sends more power to cold rings, "
-               "for example the top and bottom rings that carry the roof and floor losses. "
-               "The cavity floor, ceiling and ring-to-ring exchange are also missing. "
-               "Confidence high (code); effect on charge time low to moderate (not run).")
-    doc.review(f"Power cap can be exceeded: if Brent's method finds no sign change, T_h falls back to max_temperature "
-               f"with total power above P_max ({_ref('tinless.py', 'T_h = heater.max_temperature')}). This can only "
-               "happen when one wall ring is much hotter than the rest. Rare, but it is not reported.")
-    doc.review(f"The charge stops on the volume-average block temperature reaching T_max "
+    doc.review(f"The heater has one temperature T_h along its whole length, so the power each ring gets follows "
+               f"that ring's wall temperature ({_ref('tinless.py', 'def _q_segs')}). A real resistive element has "
+               "the same current all along it, so it puts out roughly the same power per meter and its temperature "
+               "varies instead. The model sends more power to cold rings, for example the top and bottom rings "
+               "that carry the roof and floor losses. The cavity floor, ceiling and ring-to-ring radiation are also "
+               "missing. We're sure of the code behavior; the effect on charge time is probably low to moderate, "
+               "but we haven't run it.")
+    doc.review(f"The power cap can be exceeded. If Brent's method can't bracket P_max, T_h falls back to "
+               f"max_temperature and the total power is above P_max "
+               f"({_ref('tinless.py', 'T_h = heater.max_temperature')}). This can only happen when one wall ring is "
+               "much hotter than the rest. It should be rare, but the run doesn't report it when it does.")
+    doc.review(f"The charge stops when the volume-average block temperature reaches T_max "
                f"({_ref('tinless.py', 'if T_avg_list[-1] >= T_block_max')}). The cavity wall can run far above "
                f"T_max, up to the heater limit ({h['max_temperature'] - C2K:.0f} C). Neither the optimizer's T_max cap "
-               "nor any check limits the bore-wall temperature, and graphite loss at the heater bore is not "
-               "modeled.")
+               "nor any other check limits the cavity-wall temperature, and we don't model graphite loss "
+               "(evaporation) from the heater cavity wall.")
     rows = [
         ['heater', 'heater temperature solve', 'Brent, xtol 1 K, maxiter 50', _ref('tinless.py', 'lambda Th: _total_q')],
         ['heater', 'heater solve bracket', '[max T_w + 0.1 K, T_h,max]', _ref('tinless.py', 'T_lo = T_inner_max + 0.1')],
@@ -291,26 +316,34 @@ def _sec_deposition(doc, ctx, cfg, opt, cy):
     from . import deposition as dp
     _FIG['n'] = 0
     doc.h2('4.7 Deposition and degradation')
-    doc.p("Graphite (and, for carbide or tungsten surfaces, the metal) evaporates from the hot surface facing the "
-          "stick and condenses on the cold stick. The deposit darkens the bare and inactive areas and lowers the "
-          "cell efficiency. The model has two parts:")
+    doc.p("At these temperatures graphite slowly evaporates from the hot surface facing the stick (for carbide or "
+          "tungsten surfaces, the metal does too). The vapor drifts across the gap and condenses on the cold, "
+          "water-cooled stick. The deposit darkens the bare and inactive areas of the stick, so they absorb more "
+          "heat that can't become electricity, and it lowers the cell efficiency. The model has two separate "
+          "parts:")
     doc.bl([
-        ('a rate model, thermal/deposition.py, evaluated each step during a discharge and integrated to a deposit '
-         'thickness per cycle; it is a diagnostic only and does not change the run it is computed in;'),
-        ('a degradation state (D_c, D_b) applied to a whole run through the emissivity table and a cell-efficiency '
-         'factor (build.py). The optimizer maps the deposit per cycle to a lifetime-average D (section 9.4).'),
+        ('A rate model (thermal/deposition.py). It is evaluated at each step of a discharge and added up to a '
+         'deposit thickness per cycle. It is a diagnostic only: it doesn\'t change the run it is computed in.'),
+        ('A degradation state (D_c for the cells, D_b for the bare area; 0 = clean, 1 = fully degraded). It is '
+         'applied to a whole run by changing the emissivity table and scaling the cell efficiency (build.py). The '
+         'optimizer turns the deposit per cycle into a lifetime-average D (section 9.4).'),
     ])
     doc.h3('Transport model')
-    doc.p("Steady, one-dimensional diffusion of vapour across a stagnant argon gap of width d from the emitter "
-          "(saturated vapour at its surface) to the stick, which is a perfect sink (zero concentration). The flux at "
-          "the emitter is scaled by the area ratio to a thickness rate on the stick "
-          f"({_ref('deposition.py', 'def deposition_rate_tinless')}):")
+    doc.p("We treat the vapor as diffusing steadily, in one dimension, across a still layer of argon of width d "
+          "(a stagnant film). At the emitter surface (the hot liner face) the vapor is at its saturation pressure. "
+          "The stick is a perfect sink: every atom that reaches it sticks, so the concentration there is zero. "
+          "The flux leaving the emitter is then scaled by the area ratio (emitter area / stick area) to give a "
+          f"thickness growth rate on the stick ({_ref('deposition.py', 'def deposition_rate_tinless')}):")
     doc.eq(r'\bar{T} = \frac{T_e + T_{ps}}{2},\qquad h_C = \frac{D_{C\!-\!Ar}(\bar{T})}{d},\qquad '
            r'C_{sat} = \frac{P_C(T_e)}{R\,T_e},\qquad J_C = h_C\,C_{sat}\;\;[\mathrm{mol\,m^{-2}s^{-1}}]')
     doc.eq(r'\dot{\delta}_C = \frac{J_C\,(A_e/A_{ps})}{\rho_{m,gr}}\times 3.154\times10^{16}\;\;[\mathrm{nm/yr}],'
            r'\qquad \dot{\delta}_M = \frac{h_M\,P_M(T_e)/(R T_e)\,(A_e/A_{ps})}{\rho_{m,M}}\times 3.154\times10^{16}',
-           where='T_e: emitter temperature; T_ps: stick (cooling) temperature; d: emitter-to-stick gap; '
-                 'A_e/A_ps: area ratio; rho_m: molar density of the deposit; 3.154e16 = 1e9 nm/m x 3.154e7 s/yr.')
+           where='T_e [K]: emitter (liner inner face) temperature; T_ps [K]: stick (cooling) temperature; T-bar [K]: '
+                 'their mean, where the diffusivity is evaluated; d [m]: emitter-to-stick gap; D_C-Ar [m2/s]: '
+                 'diffusivity of carbon vapor in argon; h_C [m/s]: mass-transfer coefficient; P_C [Pa]: carbon '
+                 'vapor pressure; R: gas constant; C_sat [mol/m3]: saturated vapor concentration at the emitter; '
+                 'J_C: molar flux of carbon; A_e/A_ps: emitter area / stick area; rho_m [mol/m3]: molar density of '
+                 'the deposit; subscript M: the metal (Ta, Zr or W). 3.154e16 = 1e9 nm/m x 3.154e7 s/yr.')
     A_C, B_C = _log10_fit(dp.vapor_pressure_graphite)
     A_T, B_T = _log10_fit(dp.vapor_pressure_tac_ta)
     A_Z, B_Z = _log10_fit(dp.vapor_pressure_zrc_zr)
@@ -318,13 +351,16 @@ def _sec_deposition(doc, ctx, cfg, opt, cy):
     DC0 = dp.diffusion_coefficient_carbon_argon(298.0)
     DW0 = dp.diffusion_coefficient_tungsten_argon(298.0)
     nC = np.log(dp.diffusion_coefficient_carbon_argon(2000.0) / DC0) / np.log(2000.0 / 298.0)
+    doc.p("The vapor pressures and diffusivities below are recovered from the code when this document is built. "
+          "The vapor pressures rise very steeply with temperature (log P falls as 1/T), which is why the emitter "
+          "temperature controls the deposition rate.")
     doc.table(['quantity', 'expression / value (from the code)', 'source in code'], [
-        ['carbon vapour pressure P_C', f"log10 P [Pa] = {A_C:.3f} - {B_C:,.0f} / T   ('Brewer et al.')",
+        ['carbon vapor pressure P_C', f"log10 P [Pa] = {A_C:.3f} - {B_C:,.0f} / T   ('Brewer et al.')",
          _ref('deposition.py', 'def vapor_pressure_graphite')],
         ['Ta over C-saturated TaC', f"log10 P [Pa] = {A_T:.3f} - {B_T:,.0f} / T", _ref('deposition.py', 'def vapor_pressure_tac_ta')],
         ['Zr over ZrC', f"log10 P [Pa] = {A_Z:.3f} - {B_Z:,.0f} / T   ('Pollock')", _ref('deposition.py', 'def vapor_pressure_zrc_zr')],
         ['W', f"log10 P [Pa] = {A_W:.3f} - {B_W:,.0f} / T   ('Plante & Sessoms')", _ref('deposition.py', 'def vapor_pressure_tungsten')],
-        ['C in Ar diffusivity', f"{DC0:.2e} (T/298)^{nC:.2f} m2/s (includes x3.5 'from CFD studies')",
+        ['C in Ar diffusivity', f"{DC0:.2e} (T/298)^{nC:.2f} m2/s (includes a x3.5 factor labeled 'from CFD studies' in the code)",
          _ref('deposition.py', 'def diffusion_coefficient_carbon_argon')],
         ['metal in Ar diffusivity (all metals)', f"{DW0:.2e} (T/298)^{nC:.2f} m2/s (includes x3.5)",
          _ref('deposition.py', 'def diffusion_coefficient_tungsten_argon')],
@@ -338,21 +374,31 @@ def _sec_deposition(doc, ctx, cfg, opt, cy):
          _ref('deposition.py', 'P_total=101325')],
     ], widths=[1.8, 3.7, 1.6], size=8)
     doc.h3('Surface materials')
+    doc.p("The code has options for what the emitter surface is made of. They differ in what evaporates and in "
+          "what stands between the graphite and the gap:")
     doc.bl([
-        'graphite, TaC, ZrC: the carbon flux is that of saturated graphite at T_e. Carbides on graphite are taken '
-        'as carbon-saturated (carbon activity 1), so a carbide coating does not reduce carbon deposition. TaC and '
-        'ZrC add a metal term.',
-        'tungsten foil (thickness th_w) in front of the liner: carbon must dissolve in and diffuse through the W. '
-        'The solid and gas resistances are in series, with the partition coefficient k_s = C_W / C_sat:',
+        'Graphite, TaC, ZrC: the carbon flux is that of saturated graphite at T_e. A carbide sitting on graphite '
+        'is taken as saturated with carbon (carbon activity 1, meaning carbon is as available as in pure '
+        'graphite), so a carbide coating doesn\'t reduce carbon deposition. TaC and ZrC add a metal (Ta or Zr) '
+        'vapor term.',
+        'Tungsten foil (thickness th_w) in front of the liner: carbon has to dissolve into the W and diffuse '
+        'through it before it can evaporate. The resistance of the solid and the resistance of the gas gap act '
+        'in series, like two resistors. k_s = C_W / C_sat is the partition coefficient, the ratio of carbon '
+        'concentration in the tungsten to that in the saturated gas:',
     ])
     doc.eq(r'J_C = \frac{h_C\,D_{C,W}\,C_{W}}{t_W\,h_C + D_{C,W}\,k_s},\qquad C_W = \rho_{m,W}\,x_{C,sol},\qquad '
-           r'k_s = C_W / C_{sat}')
-    doc.bl(['w_shell: the same series form, with the carbon loading set by the graphite-side face at T_graphite '
-            '(not used by the tinless model).'])
+           r'k_s = C_W / C_{sat}',
+           where='D_C,W [m2/s]: diffusivity of carbon in solid tungsten; C_W [mol/m3]: carbon concentration in the '
+                 'tungsten at saturation; x_C,sol: carbon solubility in W (mole fraction); t_W [m]: foil thickness '
+                 '(th_w); rho_m,W [mol/m3]: molar density of W.')
+    doc.bl(['w_shell (a solid W liner): the same series form, with the carbon loading set by the face toward the '
+            'graphite, at T_graphite. The tinless model doesn\'t use it.'])
     m0 = cy.m if cy is not None else _geom_model(ctx)
     if m0 is not None:
         dk = m0.dep_kwargs
-        doc.p(f"In use (built in {_ref('build.py', 'dep_kwargs = dict(')}): ")
+        doc.p(f"Values the model uses now (set in {_ref('build.py', 'dep_kwargs = dict(')}). The liner and stick are "
+              "square, so the gap and area ratio use the radii of circles with the same perimeter (equivalent-circle "
+              "radii, internal to this 1-D model):")
         doc.kv([
             ('surface_material', f"{dk['surface_material']} (liner {cfg.get('liner_material')}, tungsten foil "
                                  f"{cfg['powerstick'].get('tungsten_foil', False)})"),
@@ -364,17 +410,19 @@ def _sec_deposition(doc, ctx, cfg, opt, cy):
         ], w0=2.0)
         fig = _fig_dep_rate(dk, cy)
         if fig is not None:
-            doc.fig(fig, "Deposition rate on the stick against emitter temperature, with the in-use gap and area "
-                         "ratio, for the surface options in the code. The in-use liner is graphite, so only carbon "
-                         "deposits. With a 25 um tungsten foil the carbon rate equals the bare-graphite rate (markers "
-                         "on the black line): the solid-diffusion term is negligible against the gas resistance in "
-                         "this series model, so the foil only adds tungsten. Shaded band: liner inner-face "
-                         "temperatures in the example discharge (when built with it).", width=6.0,
+            doc.fig(fig, "Deposition rate on the stick against emitter temperature, with the gap and area ratio in "
+                         "use, for each surface option in the code. The liner in use is graphite, so only carbon "
+                         "deposits. With a 25 um tungsten foil the carbon rate is the same as for bare graphite "
+                         "(markers on the black line): in this series model the resistance of diffusion through the "
+                         "solid foil is negligible next to the gas gap, so the foil only adds tungsten deposit. "
+                         "Shaded band: the range of liner inner-face temperatures in the example discharge (when the "
+                         "document is built with one).", width=6.0,
                     name=_figname('4.7'))
     doc.h3('Accumulation over a run')
     doc.p(f"While the stick is in, the rate is evaluated once per step ({_ref('tinless.py', '_T_e = self._dep_T_emitter')}). "
-          "After the stick is removed it is 0, which also applies to the step in which the cutoff is crossed. The deposit "
-          f"per discharge is the trapezoid integral over the recorded times ({_ref('tinless.py', 'dep_C_nm     = np.trapz')}):")
+          "Once the stick is removed the rate is 0, and that includes the step in which the cutoff is crossed. The "
+          "deposit per discharge is the rate integrated over time with the trapezoid rule, over the recorded times "
+          f"({_ref('tinless.py', 'dep_C_nm     = np.trapz')}):")
     doc.eq(r'\delta_{run}\;[\mathrm{nm}] = \frac{1}{3.154\times10^{7}}\int_0^{t_{end}}\dot{\delta}(t)\,dt\qquad'
            r'(\dot{\delta}\ \mathrm{in\ nm/yr},\ t\ \mathrm{in\ s})')
     if cy is not None:
@@ -382,14 +430,20 @@ def _sec_deposition(doc, ctx, cfg, opt, cy):
         doc.p(f"Example discharge: {float(r['dep_total_nm']) * 1e3:.3f} pm per cycle "
               f"(carbon {float(r['dep_C_nm']) * 1e3:.3f} pm, metal {float(r['dep_metal_nm']) * 1e3:.3f} pm).")
     doc.h3('Degradation state')
-    doc.p(f"cfg['degradation'] = {{'cell': D_c, 'bare': D_b, 'emis_end': e_end}} ({_ref('build.py', 'deg = cfg.get(')}); "
-          "{'frac': D} sets both. Every emissivity band (lambda range, eps_active, eps_bare, eps_inactive) is changed "
-          "to:")
+    doc.p("The deposit acts on a run through a degradation state, set in the config as "
+          f"cfg['degradation'] = {{'cell': D_c, 'bare': D_b, 'emis_end': e_end}} ({_ref('build.py', 'deg = cfg.get(')}); "
+          "{'frac': D} sets both D_c and D_b. D = 0 is a clean stick and D = 1 fully coated. As D rises, the "
+          "emissivity of the bare and inactive areas moves linearly from its clean value toward e_end, the "
+          "emissivity of a fully coated surface. The cell efficiency drops in proportion to D_c. The active-cell "
+          "emissivity is left alone. In every emissivity band (wavelength range, eps_active, eps_bare, "
+          "eps_inactive):")
     doc.eq(r"\varepsilon_{bare}' = \varepsilon_{bare} + D_b\,(e_{end} - \varepsilon_{bare}),\qquad "
            r"\varepsilon_{inact}' = \varepsilon_{inact} + D_c\,(e_{end} - \varepsilon_{inact}),\qquad "
            r"\varepsilon_{active}' = \varepsilon_{active},\qquad \eta' = (1 - D_c)\,\eta",
-           where=f"e_end default {0.8}; eta multiplied through sim.cell_eff_factor in every radiation step "
-                 f"({_ref('build.py', 'sim.cell_eff_factor = 1.0 - D_deg')}, {_ref('axial.py', 'cell_eff_factor', 2)}).")
+           where=f"D_b, D_c: bare-area and cell degradation (0 to 1); e_end: emissivity of a fully coated surface, "
+                 f"default {0.8}; eta: cell efficiency, multiplied by sim.cell_eff_factor = 1 - D_c in every "
+                 f"radiation step ({_ref('build.py', 'sim.cell_eff_factor = 1.0 - D_deg')}, "
+                 f"{_ref('axial.py', 'cell_eff_factor', 2)}).")
     em = cfg['emissivity_tables'][0]['value']
     ex_D = float(opt.get('deposition', {}).get('cell_replace_D', 0.1))
     e_end = float(opt.get('deposition', {}).get('emis_end', 0.8))
@@ -397,35 +451,43 @@ def _sec_deposition(doc, ctx, cfg, opt, cy):
     for (b, a, eb, ei) in em:
         trows.append([f"{b[0]}-{b[1]} um", f"{a}", f"{eb} -> {eb + ex_D * (e_end - eb):.3f}",
                       f"{ei} -> {ei + ex_D * (e_end - ei):.3f}"])
-    doc.p(f"YAML emissivity table and its value at D_c = D_b = {ex_D} (the cell-replacement point), e_end = {e_end}:")
+    doc.p(f"The YAML emissivity table, clean and at D_c = D_b = {ex_D} (the point where the cells are replaced), "
+          f"with e_end = {e_end}:")
     doc.table(['band', 'eps_active (unchanged)', 'eps_bare', 'eps_inactive'], trows, widths=[1.4, 1.7, 2.0, 2.0])
-    doc.p("Block sizing uses the fresh table, so a degraded model has exactly the fresh geometry. Deposit is mapped "
-          f"to D linearly, D = deposit / d_dead with d_dead = {opt.get('deposition', {}).get('d_dead_nm')} nm. The "
-          "life-average treatment (replacement and cleaning saw-tooth, one run at 2x the mean D) is in section 9.4.")
-    doc.review("The rate is evaluated at the arithmetic mean liner temperature over the active rings "
-               f"({_ref('tinless.py', '_T_e = self._dep_T_emitter')}). It is strongly Arrhenius (about x2 per "
-               f"{np.log10(2) * 2100 ** 2 / B_C:.0f} K near 2100 K), so an axial liner gradient makes the rate at the "
-               "mean temperature an underestimate of the mean rate. An area-weighted per-ring rate would fix it. "
-               "Confidence high (code); effect depends on the liner gradient.")
-    doc.review("Transport model: stagnant-film diffusion across the full liner-stick gap with a perfect sink, an "
-               "unexplained x3.5 'CFD' enhancement on both diffusivities, and no pressure dependence. P_total is "
-               f"unused ({_ref('deposition.py', 'P_total=101325')}) although D ~ 1/P, so a non-atmospheric argon "
-               "fill scales the result directly. There is no Stefan flow and no buoyant convection beyond the "
-               "factor. The source and validity range of the x3.5 factor should be documented.")
-    doc.review(f"Carbon vapour pressure log10 P = {A_C:.3f} - {B_C:,.0f}/T Pa gives about "
-               f"{dp.vapor_pressure_graphite(2840):.1f} Pa at 2840 K. As a sanity check, handbook total carbon "
-               "vapour pressure is about 1 Pa near 2840 K (CRC), so the correlation looks about 3x high, which would "
-               "be conservative. It is unclear whether it is C1 or total carbon; every mole is deposited as one C "
-               "atom. Low to medium confidence in this comparison: please verify the source.")
-    doc.review(f"The metal diffusivity {DW0:.1e} m2/s at 298 K is used for Ta, Zr and W. It looks 5-10x below a "
-               "kinetic-theory estimate for a metal atom in argon (low confidence). It does not affect the in-use "
-               "graphite liner, but it does affect the TaC and W options.")
-    doc.review("Only the liner inner face is a source. The vanes and the block bore are hotter and larger, and sit "
-               "in the same argon, but are not considered, and the liner gap is assumed to be the only path to the "
-               "stick. The deposit is uniform over the stick, cells and bare area get the same thickness, the "
-               f"D-thickness-emissivity/efficiency mapping is linear (d_dead "
-               f"{opt.get('deposition', {}).get('d_dead_nm')} nm, e_end {e_end}) with no cited basis, and "
-               "eps_active is unchanged by deposit.")
+    doc.p("The block is always sized with the clean table, so a degraded model has exactly the same geometry as a "
+          "clean one. The deposit thickness maps to D in a straight line: D = deposit / d_dead, where d_dead = "
+          f"{opt.get('deposition', {}).get('d_dead_nm')} nm is the thickness taken as fully degraded. How this is "
+          "averaged over the plant life is in section 9.4: D rises and resets with each replacement and cleaning "
+          "(a saw-tooth), and it is represented by one run at 2x the mean D.")
+    doc.review("The rate is evaluated at the plain average liner temperature over the active rings "
+               f"({_ref('tinless.py', '_T_e = self._dep_T_emitter')}). The rate rises exponentially with temperature "
+               f"(about x2 per {np.log10(2) * 2100 ** 2 / B_C:.0f} K near 2100 K). So if the liner is hotter at one "
+               "end than the other, the hot end contributes far more than the cold end takes away, and the rate at "
+               "the average temperature underestimates the average rate. Computing the rate ring by ring and "
+               "averaging by area would fix it. We're sure of the code; how much it matters depends on the liner's "
+               "top-to-bottom temperature difference.")
+    doc.review("Transport model: the vapor diffuses through still argon across the whole liner-stick gap into a "
+               "perfect sink. Both diffusivities carry a x3.5 enhancement credited to CFD studies; we keep it, but "
+               "its source and the range where it applies aren't documented and should be. There is no pressure "
+               f"dependence: P_total is accepted but unused ({_ref('deposition.py', 'P_total=101325')}), although "
+               "gas diffusivity goes as 1/P, so an argon fill pressure other than 1 atm would scale the result "
+               "directly. There is no Stefan flow (the bulk gas motion the evaporation itself drives) and no "
+               "buoyant convection beyond what the x3.5 factor covers.")
+    doc.review(f"The carbon vapor pressure fit, log10 P = {A_C:.3f} - {B_C:,.0f}/T Pa, gives about "
+               f"{dp.vapor_pressure_graphite(2840):.1f} Pa at 2840 K. As a sanity check, the handbook total carbon "
+               "vapor pressure is about 1 Pa near 2840 K (CRC), so the fit looks about 3x high. That would "
+               "overpredict deposition. It's unclear whether the fit is for C1 (single atoms) or all carbon species; "
+               "the model deposits every mole as one C atom. We have low to medium confidence in this comparison: "
+               "please check the source.")
+    doc.review(f"The metal diffusivity {DW0:.1e} m2/s at 298 K is used for Ta, Zr and W. It looks 5-10x lower than "
+               "a kinetic-theory estimate for a metal atom in argon (low confidence: a rough estimate). It doesn't "
+               "affect the graphite liner in use, but it does affect the TaC and W options.")
+    doc.review("Only the liner inner face is a vapor source. The vanes and the cavity wall of the block are hotter "
+               "and larger, and sit in the same argon, but are not considered. The liner gap is assumed to be the "
+               "only path to the stick. The deposit is spread evenly over the stick, so cells and bare area get "
+               "the same thickness. The links from thickness to D and from D to emissivity and efficiency are "
+               f"straight lines (d_dead {opt.get('deposition', {}).get('d_dead_nm')} nm, e_end {e_end}) with no "
+               "cited basis, and the active-cell emissivity doesn't change with deposit.")
     rows = [
         ['deposition', 'deposition rate evaluation', 'once per step, start-of-step mean liner T',
          _ref('tinless.py', '_T_e = self._dep_T_emitter')],
@@ -482,12 +544,15 @@ def sec_transient(doc, ctx):
     rows = []
     dts = float(opt.get('fidelity', {}).get('dt_scale', 1.0))
     doc.h1('6. Transient simulation')
-    doc.p("A cycle is simulated as two separate transients on two cells (section 1.2): the discharge of the stick "
-          "cell with the stick in, and the charge of the heater cell. Both march the block temperature field T(z, r) "
-          "in time. At every step a quasi-steady heat exchange at the cavity wall (radiation to the stick through "
-          "the vanes and liner, or from the heater) is held fixed while the conduction solver (section 4.1) advances "
-          "the block. A sizing loop around the discharge (6.7) sets T_min and the block volume. This section covers "
-          "what is iterated, in what order, with which step sizes and stopping rules, and what is recorded.")
+    doc.p("We simulate a cycle as two separate time runs (transients) on two cells (section 1.2): the discharge of "
+          "the stick cell, with the stick in its cavity, and the charge of the heater cell. Both step the block "
+          "temperature field T(z, r) (height z, radius r) forward in time. At each step we first work out the heat "
+          "exchange at the cavity wall: radiation out to the stick through the vanes and liner, or in from the "
+          "heater. We treat it as quasi-steady: computed for the current wall temperatures as if nothing were "
+          "changing, then held fixed while the conduction solver (section 4.1) moves the block forward one step. "
+          "This assumes the liner, vanes and heater settle much faster than the block changes: in the model they "
+          "have no heat capacity at all (review item in 6.2). Around the discharge, a sizing loop (6.7) sets T_min and the block volume. This section covers "
+          "what is repeated and in what order, the step sizes, the stopping rules, and what is recorded.")
     fig = flowchart({
         'y': (3.7, 7.0, 'Inputs: YAML (dt_*, sub_steps, end_time, T_min, swing, flux target,\n'
                         'heater, tank) + optimizer fidelity (dt_scale, tolerances)', 'io'),
@@ -507,68 +572,94 @@ def sec_transient(doc, ctx):
     doc.h2('6.1 Inputs and settings')
     rk = dict(end_time=cfg['end_time'], dt_short=cfg['dt_short'], dt_medium=cfg['dt_medium'], dt_long=cfg['dt_long'],
               dt_short_duration=cfg.get('dt_short_duration', 3600), sub_steps=cfg['sub_steps'])
+    doc.p("The time-step and run settings come from the YAML. The optimizer evaluates many designs, so it "
+          "runs them with coarser settings to save time; we call this screening. The last column shows what "
+          f"screening changes (dt_scale = {dts:g} multiplies the time steps).")
     doc.table(['setting', 'YAML', 'meaning in the code', 'optimizer screening'], [
         ['end_time', f"{rk['end_time']:,} s ({rk['end_time'] / 3600:.1f} h)",
-         'maximum simulated discharge time; the optimizer sets max(end_time, 4 x duration)', 'same rule'],
-        ['dt_short', f"{rk['dt_short']} s", 'first dt_short_duration seconds; while the vanes are fully closed '
-                                             '(default); the whole charge', f"x{dts:g}"],
-        ['dt_medium', f"{rk['dt_medium']} s", 'while the vanes regulate', f"x{dts:g}"],
-        ['dt_long', f"{rk['dt_long']} s", 'while the vanes are fully open; after the stick is removed', f"x{dts:g}"],
-        ['dt_short_duration', f"{rk['dt_short_duration']} s", 'initial period at dt_short (not scaled)', 'not scaled'],
-        ['dt_at_shade_limit', '(argument)', 'dt while the vanes are fully closed; None -> dt_short',
+         'longest discharge simulated; the optimizer uses max(end_time, 4 x duration)', 'same rule'],
+        ['dt_short', f"{rk['dt_short']} s", 'time step for the first dt_short_duration seconds, while the vanes are '
+                                             'fully closed (by default), and for the whole charge', f"x{dts:g}"],
+        ['dt_medium', f"{rk['dt_medium']} s", 'time step while the vanes regulate', f"x{dts:g}"],
+        ['dt_long', f"{rk['dt_long']} s", 'time step while the vanes are fully open, and after the stick is removed',
+         f"x{dts:g}"],
+        ['dt_short_duration', f"{rk['dt_short_duration']} s", 'length of the starting period run at dt_short',
+         'not scaled'],
+        ['dt_at_shade_limit', '(argument)', 'time step while the vanes are fully closed; None means use dt_short',
          f"dt_long x {dts:g}"],
-        ['sub_steps', f"{rk['sub_steps']}", 'minimum conduction sub-steps per step (raised automatically for '
-                                            'stability, section 4.1)', 'same'],
-        ['stop_at_cutoff', '(argument)', 'end the discharge when the stick is removed (no conduction-only tail)', 'True'],
-        ['storage.T_min', f"{cfg['storage']['T_min']} K", 'stick-removal cutoff T_ps_cutoff; sizing start guess',
+        ['sub_steps', f"{rk['sub_steps']}", 'minimum number of conduction sub-steps per step (raised automatically '
+                                            'when needed for stability, section 4.1)', 'same'],
+        ['stop_at_cutoff', '(argument)', 'end the discharge as soon as the stick is removed (skip the conduction-only '
+                                         'tail, 6.5)', 'True'],
+        ['storage.T_min', f"{cfg['storage']['T_min']} K", 'block-average temperature at which the stick is removed '
+                                                         '(T_ps_cutoff); starting guess for the sizing loop',
          'T_max - swing_guess'],
-        ['storage.avg_flux', f"{cfg['storage']['avg_flux']} W/cm2", 'vane-control setpoint (cell flux)', 'design variable'],
+        ['storage.avg_flux', f"{cfg['storage']['avg_flux']} W/cm2", 'target cell flux the vanes hold', 'design variable'],
         ['tank.block_axial_losses', f"{cfg.get('tank', {}).get('block_axial_losses', True)}",
-         'roof/floor sink on the top/bottom rings in both runs', 'True'],
+         'take roof and floor losses out of the top and bottom rings in both runs', 'True'],
     ], widths=[1.35, 1.1, 3.3, 1.35], size=8)
     doc.p("Screening values come from optimize._run_kw "
           f"({_ref('optimize.py', 'return dict(dt_scale=dts, dt_at_shade_limit')}). The notebook, cycle.py and the "
-          "example in section 8 use the YAML values with dt_scale = 1, dt_at_shade_limit = None, and keep the "
-          "conduction-only tail.")
+          "example in section 8 use the YAML values: dt_scale = 1, dt_at_shade_limit = None, and the "
+          "conduction-only tail is kept.")
 
     # ---------------------------------------------------------------- 6.2 discharge
     doc.h2('6.2 Discharge loop')
-    doc.p(("TinlessSimulation.run_simulation", {'mono': True}), f" ({_ref('tinless.py', 'def run_simulation')}), "
-          "called through ", ('sizing.run_discharge', {'mono': True}), f" ({_ref('sizing.py', 'def run_discharge')}).")
-    doc.h3('Initial state')
+    doc.p("The discharge runs in ", ("TinlessSimulation.run_simulation", {'mono': True}),
+          f" ({_ref('tinless.py', 'def run_simulation')}), called through ", ('sizing.run_discharge', {'mono': True}),
+          f" ({_ref('sizing.py', 'def run_discharge')}).")
+    doc.h3('Starting state')
     doc.bl([
-        f"Every node of the block at T_max = T_min + swing ({_ref('build.py', 'np.full((n_ax_tot, num_rad), float(T_max))')}). "
-        "There is no charge-end profile and no hold-period relaxation.",
-        'A radiation step at t = 0 fills record 0 (fluxes, vane position, liner temperature, deposition rate). '
-        'ps_active[0] = True.',
-        'Vane control is on when the shade exists and a flux target is set (both true in use).',
+        f"Every node of the block starts at T_max = T_min + swing, where the swing is the design temperature drop "
+        f"over a discharge ({_ref('build.py', 'np.full((n_ax_tot, num_rad), float(T_max))')}). We don't start from "
+        "the temperature field the charge leaves, and we don't let the block even out during a hold period.",
+        'A radiation calculation at t = 0 fills record 0 (fluxes, vane position, liner temperature, deposition '
+        'rate). The stick is in: ps_active[0] = True.',
+        'The vanes control the flux when the shade exists and a flux target is set (both true in the current '
+        'design).',
     ])
-    doc.p("Block averages used by the cutoff and recorded (weights over ring cross-section and ring height; density "
-          f"not included, {_ref('tinless.py', '_Tavg = lambda T_d')}):")
+    doc.p("The block average temperatures used for the cutoff and recorded in the results are weighted by ring "
+          "volume: ring cross-section times ring height. Density isn't included, so they are volume averages, not "
+          f"mass or energy averages ({_ref('tinless.py', '_Tavg = lambda T_d')}). T_inner and T_outer are the "
+          "cavity-wall and outer-node temperatures averaged over height:")
     doc.eq(r'\bar{T} = \frac{\sum_{j,k} (r_{k+1}^2 - r_k^2)\,\Delta z_j\,T_{jk}}{\sum_{j,k}(r_{k+1}^2 - r_k^2)\,\Delta z_j},'
            r'\qquad T_{inner} = \frac{\sum_j \Delta z_j\,T_{j,0}}{\sum_j \Delta z_j},\qquad '
            r'T_{outer} = \frac{\sum_j \Delta z_j\,T_{j,n_R-1}}{\sum_j \Delta z_j}')
     doc.h3('One step (stick in)')
+    doc.p("Each time step does the following, in this order:")
     _nl(doc, [
-        'Radiation and vane control at the start-of-step wall temperatures T_w = T[:, 0] (sections 4.2-4.4). The vane '
-        'model solves the enclosure at the closed, 10 deg and open anchors, then picks the vane position s that holds '
-        'the flux target (6.4). Returns per-ring heat leaving the block Q_rad (all rings, lower zone included), '
-        f"per-ring cell heat Q_cell, liner temperatures and the linearization dQ_rad/dT_w ({_ref('axial.py', 'def step(self, T_dist, control)', 2)}).",
-        'Electrical power per active ring: P_i = Q_cell,i x eta(T_liner,in,i, q_i) x (1 - D_c) (section 4.5).',
-        'Choose dt from the time and the vane state (6.3).',
-        'Roof/floor sink Q_sink(T) at the start-of-step temperatures, held for the step (6.8).',
+        'Radiation and vane control, using the wall temperatures at the start of the step, T_w = T[:, 0] (the '
+        'innermost radial node of each ring; sections 4.2-4.4). The vane model works from full radiation solutions '
+        'at three fixed vane angles, called anchors: closed (0 deg), 10 deg and open (90 deg). Each step it solves '
+        'the 10 deg anchor first, then whichever of closed or open brackets the flux target, and finds the vane '
+        'position s that holds the target (6.4). It returns, for each ring: the heat leaving the block, Q_rad (all '
+        'rings, the lower zone below the liner included); the heat the cells absorb, Q_cell; the liner '
+        'temperatures; and dQ_rad/dT_w, how fast Q_rad changes with each wall temperature '
+        f"({_ref('axial.py', 'def step(self, T_dist, control)', 2)}).",
+        'Electrical power per active ring: P_i = Q_cell,i x eta(T_liner,in,i, q_i) x (1 - D_c), with eta the cell '
+        'efficiency at that ring\'s liner inner-face temperature and cell flux (section 4.5).',
+        'Choose the time step dt from the time and the vane state (6.3).',
+        'Compute the roof/floor loss Q_sink(T) at the start-of-step temperatures and hold it for the step (6.8).',
         f"Conduction update ({_ref('tinless.py', 'dQ_dTw=-_D_eff')}): storage.update_temps(T, -Q_rad, dt, sub_steps, "
-        "dQ_dTw, Q_out = Q_sink). Inside each sub-step conduction is explicit, and the wall heat input is implicit "
-        "and linearized about the start-of-step wall temperatures (IMEX, section 4.1; equation below).",
-        't <- t + dt; test the cutoff (6.5).',
-        'Record the step (6.9) and, while the stick is in, the deposition rate (4.7). Take a snapshot of the field '
-        'when due (every 600 s, so in practice every step).',
+        "dQ_dTw, Q_out = Q_sink). The step is split into sub-steps. In each one, conduction inside the block is "
+        "explicit (computed from the temperatures at the start of the sub-step). The heat leaving the wall is "
+        "implicit: it is updated with the new wall temperatures, using the straight-line estimate from dQ_rad/dT_w "
+        "(equation below). This mix of explicit and implicit terms is called IMEX (section 4.1). The wall heat has to be "
+        "implicit because radiation between rings acts like a very high conductivity (order 1e3 W/m-K, section "
+        "4.1), which would make an explicit update unstable.",
+        'Advance the time, t <- t + dt, and test the stick-removal cutoff (6.5).',
+        'Record the step (6.9) and, while the stick is in, the deposition rate (4.7). Save a snapshot of the whole '
+        'field when one is due (every 600 s, which in practice means every step).',
     ])
-    doc.p("Wall heat input to ring j within a step:")
+    doc.p("Heat into the wall of ring j partway through a step (negative while discharging). It starts at the "
+          "radiation result and is corrected linearly as the wall temperatures change:")
     doc.eq(r'Q_{w,j}(\tau) =-Q_{rad,j} - \sum_{k} \frac{\partial Q_{rad,j}}{\partial T_{w,k}}\,'
            r'\left(T_{w,k}(\tau) - T_{w,k}(t)\right),\qquad t \leq \tau \leq t + \Delta t',
-           where='Q_rad and its Jacobian come from the start-of-step radiation solve. In the vane model the Jacobian is '
-                 'the s-blend of the three anchors\' fixed-geometry Jacobians (vanes frozen during the step).')
+           where='Q_w,j [W]: heat into the wall of ring j at time tau within the step; Q_rad,j [W]: heat leaving '
+                 'ring j from the start-of-step radiation solve; dQ_rad,j/dT_w,k [W/K]: its sensitivity to the wall '
+                 'temperature of ring k (the Jacobian matrix); T_w,k(tau) [K]: wall temperature of ring k. In the '
+                 'vane model the Jacobian is blended in s between the anchors, each computed with its vanes fixed: '
+                 'the vane position is frozen during the step.')
     fig = flowchart({
         'i': (3.7, 10.5, 'build: block T = T_max (uniform); sink = cell_loss_sink(m)\n'
                          'record 0: radiation step at t = 0', 'io'),
@@ -576,7 +667,7 @@ def sec_transient(doc, ctx):
         'z': (6.4, 9.5, 'final snapshot,\ndeposit integral,\nreturn results', 'out'),
         'a': (3.7, 8.6, 'stick in ?', 'dec'),
         'c': (6.4, 8.6, 'conduction-only:\nQ_rad = 0, f = 0\ndt = dt_long', 'proc'),
-        'r': (3.7, 7.35, 'Radiation + vane control at T_w(t)\n3 anchor solves -> Q_lo, Q_hi\n'
+        'r': (3.7, 7.35, 'Radiation + vane control at T_w(t)\n10 deg anchor + closed or open anchor\n'
                          's = 0 | Brent on s | s = 2\nQ_rad (rings), Q_cell, T_liner, dQ/dT_w', 'loop'),
         'e': (3.7, 6.1, 'P_elec = sum Q_cell eta(T_L, q) (1 - D_c)\ndt rule (6.3)', 'proc'),
         'k': (3.7, 5.15, 'Q_sink(T) on top / bottom rings (held)', 'proc'),
@@ -591,25 +682,30 @@ def sec_transient(doc, ctx):
         ('c', 'k', '', -0.3), ('k', 'u'), ('u', 't'), ('t', 'x'), ('x', 'o', 'yes'), ('x', 'g', 'no'), ('o', 'g'),
         ('g', 'n', '', -0.25), ('n', 'w', '', -0.25)], size=(7.4, 11.0))
     doc.fig(fig, 'Discharge time loop (TinlessSimulation.run_simulation).', width=5.7, name=_figname('6'))
-    doc.review("Uniform initial temperatures: the discharge starts at a uniform T_max "
+    doc.review("Uniform starting temperatures: the discharge starts at a uniform T_max "
                f"({_ref('build.py', 'np.full((n_ax_tot, num_rad), float(T_max))')}) and the charge at a uniform "
-               f"T_min ({_ref('build.py', 'np.full((nA, nR), float(m.T_min))')}). The cycle is not closed: the charge "
-               "leaves the bore hotter than the outside and the discharge leaves it colder, and no hold is "
-               "simulated. The volume average is right, but the late-discharge field sets the shade-open point, "
-               "which is the sizing criterion (6.7), so T_min and the volume depend on this assumption. Confidence "
-               "high (code); effect on T_min unknown, plausibly tens of K. Suggest one closed-cycle test.")
+               f"T_min ({_ref('build.py', 'np.full((nA, nR), float(m.T_min))')}). So the cycle isn't closed. In "
+               "reality the charge leaves the graphite near the cavity hotter than the outside, the discharge "
+               "leaves it colder, and the block evens out during holds, which we don't simulate. The volume average "
+               "is right. But the temperature field late in the discharge decides when the vanes open fully, and "
+               "that opening point is what the sizing is based on (6.7). So T_min and the block volume depend on "
+               "this assumption. We're sure of the code; the effect on T_min is unknown, plausibly tens of K. "
+               "Suggest one closed-cycle test.")
     doc.review("Quasi-steady radiation: the liner, vanes and liner-bottom pad have no heat capacity, and the vane "
-               "position is frozen within a step. The wall flux inside the step follows the fixed-vane linearization "
-               f"({_ref('axial.py', 'dQ_dTw=self._pw(')}), not the controller, so the heat actually removed "
-               "(storage.last_Q_wall) differs from the recorded start-of-step Q_rad. ΣQ_rad dt (used for E_rad, "
-               "eta_block and heat rejection) is therefore not exactly the block's energy loss. Estimated below 1% "
-               "at the YAML steps, growing with dt_scale. Neither last_Q_wall nor the update's energy residual is "
-               "recorded; recording them would give an energy-closure check.")
+               "position is frozen within a step. Inside the step, the wall heat follows the straight-line estimate "
+               f"for fixed vanes ({_ref('axial.py', 'dQ_dTw=self._pw(')}), not the controller. So the heat actually "
+               "removed (storage.last_Q_wall) differs from the recorded start-of-step Q_rad, and the sum of "
+               "Q_rad x dt (used for E_rad, eta_block and heat rejection) isn't exactly the block's energy loss. "
+               "We estimate the difference is below 1% at the YAML steps, growing with dt_scale. "
+               "Neither last_Q_wall nor the update's energy error is recorded; recording them would give an "
+               "energy-balance check.")
 
     # ---------------------------------------------------------------- 6.3 dt
     doc.h2('6.3 Time-step rules')
-    doc.p(f"dt is chosen after the step's radiation solve from the vane state just computed "
-          f"({_ref('tinless.py', 'if t < dt_short_duration')}). The first matching rule wins:")
+    doc.p("Short steps are needed where the heat flow changes quickly, and long steps save time where it "
+          "doesn't. The model uses the vane state as its guide. The time step dt is chosen after the step's "
+          "radiation solve, from the vane state just computed "
+          f"({_ref('tinless.py', 'if t < dt_short_duration')}). The first rule that matches is used:")
     dsl = 'dt_at_shade_limit if given, else dt_short'
     doc.table(['#', 'condition', 'dt', 'YAML / screening value'], [
         ['1', 't < dt_short_duration', 'dt_short', f"{rk['dt_short']} s / {rk['dt_short'] * dts:g} s"],
@@ -620,19 +716,20 @@ def sec_transient(doc, ctx):
         ['-', 'stick removed (conduction-only)', 'dt_long', f"{rk['dt_long']} s / -"],
         ['-', 'always', 'min(dt, end_time - t)', ''],
     ], widths=[0.3, 3.0, 2.0, 1.8])
-    doc.p("The equality test in rule 2 is exact. It works because the vane controller returns exactly s = 0 or "
-          "s = 2 at its limits. There is no error control: dt depends only on the vane state. Inside each step "
-          "the conduction solver uses n_sub = max(sub_steps, ceil(dt / (0.9 dt_crit))) sub-steps "
-          f"({_ref('components.py', 'n_sub = max(n_sub, int(np.ceil(time_step / (safety * dt_crit))))')}).")
-    doc.review(f"YAML comments vs code: tinless_model_input.yaml says dt_medium is 'used when shade is active and "
-               f"not clamped' and dt_long is 'used when shade is clamped at f_shade_max'. In the code "
+    doc.p("Rule 2 tests for exact equality (f_shade == f_shade_max). That works because the vane controller "
+          "returns exactly s = 0 or s = 2 when it hits a limit. There is no error control: dt depends only on the "
+          "vane state, not on an estimate of how accurate the step was. Inside each step the conduction solver "
+          "uses n_sub = max(sub_steps, ceil(dt / (0.9 dt_crit))) sub-steps, where dt_crit is the longest stable "
+          f"explicit conduction step (section 4.1) ({_ref('components.py', 'n_sub = max(n_sub, int(np.ceil(time_step / (safety * dt_crit))))')}).")
+    doc.review(f"The YAML comments don't match the code. tinless_model_input.yaml says dt_medium is 'used when shade "
+               f"is active and not clamped' and dt_long is 'used when shade is clamped at f_shade_max'. In the code "
                f"({_ref('tinless.py', 'f_shade == self.f_shade_max')}), vanes clamped closed get dt_short (or "
-               "dt_at_shade_limit), and dt_long is used when the vanes are fully OPEN and after stick removal. The "
-               "comment matches only the optimizer screening call. Also dt_short_duration is not scaled by "
-               "dt_scale, and the YAML end_time comment says '50 hr' but 240000 s is 66.7 h.")
-    doc.review("There is no time-step error control. A dt convergence check of t_open, T_open, stick energy and "
-               "deposit (e.g. halving all dt_*) has not been documented. The optimizer screens at "
-               f"dt_scale = {dts:g}.")
+               "dt_at_shade_limit), and dt_long is used when the vanes are fully OPEN and after the stick is "
+               "removed. The comment only matches the optimizer screening call. Also, dt_short_duration isn't "
+               "scaled by dt_scale, and the YAML end_time comment says '50 hr' but 240000 s is 66.7 h.")
+    doc.review("There is no time-step error control. We haven't documented a time-step convergence check (for "
+               "example, halving all dt_* and comparing t_open, T_open, stick energy and deposit). The optimizer "
+               f"screens at dt_scale = {dts:g}.")
     rows += [
         ['transient', 'dt_short / dt_medium / dt_long', f"{rk['dt_short']} / {rk['dt_medium']} / {rk['dt_long']} s "
                                                          f"(screening x{dts:g})", 'YAML; ' + _ref('tinless.py', 'if t < dt_short_duration')],
@@ -648,79 +745,97 @@ def sec_transient(doc, ctx):
     if cy is not None:
         fig = _fig_dt_shade(cy)
         if fig is not None:
-            doc.fig(fig, "Example discharge (stick in). Top: cell flux with the vanes at their closed and open limits "
-                         "(the reachable band), the flux actually delivered, and the target. Middle: vane position "
-                         "(blend parameter s/2: 0 closed, 1 open) and the estimated vane angle. Bottom: time step "
-                         "taken, colored by the rule that chose it.", width=6.6, name=_figname('6'))
+            doc.fig(fig, "Example discharge (stick in). Top: cell flux with the vanes fully closed and fully open "
+                         "(the range the vanes can reach), the flux actually delivered, and the target. Each step "
+                         "solves only the closed or the open anchor (6.2), so each limit line is drawn only where it "
+                         "was computed. Middle: vane opening (blend parameter s/2: 0 closed, 1 open) and the "
+                         "estimated vane angle. Bottom: time step taken, colored by the rule that chose it.",
+                    width=6.6, name=_figname('6'))
 
     # ---------------------------------------------------------------- 6.4 shade control
     doc.h2('6.4 Shade control over time')
-    doc.p("The vanes are re-positioned from scratch at every step from the current wall temperatures. There are no "
-          "controller dynamics: no actuator rate limit, deadband, lag or hysteresis. Within a step the position is "
-          f"frozen. With the rotating-vane model ({_ref('axial.py', 'class VaneHybridRadiation')}):")
+    doc.p("The vanes (rotating shades between the liner and the block wall) throttle the heat reaching the stick. "
+          "At every step they are set from scratch to whatever position holds the target cell flux at the current "
+          "wall temperatures. We don't model a controller: no limit on how fast the actuator moves, no deadband, "
+          "no lag and no hysteresis. Within a step the position is frozen. With the rotating-vane model "
+          f"({_ref('axial.py', 'class VaneHybridRadiation')}):")
     doc.eq(r'Q_{tgt} = q_{tgt}\,A_{cell},\quad A_{cell} = 4\,w\,L\,(1-f_{bare})\,f_{active},\qquad '
            r's = \left\{0\ \mathrm{if}\ Q_{lo} \geq Q_{tgt};\ \ 2\ \mathrm{if}\ Q_{hi} \leq Q_{tgt};\ \ '
            r'\mathrm{root\ of}\ \sum Q_{cell}(s) = Q_{tgt}\ \mathrm{otherwise}\right\}',
-           where='Q_lo, Q_hi: total cell heat with the vanes closed / open; s in [0, 2] blends the closed, 10 deg and '
-                 'open anchors piecewise-linearly; reported f_shade = 1 - s/2 (1 closed, 0 open).')
+           where='Q_tgt [W]: target heat into the cells; q_tgt [W/cm2]: target cell flux (storage.avg_flux); A_cell '
+                 '[cm2]: active cell area of the stick (w: stick face width, L: stick height, f_bare: bare fraction, '
+                 'f_active: active fraction of the rest); Q_lo, Q_hi [W]: total cell heat with the vanes closed / '
+                 'open; s: vane position from 0 (closed) to 2 (open). Values between the closed (s = 0), 10 deg '
+                 '(s = 1) and open (s = 2) anchors are blended in straight lines. The reported shade fraction is '
+                 'f_shade = 1 - s/2 (1 closed, 0 open).')
     doc.bl([
-        f"Root found with Brent's method on [0, 2], xtol 1e-9 ({_ref('axial.py', 's = brentq(lambda x: qcell_tot(x) - Q_tgt')}).",
-        'Three phases of a discharge: (1) hot block, vanes closed and flux above target (the cells are over-driven); '
-        '(2) vanes regulating, flux held at target, constant power; (3) vanes fully open, flux and power fall until '
-        'the stick is removed. Shade-open sizing (6.7) puts the end of phase 2 at T_min, so phase 3 is short.',
-        'build.py sets f_shade_min, f_shade_max = 0, 1 for the vane model '
-        f"({_ref('build.py', 'sim.f_shade_min, sim.f_shade_max = f_shade_min, f_shade_max')}). The legacy "
-        'perimeter-based limits apply only to the porous and local models.',
+        "The 10 deg anchor is solved first. If it gives at least the target, s is found between 0 and 1, "
+        "otherwise between 1 and 2, with Brent's method to within 1e-9 "
+        f"({_ref('axial.py', 's = brentq(lambda x: qcell_tot(x) - Q_tgt')}).",
+        'A discharge has three phases: (1) the block is hot, the vanes are fully closed and the flux is still '
+        'above target (the cells are over-driven); (2) the vanes regulate, holding the flux at target, so the '
+        'power is constant; (3) the vanes are fully open, and flux and power fall until the stick is removed. '
+        'Shade-open sizing (6.7) puts the end of phase 2 at T_min, so phase 3 is short.',
+        'build.py sets the shade limits f_shade_min, f_shade_max = 0, 1 for the vane model '
+        f"({_ref('build.py', 'sim.f_shade_min, sim.f_shade_max = f_shade_min, f_shade_max')}). The older "
+        'perimeter-based limits apply only to the porous and local models (appendix A.C).',
     ])
-    doc.review("Vane control is ideal and instantaneous: any position in [closed, open] is reached each step, and "
-               "nothing limits the actuator speed or resolution, the vane-angle accuracy (the angle is only a "
-               "plotting estimate) or the temperature limits on the vanes. While the vanes are closed early on the "
-               "cells see more than the target flux, and this phase is not constrained except through peak heat "
+    doc.review("Vane control is ideal and instantaneous: any position between closed and open is reached each step. "
+               "Nothing limits the actuator speed or resolution, the vane-angle accuracy (the angle is only an "
+               "estimate for plotting) or the vane temperatures. Early on, while the vanes are closed, the cells "
+               "see more than the target flux. Nothing limits that phase except, indirectly, the peak heat "
                "rejection and peak power.")
-    rows += [['shade control', 'vane position solve', 'Brent on s in [0, 2], xtol 1e-9',
+    rows += [['shade control', 'vane position solve', 'Brent on s in [0, 1] or [1, 2], xtol 1e-9',
               _ref('axial.py', 's = brentq(lambda x: qcell_tot(x) - Q_tgt')],
              ['shade control', 'vane limits (f_shade)', '0 (open) .. 1 (closed)',
               _ref('build.py', 'sim.f_shade_min, sim.f_shade_max = f_shade_min, f_shade_max')]]
 
     # ---------------------------------------------------------------- 6.5 cutoff
     doc.h2('6.5 Stick removal and the conduction-only tail')
-    doc.p(f"After each step ({_ref('tinless.py', '_Tavg(T_new) <= T_ps_cutoff')}): if the stick is in and the "
-          "volume-average temperature of the new field is at or below T_min (T_ps_cutoff = storage.T_min, "
-          f"{_ref('build.py', 'run_kwargs = dict(')}), the stick is removed and t_ps_removed = t. The test is at "
-          "step ends only, so T_avg overshoots below T_min by up to one step's drop (a few K). With stop_at_cutoff the "
-          "loop ends there. Otherwise it continues to end_time with no radiation exchange at all: Q_rad = 0, "
-          "f_shade = 0, dt = dt_long, the liner is recorded at the wall temperature, and the roof/floor sink stays "
-          "on. If T_min is never reached, the stick stays in until end_time.")
-    doc.review("The step that crosses the cutoff is dropped from the stick energy. ps_active is set False BEFORE the "
+    doc.p("The discharge ends when the block has given up its design energy, which we take as the volume-average "
+          "temperature reaching T_min (T_ps_cutoff = storage.T_min, "
+          f"{_ref('build.py', 'run_kwargs = dict(')}). After each step "
+          f"({_ref('tinless.py', '_Tavg(T_new) <= T_ps_cutoff')}), if the stick is still in and the new "
+          "volume-average temperature is at or below T_min, the stick is removed and t_ps_removed = t. The test is "
+          "only made at the end of a step, so T_avg can end up below T_min by as much as one step's drop (a few K).")
+    doc.p("With stop_at_cutoff the run ends there. Otherwise it carries on to end_time with no radiation at all "
+          "(the conduction-only tail): Q_rad = 0, f_shade = 0, dt = dt_long, the liner temperature is recorded as "
+          "the wall temperature, and the roof/floor loss stays on. The tail shows how the block evens out after the "
+          "stick is pulled. If T_min is never reached, the stick stays in until end_time.")
+    doc.review("The step that crosses the cutoff is left out of the stick energy. ps_active is set False BEFORE the "
                f"step is recorded ({_ref('tinless.py', 'ps_active_arr.append(_ps_active)')}), so that step is logged "
                "as stick-out even though it produced power. With stop_at_cutoff (all optimizer runs) the loop "
-               f"breaks before recording it at all ({_ref('tinless.py', 'if stop_at_cutoff:')}). tank.stick_from_run "
-               f"({_ref('tank.py', 't_end = float(r[')}) and optimize.discharge_metrics mask energy by ps_active "
-               "but use t_end = t_ps_removed, which includes the step's duration. So P_stick = E_e/t_end is biased "
-               "low by about dt_last/t_end: roughly 0.5-1% at YAML steps and up to about 2% at screening steps, "
-               "the same order as the sizing tolerance. The step's deposition is also 0. The axial extras keep the "
-               "step (_on = ... or t_ps_removed == t), which is inconsistent. Confidence high on the behavior; "
-               "magnitude estimated.")
+               f"exits before recording it at all ({_ref('tinless.py', 'if stop_at_cutoff:')}). tank.stick_from_run "
+               f"({_ref('tank.py', 't_end = float(r[')}) and optimize.discharge_metrics count energy only from "
+               "steps with ps_active True, but use t_end = t_ps_removed, which includes that last step's duration. "
+               "So the stick power P_stick = E_e / t_end reads low by about dt_last / t_end: roughly 0.5-1% at "
+               "YAML steps and up to about 2% at screening steps. That's the same size as the sizing tolerance. "
+               "The step's deposition is also 0. The axial diagnostics, on the other hand, keep the step "
+               "(_on = ... or t_ps_removed == t), which is inconsistent. We're sure of the behavior; the size of "
+               "the effect is estimated.")
 
     # ---------------------------------------------------------------- 6.6 charge
     doc.h2('6.6 Charge loop')
-    doc.p(("TinlessSimulation.run_heating_simulation", {'mono': True}), f" ({_ref('tinless.py', 'def run_heating_simulation')}) "
-          "on the heater cell (4.6). Callers: cycle._charge and optimize._charge / heater_search, both with the "
-          f"roof/floor sink ({_ref('cycle.py', 'for_storage(hm.storage)')}).")
+    doc.p("The charge runs in ", ("TinlessSimulation.run_heating_simulation", {'mono': True}),
+          f" ({_ref('tinless.py', 'def run_heating_simulation')}) on the heater cell (4.6). It is called by "
+          "cycle._charge and by optimize._charge / heater_search, both with the roof/floor loss on "
+          f"({_ref('cycle.py', 'for_storage(hm.storage)')}). It is simpler than the discharge:")
     doc.bl([
-        f"Fixed dt = YAML dt_short ({rk['dt_short']} s; x dt_scale in optimizer screening), n_steps = "
-        "int(end_time / dt). There are no dt_short/medium/long rules.",
-        'Each step: solve T_h and the per-ring Q at the start-of-step wall temperatures, evaluate the sink, then '
-        'update_temps(T, +Q, dt, sub_steps, Q_out = sink). Unlike the discharge, the heater flux is fully explicit '
-        '(no Jacobian): it is held at its start-of-step value through all sub-steps.',
-        f"Stop after the first step with volume-average T_avg >= T_max ({_ref('tinless.py', 'if T_avg_list[-1] >= T_block_max')}), "
-        'or at n_steps. The callers take the charge time by linear interpolation of t at T_avg = T_max between the '
-        f"last two records ({_ref('optimize.py', 't_c = float(np.interp(hm.T_max, Ta[-2:], t[-2:]))')}). If T_max is "
-        'not reached: t_charge = inf (optimizer) or the end time (cycle).',
-        'The optimizer runs the charge to 1.5 x the target charge time '
-        f"({_ref('optimize.py', 'end_hr = 1.5 * target')}). The cycle runs it to the cycle length minus the discharge.",
-        'Recorded: time, Q_heater (record 0 = 0), T_heater, T_avg, T_inner, T_outer, T_liner (always 0 for the '
-        'heater cell: it has no liner), Q_sink, field snapshots.',
+        f"The time step is fixed at the YAML dt_short ({rk['dt_short']} s; times dt_scale in optimizer screening), "
+        "for n_steps = int(end_time / dt) steps at most. The dt_short / medium / long rules of 6.3 don't apply.",
+        'Each step: solve T_h and the heat into each ring at the start-of-step wall temperatures (4.6), compute the '
+        'roof/floor loss, then update_temps(T, +Q, dt, sub_steps, Q_out = sink). Unlike the discharge, the heater '
+        'heat is fully explicit: there is no dQ/dT_w correction, and the start-of-step value is held through all '
+        'sub-steps.',
+        f"The run stops after the first step with volume-average T_avg >= T_max ({_ref('tinless.py', 'if T_avg_list[-1] >= T_block_max')}), "
+        'or after n_steps. The callers get the charge time by interpolating in a straight line between the last '
+        f"two records to the time where T_avg = T_max ({_ref('optimize.py', 't_c = float(np.interp(hm.T_max, Ta[-2:], t[-2:]))')}). "
+        'If T_max is never reached, t_charge = inf (optimizer) or the end time (cycle).',
+        'The optimizer runs the charge for up to 1.5 x the target charge time '
+        f"({_ref('optimize.py', 'end_hr = 1.5 * target')}). The cycle runs it for the cycle length minus the "
+        'discharge.',
+        'Recorded: time, Q_heater (0 in record 0), T_heater, T_avg, T_inner, T_outer, T_liner (always 0: the '
+        'heater cell has no liner), Q_sink, and field snapshots.',
     ])
     fig = flowchart({
         'i': (3.7, 6.5, 'build_heater(m): same V and mesh, r_in = a_h r_h\nT = T_min (uniform); sink from the '
@@ -741,15 +856,17 @@ def sec_transient(doc, ctx):
         fig = _fig_charge(cy)
         if fig is not None:
             doc.fig(fig, "Example charge (heater cell). Left: heater, cavity-wall, block-average and outer "
-                         "temperatures. Right: heater power with the cap, and the roof + floor loss. Phase 1 (power "
-                         "cap) ends when the heater reaches its temperature limit; in phase 2 the power falls as the "
-                         "wall warms.", width=6.8, name=_figname('6'))
-    doc.review("The heater flux is explicit in the charge: computed once per step and held. A rough estimate of the "
-               "linearized wall conductance near 2400 K is about 500 W/m2K per wall area at area ratio 4.5. Against "
-               "a wall-node capacity of about 4e5 J/m2K that is a time constant of about 800 s, so dt = 600 s "
-               f"(1200 s screening) is inside the explicit limit but not by a wide margin "
-               f"({_ref('tinless.py', 'T_h, Q_segs = _solve_T_heater(T[:, 0])')}). It is first-order accurate near "
-               "phase 2, and the charge time is interpolated only over the last step. Medium confidence (estimate).")
+                         "temperatures. Right: heater power with its cap, and the roof + floor loss. Phase 1 (at the "
+                         "power cap) ends when the heater reaches its temperature limit; in phase 2 the power falls as "
+                         "the wall warms.", width=6.8, name=_figname('6'))
+    doc.review("The heater heat is explicit in the charge: computed once per step and held. A rough estimate: near "
+               "2400 K the radiation from heater to wall changes by about 500 W/m2K per unit wall area for each "
+               "kelvin the wall warms (at area ratio 4.5). The wall node stores about 4e5 J/m2K, so the wall "
+               "responds with a time constant of about 800 s. A step of 600 s (1200 s in screening) is inside the "
+               "explicit stability limit, but not by a wide margin "
+               f"({_ref('tinless.py', 'T_h, Q_segs = _solve_T_heater(T[:, 0])')}). It is only first-order accurate "
+               "around phase 2, and the charge time is interpolated over the last step only. Medium confidence "
+               "(an estimate, not a test).")
     rows += [
         ['charge', 'charge time step', f"dt_short = {rk['dt_short']} s (x dt_scale)", 'build.py; '
          + _ref('optimize.py', "kw = dict(hm.run_kwargs, dt=hm.run_kwargs['dt'] * dt_scale)")],
@@ -766,40 +883,54 @@ def sec_transient(doc, ctx):
     mi, sd = _dflt(S.shade_open_resize, 'max_iter'), _dflt(S.shade_open_resize, 'step_down')
     nfit, tol_o = _dflt(S.shade_open_point, 'n_fit'), _dflt(S.shade_open_point, 'tol')
     so_ = opt.get('sizing', {})
-    doc.p("Goal: with T_max fixed, choose T_min and the block volume so that the vanes reach fully open exactly when "
-          "the volume-average block temperature reaches T_min, at t = duration. Power is constant while the vanes "
-          "regulate, so the design duration is then delivered at the target flux, and T_min is as low as the "
-          "target flux allows. ", ('sizing.shade_open_resize', {'mono': True}),
-          f" ({_ref('sizing.py', 'def shade_open_resize')}) iterates full discharge runs:")
-    doc.h3('Finding the opening point in a run')
-    doc.p(('sizing.shade_open_point', {'mono': True}), f" ({_ref('sizing.py', 'def shade_open_point')}). Using the "
-          f"stick-in records, 'open' means f_shade <= f_shade_min + {tol_o:g}:")
+    doc.p("The goal: with T_max fixed, choose T_min and the block volume so that the vanes reach fully open at the "
+          "same moment the volume-average block temperature reaches T_min, and that moment is t = duration (the "
+          "design discharge time). Power is constant while the vanes regulate. So the plant then delivers its full "
+          "duration at the target flux, and T_min is as low as the target flux allows: any colder, and the stick "
+          "couldn't draw the target flux even with the vanes open. ", ('sizing.shade_open_resize', {'mono': True}),
+          f" ({_ref('sizing.py', 'def shade_open_resize')}) finds this by repeating full discharge runs, adjusting "
+          "T_min and the volume after each one.")
+    doc.h3('Finding when the vanes open in a run')
+    doc.p(('sizing.shade_open_point', {'mono': True}), f" ({_ref('sizing.py', 'def shade_open_point')}) looks at "
+          f"the stick-in records. 'Open' means f_shade <= f_shade_min + {tol_o:g}. There are four cases:")
     doc.bl([
-        f"No stick-in record with the vanes not fully open: raise FluxUnreachable ({_ref('sizing.py', 'raise FluxUnreachable')}). "
-        'The target flux cannot be reached even fully open, and the optimizer marks the design infeasible.',
-        'Seen (the vanes open during the run): i = first record after the last non-open one. t_open = t_i, refined by '
-        'extrapolating the falling cell flux over the next record back to the target, and clipped to '
-        '[t_(i-1), t_i]. T_open is interpolated in time:',
+        "The vanes are open in every stick-in record: the target flux can't be reached even fully open. It raises "
+        f"FluxUnreachable ({_ref('sizing.py', 'raise FluxUnreachable')}), and the optimizer marks the design "
+        "infeasible.",
+        'The opening is seen in the run: i is the first record after the last one that isn\'t open. t_open starts '
+        'as t_i, and is refined by extending the falling cell flux of the next record back in a straight line to '
+        'where it equals the target, kept within [t_(i-1), t_i]. T_open is then interpolated in time:',
     ])
     doc.eq(r't_{open} = \mathrm{clip}\left(t_i - \frac{q_{tgt} - q_i}{(q_i - q_{i+1})/(t_{i+1} - t_i)},\; t_{i-1},\; t_i\right)')
-    doc.bl([f"Not seen (still regulating at the cutoff, or at end_time): straight-line fits over the last "
-            f"{nfit} regulating records ({_ref('sizing.py', 'b, a = np.polyfit')}), then f_shade = 0 solved for T:"])
+    doc.bl([f"The opening isn't seen (the vanes are still regulating at the cutoff, or at end_time): fit straight "
+            f"lines through the last {nfit} regulating records, f_shade against T_avg and T_avg against time "
+            f"({_ref('sizing.py', 'b, a = np.polyfit')}), and extend them to where f_shade reaches its open "
+            "limit f_min (f_shade_min, 0 for the vanes):"])
     doc.eq(r'f = a + b\,\bar{T}\;\Rightarrow\; T_{open} = \frac{f_{min} - a}{b},\qquad '
            r'\bar{T} = c + d\,t\;\Rightarrow\; t_{open} = \frac{T_{open} - c}{d}')
-    doc.bl(['Never regulated (vanes closed to the end, fewer than 2 regulating records): None.'])
-    doc.h3('Update')
+    doc.bl(['The vanes never regulated (closed to the end, fewer than 2 regulating records): no opening point '
+            '(None).'])
+    doc.h3('Updating T_min and the volume')
+    doc.p("After each run, the opening temperature becomes the new T_min. The volume is scaled by how far the "
+          "opening time missed the target duration: while the vanes regulate the power is constant, so the time "
+          "to drain a given temperature drop is proportional to the volume.")
     doc.eq(r'T_{min}^{(n+1)} = T_{open}^{(n)},\qquad V^{(n+1)} = V^{(n)}\,\frac{t_{req}}{t_{open}^{(n)}},\qquad '
            r'\mathrm{volume\_factor} = V^{(n+1)}/V_{build}(T_{max} - T_{min}^{(n+1)})',
-           where='V_build: the energy-basis volume build_tinless gives for the new swing at volume_factor 1 '
-                 '(section 3); t_req = storage.duration_hr.')
+           where='n: pass number; T_open [K], t_open [s]: block-average temperature and time when the vanes '
+                 'reached fully open in pass n; V [m3]: block volume; t_req: the design duration '
+                 '(storage.duration_hr); V_build [m3]: the volume build_tinless gives for the new swing from the '
+                 'energy requirement alone, at volume_factor 1 (section 3). volume_factor is the multiplier the '
+                 'sizing loop passes back to the build.')
     doc.bl([
         f"Converged when |T_open - T_min| <= tol_T and |t_open / t_req - 1| <= tol_t "
         f"({_ref('sizing.py', 'if abs(dT) <= tol_T and abs(dt_frac) <= tol_t')}).",
-        f"Vanes never opened: T_min drops by step_down ({sd:g} K) and volume_factor resets to 1.",
-        'T_min below T_min_floor: stop with below_floor = True. max_iter reached: stop with converged = False. In '
-        'both cases the last run is returned.',
-        'This is plain successive substitution: no damping, no secant or Newton step. The extrapolated part shrinks '
-        'to zero as the loop converges.',
+        f"If the vanes never opened, T_min drops by step_down ({sd:g} K) and volume_factor resets to 1.",
+        'If T_min falls below T_min_floor, stop with below_floor = True. If max_iter passes are used up, stop with '
+        'converged = False. In both cases the last run is returned.',
+        'Each pass simply plugs in the last result (successive substitution): no damping, and no secant or '
+        'Newton step to speed it up. The extrapolated part of the opening point shrinks to zero as the loop '
+        'converges, because the opening point then falls at the cutoff and there is nothing left to '
+        'extrapolate.',
     ])
     doc.table(['setting', 'function default', 'optimizer'], [
         ['tol_T', f"{tolT} K", f"{so_.get('tol_T')} K"],
@@ -841,19 +972,22 @@ def sec_transient(doc, ctx):
                    widths=[0.5, 0.9, 0.85, 1.0, 0.9, 0.9, 0.85, 1.2], size=8)
         fig = _fig_sizing(cy)
         if fig is not None:
-            doc.fig(fig, 'Sizing passes of the example design: T_min tried and the opening temperature found (left), '
-                         'opening time against the target duration (right).', width=6.2, name=_figname('6'))
-    doc.review("Indexing in shade_open_point: f_shade[i] and Q_cell[i] describe the state at time[i-1] (6.9) but are "
-               f"paired with time[i] and T_avg[i] ({_ref('sizing.py', 'is_open = on &')}). The detected opening is "
-               "therefore about one step late, and T_open about one step's drop too low: about 2.5-5 K at YAML "
-               "steps against tol_T of 2-3 K. The loop converges on this biased definition, so the final design's "
-               "vanes probably open slightly before T_min, with a brief power sag at the end. Confidence high on the "
-               "indexing; magnitude estimated.")
-    doc.review("Sizing loop robustness: the volume update assumes t_open ~ V (true while regulating), and the T_min "
-               "update ignores how V (r_out, radial profile) shifts T_open. The polyfit slopes are not guarded "
-               f"(b or d near 0), nor is the fit checked for non-monotone shade histories ({_ref('sizing.py', 'T_open = (m.f_shade_min - a) / b')}). "
-               "The None branch steps a fixed 100 K and discards the volume correction. When max_iter is reached the "
-               "unconverged last pass is used (the optimizer records sizing_converged but does not penalise it).")
+            doc.fig(fig, 'Sizing passes of the example design: the T_min tried and the opening temperature found '
+                         '(left), and the opening time against the target duration (right).', width=6.2,
+                    name=_figname('6'))
+    doc.review("Off-by-one-step pairing in shade_open_point: f_shade[i] and Q_cell[i] describe the state at "
+               f"time[i-1] (6.9) but are paired with time[i] and T_avg[i] ({_ref('sizing.py', 'is_open = on &')}). "
+               "So the opening is detected about one step late, and T_open comes out about one step's temperature "
+               "drop too low: about 2.5-5 K at YAML steps, against a tol_T of 2-3 K. The loop converges on this "
+               "biased definition, so in the final design the vanes probably open slightly before T_min, with a "
+               "brief power sag at the end. We're sure of the indexing; the size of the effect is estimated.")
+    doc.review("Sizing loop robustness. The volume update assumes t_open is proportional to V (true while the "
+               "vanes regulate). The T_min update ignores how a change in V (r_out, the radial temperature profile) "
+               "shifts T_open. The slopes of the straight-line fits aren't guarded against being near 0 (b or d), "
+               "and the fit isn't checked for shade histories that go back and forth "
+               f"({_ref('sizing.py', 'T_open = (m.f_shade_min - a) / b')}). The 'never regulated' branch steps a "
+               "fixed 100 K and throws away the volume correction. When max_iter is reached the last, unconverged "
+               "pass is used (the optimizer records sizing_converged but doesn't penalize it).")
     rows += [
         ['sizing', 'tol_T / tol_t (default)', f"{tolT} K / {tolt}", _ref('sizing.py', 'def shade_open_resize')],
         ['sizing', 'tol_T / tol_t (optimizer)', f"{so_.get('tol_T')} K / {so_.get('tol_t')}", 'optimize.OPT_DEFAULTS'],
@@ -865,26 +999,33 @@ def sec_transient(doc, ctx):
 
     # ---------------------------------------------------------------- 6.8 sink
     doc.h2('6.8 Roof and floor losses in the transient')
-    doc.p("The per-area roof and floor losses q_top(T), q_bot(T) of the plant are derived in section 5. "
-          f"cell_loss_sink ({_ref('tank.py', 'def cell_loss_sink')}) builds them before the run from a provisional "
-          "plant: N from the required energy at an assumed 45% heat-to-electricity ratio, tabulated at 40 hot-face "
-          "temperatures from T_min - 150 C to T_max + 100 C. CellLossSink.for_storage "
-          f"({_ref('tank.py', 'def for_storage')}) turns them into a sink on THIS block model:")
+    doc.p("Heat leaks out of the block through the tank roof and floor during both runs. Section 5 works out these "
+          "losses per unit area, q_top(T) and q_bot(T), as functions of the hot-face temperature. The transient "
+          "needs them before the plant is sized, so "
+          f"cell_loss_sink ({_ref('tank.py', 'def cell_loss_sink')}) builds them from a provisional plant: the "
+          "number of sticks N is set from the required energy, assuming 45% of the stored heat becomes electricity. "
+          "The code notes that the per-area losses hardly depend on plant size, which is why a rough plant is "
+          "good enough here. "
+          "The losses are tabulated at 40 hot-face temperatures from T_min - 150 C to T_max + 100 C. "
+          f"CellLossSink.for_storage ({_ref('tank.py', 'def for_storage')}) then turns them into a heat sink on "
+          "this cell's block model:")
     doc.eq(r'Q_{n_A-1,k} = q_{top}(T_{n_A-1,k})\,a_k,\qquad Q_{0,k} = q_{bot}(T_{0,k})\,a_k,\qquad '
            r'a_k = \pi\,(r_{k+1}^2 - r_k^2)\,\frac{1}{\phi_{fill}}',
-           where='k: radial node; top ring n_A-1 loses to the roof, bottom ring 0 to the floor; phi_fill = graphite '
-                 'volume / (hot-zone plan area x block height), so the cavities\' and margin\'s share of roof/floor '
-                 'area is drawn from the graphite. Each node uses its own temperature (np.interp, held flat outside '
-                 'the table).')
+           where='Q [W]: heat removed from a node; k: radial node; the top ring (n_A-1) loses to the roof and the '
+                 'bottom ring (0) to the floor; a_k [m2]: roof or floor area assigned to node k; r_k [m]: radial '
+                 'node edges; phi_fill = graphite volume / (hot-zone plan area x block height). Dividing by phi_fill '
+                 'means the roof and floor area over the cavities and the margins is charged to the graphite. Each '
+                 'node uses its own temperature (np.interp in the table, held at the end values outside it).')
     doc.bl([
-        'Evaluated at the start-of-step field and held for the step (explicit). update_temps subtracts it from each '
-        f"node ({_ref('components.py', 'if Q_node is not None:')}).",
-        'The discharge uses it during the stick-in phase and the conduction-only tail. The charge uses the same object '
-        'mapped onto the heater cell (same volume and radial rings, so the same total area and sink).',
-        'Side-wall and edge losses are not applied in the transients. They reach only perimeter cells and are '
-        'charged afterwards in the tank model (section 5).',
-        "The recorded Q_sink is the total sink held over each step. The stick-in part of its time integral is "
-        "E_sink, the discharge's roof + floor loss in the ledger.",
+        'The sink is computed from the field at the start of the step and held for the step (explicit). '
+        f"update_temps subtracts it from each node ({_ref('components.py', 'if Q_node is not None:')}).",
+        'The discharge applies it while the stick is in and during the conduction-only tail. The charge uses the '
+        'same object mapped onto the heater cell, which has the same volume and radial rings, so the same total '
+        'area and sink.',
+        'Side-wall and edge losses aren\'t applied in the transients. They only affect the cells at the edge of '
+        'the plant, and are charged afterwards in the tank model (section 5).',
+        "The recorded Q_sink is the total sink held over each step. Its time integral over the stick-in part is "
+        "E_sink, the discharge's roof + floor loss in the energy accounting.",
     ])
     if cy is not None:
         on = np.asarray(cy.r_dis['ps_active'][1:], bool)
@@ -895,12 +1036,12 @@ def sec_transient(doc, ctx):
         doc.p(f"Example: roof + floor loss {E_sd / 3.6e6:,.0f} kWh per stick cell during the discharge "
               f"({E_sd / max(E_rd, 1e-9) * 100:.1f}% of the heat into the stick) and {E_sc / 3.6e6:,.0f} kWh per "
               "heater cell during the charge.")
-    doc.review("Sink approximations: it comes from a 1-D plant model at a uniform hot face, applied node by node at "
-               "start-of-step temperatures. It is built from a provisional plant (heat-to-electricity 0.45, N from "
-               f"energy; {_ref('tank.py', 'N = int(math.ceil(E_req / (eta_e')}) and never updated to the final "
-               "plant. The whole top-face loss comes out of one ring of height H/n_A. These are reasonable "
-               "first-order choices, but the final plant's sink (TankResult.cell_sink) could be compared and "
-               "iterated.")
+    doc.review("Sink approximations. The losses come from a 1-D plant model with a uniform hot-face temperature, "
+               "but are applied node by node at start-of-step temperatures. They are built from a provisional plant "
+               f"(heat-to-electricity 0.45, N from energy; {_ref('tank.py', 'N = int(math.ceil(E_req / (eta_e')}) "
+               "and never updated to the final plant. The whole top-face loss comes out of one ring of height "
+               "H/n_A. These are reasonable first-order choices, but the final plant's sink (TankResult.cell_sink) "
+               "could be compared, and the run repeated if they differ.")
     rows += [
         ['sink', 'loss table', '40 points, T_min - 150 C .. T_max + 100 C', _ref('tank.py', 'T = np.linspace(T_lo - 150.0')],
         ['sink', 'provisional plant ratio eta_e', f"{_dflt(__import__('thermal.tank', fromlist=['x']).cell_loss_sink, 'eta_e')}",
@@ -910,10 +1051,12 @@ def sec_transient(doc, ctx):
 
     # ---------------------------------------------------------------- 6.9 outputs
     doc.h2('6.9 Recorded outputs and timing conventions')
-    doc.p("Record k >= 1 is written at the END of step k (time t_k). Fluxes, vane position, liner and vane "
-          "temperatures and the deposition rate were computed at the START of the step (state at t_(k-1)) and held "
-          "through it. Block temperatures are the end-of-step field. So sum_k P_k (t_k - t_(k-1)) is a left-Riemann "
-          "energy integral, and records 0 and 1 hold identical fluxes.")
+    doc.p("Each record mixes values from two moments, and anyone post-processing the results needs to know which. "
+          "Record k >= 1 is written at the END of step k (time t_k). The fluxes, vane position, liner and vane "
+          "temperatures and deposition rate in it were computed at the START of the step (state at t_(k-1)) and "
+          "held through it. The block temperatures are the end-of-step field. So the energy sum_k P_k (t_k - t_(k-1)) "
+          "multiplies each step's start-of-step power by that step's length (a left-Riemann sum), which matches "
+          "how the power was held during the step. It also means records 0 and 1 hold identical fluxes.")
     fig = _fig_timing()
     if fig is not None:
         doc.fig(fig, 'Timing of a record. The step from t_(k-1) to t_k uses fluxes evaluated at the start state; '
@@ -925,7 +1068,8 @@ def sec_transient(doc, ctx):
         ['Q_cell', 'W, absorbed by the active cell area (all bands)', 'start'],
         ['P_elec', 'W, DC electricity (eta x (1 - D_c))', 'start'],
         ['f_shade, vane_angle', '1 - s/2 (1 closed, 0 open); approximate vane angle [deg]', 'start'],
-        ['Q_cell_min, Q_cell_max', 'W, cell heat with the vanes closed / open (reachable band)', 'start'],
+        ['Q_cell_min, Q_cell_max', 'W, cell heat with the vanes closed / open (the range the vanes can reach); '
+                                   'NaN at steps where that anchor wasn\'t solved', 'start'],
         ['T_avg, T_inner, T_outer', 'K, volume-average; height-averaged inner wall / outer node', 'end'],
         ['T_liner, T_liner_out', 'K, mean liner inner / outer face over the active rings', 'start'],
         ['T_sh_in, T_sh_out', 'K, mean vane outer / inner face', 'start'],
@@ -937,31 +1081,36 @@ def sec_transient(doc, ctx):
         ['dep_rate; dep_C_nm, dep_metal_nm, dep_total_nm', 'nm/yr per record; nm per run', 'start; integral'],
         ['snap_times, temp_snapshots, liner_out_snaps', 'full field (n_A x n_R) and liner outer faces at snapshots', 'end'],
     ], widths=[2.3, 3.9, 0.9], size=8)
-    doc.p("Not recorded: the heat actually applied at the wall over the step (storage.last_Q_wall), the sub-step "
-          "count (last_n_sub), the update's internal-energy change, and the per-step waste heat (computed downstream "
-          "as Q_rad - P_elec, the stick heat rejection used for dry-cooler sizing and fan energy, section 9).")
-    doc.review("Records 0 and 1 carry identical fluxes, both evaluated at t = 0. This is harmless for left-Riemann "
-               "sums but slightly biases the trapezoid deposition integral and plots. The charge run's T_liner is "
-               "always 0, and print_interval counts steps in the charge but seconds in the discharge (cosmetic).")
+    doc.p("Not recorded: the heat actually applied at the wall over the step (storage.last_Q_wall), the number of "
+          "sub-steps (last_n_sub), the change in the block's stored energy over the update, and the waste heat per "
+          "step. The waste heat is computed later as Q_rad - P_elec: it is the heat the stick's cooling water "
+          "rejects, used to size the dry coolers and their fan energy (section 9).")
+    doc.review("Records 0 and 1 carry identical fluxes, both evaluated at t = 0. That's harmless for left-Riemann "
+               "sums, but it slightly biases the trapezoid deposition integral and the plots. Also cosmetic: the "
+               "charge run's T_liner is always 0, and print_interval counts steps in the charge but seconds in the "
+               "discharge.")
 
     # ---------------------------------------------------------------- 6.10 example fields
     doc.h2('6.10 Example runs: block temperature fields')
     if cy is None:
-        doc.p('No example design was run for this build; the figures of this section are produced when the document '
-              'is built with the example design (section 8).')
+        doc.p('No example design was run for this build. The figures of this section appear when the document is '
+              'built with the example design (section 8).')
     else:
+        doc.p("These figures show where the heat sits in the block at key moments of the example design, so a "
+              "reader can check the gradients the runs produce.")
         fig = _fig_fields(cy)
         if fig is not None:
-            doc.fig(fig, 'Block temperature fields (radius horizontal, height vertical, cavity wall on the left). '
-                         'Charge end: heater cell. Discharge: stick cell at the start of regulation, half-way, and '
-                         'at stick removal. Dashed line: liner-bottom plane (the stick and liner hang in the active '
-                         'zone above it).', width=6.8, name=_figname('6'))
+            doc.fig(fig, 'Block temperature fields (radius across, height up, cavity wall on the left). Charge end: '
+                         'heater cell. Discharge: stick cell when the vanes start regulating, halfway through, and '
+                         'when the stick is removed. Dashed line: the plane of the liner bottom (the stick and liner '
+                         'hang in the active zone above it).', width=6.8, name=_figname('6'))
         fig = _fig_rings(cy)
         if fig is not None:
-            doc.fig(fig, 'Example discharge, ring-mean temperatures (radially volume-weighted) of the bottom ring, the '
-                         'ring just below the liner bottom, the ring just above it, and the top ring, with the '
-                         'block average; vertical line: stick removal. The tail after it is the conduction-only phase '
-                         'with roof + floor losses.', width=6.4, name=_figname('6'))
+            doc.fig(fig, 'Example discharge: mean temperature of four rings (averaged over radius, weighted by '
+                         'volume), with the block average. The rings are the bottom ring, the ring just below the '
+                         'liner bottom, the ring just above it, and the top ring. Vertical line: stick removal. After '
+                         'it comes the conduction-only tail, with roof + floor losses still on.', width=6.4,
+                    name=_figname('6'))
         r = cy.r_dis
         on = np.asarray(r['ps_active'], bool)
         doc.kv([
@@ -1214,22 +1363,28 @@ def _fig_rings(cy):
 # ==========================================================================
 def alternatives(doc, ctx):
     doc.h2('A.C Transient, heater and deposition options not used')
+    doc.p("Options that exist in the code but that the current design doesn't use.")
     doc.p(('Local per-segment radiation (radiation.axial: false). ', {'bold': True}),
-          f"TinlessSimulation._step_calc / _compute_f_shade ({_ref('tinless.py', 'def _compute_f_shade')}): each ring "
-          "exchanges only with its own stick segment, and the shade fraction is found by Brent's method (xtol 1e-4, 30 "
-          "iterations) on the summed local flux. The wall flux is explicit (no Jacobian). It needs block height = stick "
-          "length.")
+          f"TinlessSimulation._step_calc / _compute_f_shade ({_ref('tinless.py', 'def _compute_f_shade')}). Each ring "
+          "exchanges radiation only with the stick segment facing it, not with rings above or below. The shade "
+          "fraction is found with Brent's method (to within 1e-4, at most 30 iterations) on the total of the local "
+          "fluxes. The wall heat is explicit (no dQ/dT_w correction). It only works when the block height equals "
+          "the stick length.")
     doc.p(('Porous shade (shade.model: porous). ', {'bold': True}),
-          "The shade is a thin porous sheet with an open fraction, solved inside one AxialRadiation enclosure by "
-          "Newton's method with the flux constraint. The Jacobian it gives the conduction step includes the "
-          "controller response. Its time-step limits follow the same rules (6.3).")
+          "The shade is a thin porous sheet with an adjustable open fraction instead of rotating vanes. It is "
+          "solved inside one radiation enclosure (AxialRadiation) by Newton's method, together with the flux "
+          "target. The wall-heat sensitivity (Jacobian) it hands to the conduction step includes how the shade "
+          "would respond. Its time steps follow the same rules (6.3).")
     doc.p(('Discharge run options. ', {'bold': True}),
-          "stop_at_cutoff (no conduction-only tail) and dt_at_shade_limit (longer steps while the vanes are closed) "
-          "are used only in optimizer screening. dt_scale coarsens all three steps. Deposition can be switched off.")
+          "stop_at_cutoff (skip the conduction-only tail) and dt_at_shade_limit (longer steps while the vanes are "
+          "closed) are only used in optimizer screening. dt_scale makes all three time steps longer by the same "
+          "factor. Deposition can be switched off.")
     doc.p(('Deposition surfaces. ', {'bold': True}),
-          "tac and zrc (carbon as graphite plus Ta or Zr vapour), tungsten (W foil in front of a TaC liner: series "
-          "solid-gas carbon resistance plus W vapour) and w_shell (solid W liner). They are selected by "
-          "powerstick.tungsten_foil and liner_material. The in-use graphite liner deposits carbon only.")
+          "tac and zrc (carbon as from graphite, plus Ta or Zr vapor), tungsten (W foil in front of a TaC liner: "
+          "carbon has to cross the solid foil and the gas in series, plus W vapor) and w_shell (a solid W liner). "
+          "They are selected by powerstick.tungsten_foil and liner_material. The graphite liner in use deposits "
+          "carbon only.")
     doc.p(('Heater power. ', {'bold': True}),
-          "heater.max_power (absolute) overrides max_power_per_m x H. The cycle and optimizer power searches use it "
-          "to cut the heater to the smallest power that charges within charge_hr.")
+          "heater.max_power sets the heater power cap directly, overriding max_power_per_m x H. The cycle and "
+          "optimizer power searches use it to cut the heater to the smallest power that still charges within "
+          "charge_hr.")

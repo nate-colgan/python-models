@@ -83,17 +83,52 @@ SETTINGS_DEFAULTS = dict(
     # an MP4 (imageio-ffmpeg) in the run folder: plan2d_<scenario>_<MW>MW_p<price>_<date>.mp4
     plan2d_animation=False,
     # whole plant in 2-D (thermal/plant2d.py: every stick and heater, edge effects); small plants only (skipped
-    # above plant2d.MAX_STICKS sticks); ~0.5 min per cycle at 100 mm cells
+    # above plant2d.MAX_STICKS sticks or plant2d.MAX_CELLS grid cells, e.g. a 25 MW plant at 50 mm); ~0.5 min per
+    # cycle at 100 mm cells
     run_2D_full_plant=False, plant2d_dx=0.05, plant2d_cycles=3,
     yaml_path='tinless_optim_input.yaml', notebook='tinless system optimizer.ipynb',
 )
 
 
-SETUP_KEYS = ('cycle_hr', 'charge_hr', 'duration_hr', 'charge_ratio', 'overrides', 'tag')
+SETUP_KEYS = ('cycle_hr', 'charge_hr', 'duration_hr', 'charge_ratio', 'overrides', 'fix', 'tag')
+FIX_LABEL = {'avg_flux': ('flux', 'W/cm2')}        # case-name label and unit of a fixed design variable
+
+
+def fix_text(fix):
+    """' flux 10 W/cm2' for a case's fixed design variables (empty for none)."""
+    out = ''
+    for k, v in (fix or {}).items():
+        lab, unit = FIX_LABEL.get(k, (k, ''))
+        out += f" {lab} {float(v):g}" + (f" {unit}" if unit else '')
+    return out
+
+
+def fix_vars(inputs, fix):
+    """The design_vars of `inputs` with each variable in `fix` ({name: value}, the value in the variable's own
+    units as in design_vars, e.g. avg_flux in W/cm2) pinned there (lower bound = upper bound), so the optimizer
+    searches every other variable. The value replaces the inputs' search range for that variable, so it may lie
+    outside it, but not outside the model's range (the wider of optimize.DESIGN_VARS' and the inputs' bounds).
+    ValueError: an unknown name, or a value outside that range."""
+    from . import optimize as O
+    dv = [list(v) for v in O.design_vars(O.merge(O.OPT_DEFAULTS, inputs or {}))]
+    names = [v[0] for v in dv]
+    default = {v[0]: v for v in O.DESIGN_VARS}
+    for k, val in (fix or {}).items():
+        if k not in names:
+            raise ValueError(f"fix: unknown design variable {k!r} (design variables: {names})")
+        v = dv[names.index(k)]
+        x = float(round(float(val))) if v[3] else float(val)
+        d = default.get(k, v)
+        lo, hi = min(float(v[1]), float(d[1])), max(float(v[2]), float(d[2]))
+        if not lo - 1e-9 <= x <= hi + 1e-9:
+            raise ValueError(f"fix: {k} = {val:g} is outside the model's range [{lo:g}, {hi:g}] (optimize.DESIGN_VARS "
+                             f"and the inputs cell's design_vars)")
+        v[1] = v[2] = x
+    return dv
 
 
 def _setup_text(setup):
-    """' 72 h cycle 20 h charge 10 h discharge [tag]' for a case's setup keys (empty for none)."""
+    """' 72 h cycle 20 h charge 10 h discharge flux 10 W/cm2 [tag]' for a case's setup keys (empty for none)."""
     setup = setup or {}
     out = ''
     if setup.get('cycle_hr'):
@@ -104,6 +139,7 @@ def _setup_text(setup):
         out += f" {float(setup['duration_hr']):g} h discharge"
     if setup.get('charge_ratio'):
         out += f" charge:discharge {float(setup['charge_ratio']):g}:1"
+    out += fix_text(setup.get('fix'))
     if setup.get('tag'):
         out += f" [{setup['tag']}]"
     elif setup.get('overrides'):
@@ -148,6 +184,11 @@ def as_case(c):
                    discharge (optimize.charge_window)
       overrides    dict merged into the optimizer inputs after the scenario, e.g.
                    {'costs': {'cell_per_cm2': 0.5}, 'cells': {'efficiency': 0.50}}
+      fix          design variables held at a value, every other one searched: {name: value} in the variable's
+                   units, e.g. {'avg_flux': 10.0} (cell flux target 10 W/cm2); in the case name ('flux 10 W/cm2')
+                   and run folder ('_flux10'). Cases that differ only in fix still seed each other (the seeds'
+                   fixed variables moved onto this case's values), but each is its own setup for the RTE-target
+                   skips and the maximum-RTE case. A sweep over a variable: one case per value
       tag          short label for the case name and run folder, e.g. 'cell0.5' (recommended with overrides)"""
     if isinstance(c, dict):
         c = dict(c)
@@ -190,9 +231,13 @@ def cycle_text(c, opt_inputs):
 
 
 def check_cases(cases, opt_inputs):
-    """Every case's cycle (cycle_hours) before a batch starts: ValueError on the first bad one."""
+    """Every case's cycle (cycle_hours) and fixed design variables (fix_vars) before a batch starts: ValueError
+    on the first bad one."""
     for c in cases:
         cycle_hours(c, opt_inputs)
+        c = as_case(c)
+        if c.get('fix'):
+            fix_vars(opt_inputs, c['fix'])
 
 
 # ---- reuse of earlier runs with the same inputs (settings['reuse_runs']) --------------------------------------
@@ -352,6 +397,12 @@ def setup_key(c, opt_inputs, settings=None):
                       sort_keys=True, default=str)
 
 
+def seed_key(c, opt_inputs, settings=None):
+    """setup_key without the fixed design variables: a case seeds from the batch's earlier cases of the same
+    key, so the points of a sweep over a fixed variable seed each other."""
+    return setup_key(dict(as_case(c), fix=None), opt_inputs, settings)
+
+
 def case_inputs(opt_inputs, scenario, price, P_rated, rte_target=None, setup=None):
     """Optimizer inputs of a case: opt_inputs with the rating, cost scenario, price, the RTE target
     (objective mode 'min_capex') and the setup keys (as overrides, applied after the scenario)."""
@@ -378,6 +429,8 @@ def case_inputs(opt_inputs, scenario, price, P_rated, rte_target=None, setup=Non
         ov['charge_hr'] = float(setup['charge_ratio']) * dis
     if ov:
         inputs = O.merge(inputs, {'overrides': ov})
+    if setup.get('fix'):                             # fixed design variables: pinned (lower = upper bound)
+        inputs = O.merge(inputs, {'design_vars': fix_vars(inputs, setup['fix'])})
     return inputs
 
 
@@ -408,6 +461,8 @@ def _run_dir(opt, setup=None):
     tail = ''.join(f"_{k[:3]}{float(setup[k]):g}h" for k in ('cycle_hr', 'charge_hr', 'duration_hr') if setup.get(k))
     if setup.get('charge_ratio'):
         tail += f"_cd{float(setup['charge_ratio']):g}"
+    for k, v in (setup.get('fix') or {}).items():
+        tail += f"_{FIX_LABEL.get(k, (k,))[0]}{float(v):g}"
     tag = str(setup.get('tag') or '').strip()
     if tag:
         tail += '_' + ''.join(ch if ch.isalnum() or ch in '.-' else '-' for ch in tag)
@@ -814,8 +869,9 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
     plant2d = None
     if cy is not None and st.get('run_2D_full_plant'):
         from . import plant2d as PL
-        if cy.N > PL.MAX_STICKS:
-            _say(log, f"[{name}] whole-plant 2-D skipped: {cy.N} sticks > {PL.MAX_STICKS}")
+        _why = PL.size_check(cy, st['plant2d_dx'])[1]
+        if _why:
+            _say(log, f"[{name}] {_why}")
         else:
             plant2d = step('2-D whole plant', lambda: PL.run_plant2d(cy, dx=st['plant2d_dx'], n_cycles=st['plant2d_cycles'],
                                                                      verbose=False))
@@ -944,15 +1000,16 @@ def _run_one(c, name, key, base_cfg, opt_inputs, lead_inputs, lead_table, st, ba
     except Exception as e:                           # noqa: BLE001
         _say(log, f"[{name}] reuse check FAILED ({type(e).__name__}: {e}); running the case")
         got = None
+    skey = seed_key(c, opt_inputs, st)
     if got:
         r = _reused_result(*got, name, log)
-        r['setup_key'] = key
+        r['setup_key'], r['seed_key'] = key, skey
         results.append(r)
         return r
     seed_rows = list(base_seed)
-    if st['seed_previous'] and not c.get('match'):    # same setup: scenario, rating, cycle, overrides
+    if st['seed_previous'] and not c.get('match'):    # same setup: scenario, rating, cycle, overrides (any fix)
         for prev in results:
-            if prev.get('log_dir') and prev.get('setup_key') == key:
+            if prev.get('log_dir') and prev.get('seed_key', prev.get('setup_key')) == skey:
                 seed_rows += O.load_log(prev['log_dir'])
     try:
         r = run_case(c['scenario'], c.get('price'), base_cfg, opt_inputs, lead_inputs, lead_table, st,
@@ -964,7 +1021,7 @@ def _run_one(c, name, key, base_cfg, opt_inputs, lead_inputs, lead_table, st, ba
     except Exception as e:                           # noqa: BLE001
         _say(log, f"case {name} FAILED: {type(e).__name__}: {e}\n{traceback.format_exc()}")
         r = dict(case=name, errors={'case': repr(e)})
-    r['setup_key'] = key
+    r['setup_key'], r['seed_key'] = key, skey
     results.append(r)
     return r
 

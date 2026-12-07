@@ -1,9 +1,13 @@
-# Spec: optimized-bandgap TPV cell cases (`2J_opt`, `3J_opt`) + IG210 graphite spectral emissivity
+# Spec (v2): optimized-bandgap TPV cell cases (`2J_opt`, `3J_opt`) + IG210 graphite spectral emissivity
 
 **Audience:** Claude Code, working in the Tinless Python model (the `thermal` package, system optimizer, notebooks).
 **Author of numbers:** offline detailed-balance cell model (Dec 2026). Every coefficient below is final. Do **not** refit anything; implement the formulas exactly as written.
 
-> Implemented 2026-12-04 in `thermal/cells.py` and `thermal/properties.py` (tests: `tests/test_cells.py`). Differences from this spec, at Nate's direction or forced by the model, are listed in `docs/model_guide_for_claude.md` (cost scenarios / graphite emissivity): the IG210 models are the defaults; the IG210 gray model is used for every other graphite surface; T_design = the liner inner face at the design's target flux; the cell table keeps its 20 um upper limit.
+**Changes from v1** (if v1 is already implemented, apply only these):
+- **Back-reflector reflectance `R_sub` is now an input** to the `_opt` cases (valid 0.97–0.995, default 0.98; 0.985 is the current best-case assumption). It sets the below-gap bin absorptance (= 1 − `R_sub`), the bandgap and bin edge, and the in-band efficiency.
+- New coefficient sets in Sections 3.2 and 3.4 replace the v1 sets. At `R_sub` = 0.98 they agree with v1 within 0.07 %-pt and 0.002 eV.
+- The off-design correction gained terms for reflectance and for a kink at the design point. It is now accurate to 0.5 %-pt across the whole reflectance range; the v1 version drifted to ~1.8 %-pt at 0.995.
+- Test tables in Section 5 are regenerated, with cases at both 0.98 and 0.985.
 
 ---
 
@@ -11,8 +15,8 @@
 
 1. **New emitter emissivity option `graphite_IG210`.** This is a measured, wavelength-dependent emissivity for the shield inner wall (the emitter the cells see). It sits alongside the existing gray model `eps = 0.679 + 6e-5*T[K]`, which stays the default.
 2. **Two new cell cases, `2J_opt` and `3J_opt`.** These are bandgap-optimized multijunction cells:
-   - The bottom bandgap (and therefore the above/below-gap bin edge) is a function of the case's **design emitter temperature**.
-   - Bin absorptances are fixed.
+   - The bottom bandgap (and therefore the above/below-gap bin edge) is a function of the case's **design emitter temperature** and **back-reflector reflectance `R_sub`**.
+   - Bin absorptances: 0.95 above the gap, 1 − `R_sub` below it.
    - The efficiency is defined **per unit energy absorbed above the bandgap**. Total-basis efficiency follows from the model's own binned optics.
 3. **Refactor the efficiency model** so a run can use any old case (unchanged behavior, efficiency applied to total absorbed energy) or a new `_opt` case.
 
@@ -103,40 +107,46 @@ Each `_opt` case is a monolithic series-connected multijunction cell whose bandg
 - **`T_design` value:** the shield inner wall setpoint for the run, i.e. the optimizer's shield-temperature variable.
 - **Fixed per run:** a real cell's bandgap is fixed, so the bottom bandgap and bin edge depend only on `T_design` and never on the instantaneous emitter temperature.
 - **Steady operation:** the shield is held at constant temperature in operation, so normally T_emitter = T_design and the off-design term (3.4) is exactly zero.
+- **`R_sub` (sub-bandgap reflectance):** the fraction of below-bandgap light the cell's back reflector returns to the emitter. It is a case parameter (default 0.98, valid 0.97–0.995) and is fixed per run, like the bandgap. Every formula below takes the same `R_sub` through
+  ```
+  a = ln((1 - R_sub) / 0.02)        # a = 0 at R_sub = 0.98; a = -0.2877 at 0.985
+  ```
 
 ### 3.2 Bottom bandgap and bin edge (from the 1.5:1 area-ratio design; used for all area ratios)
 
 ```
 t_d       = (T_design_C + 273.15) / 1000
-Eg_bottom = g0 + g1*t_d + g2*t_d**2              [eV]
-lam_g     = 1.239841984 / Eg_bottom              [um]   (bin edge)
+Eg_bottom = g0 + g1*t_d + g2*t_d**2 + a*(g3 + g4*t_d) + a**2*(g5 + g6*t_d)     [eV]
+lam_g     = 1.239841984 / Eg_bottom                                           [um]   (bin edge)
 ```
 
-| case | g0 | g1 | g2 |
-|---|---|---|---|
-| `2J_opt` | 0.0857 | 0.3920 | 0.0402 |
-| `3J_opt` | 0.1312 | 0.3351 | 0.0405 |
+| case | g0 | g1 | g2 | g3 | g4 | g5 | g6 |
+|---|---|---|---|---|---|---|---|
+| `2J_opt` | 0.08191 | 0.3962 | 0.03909 | −0.04146 | −0.0435 | 0.00017 | 0.00251 |
+| `3J_opt` | 0.12305 | 0.34362 | 0.03839 | −0.04308 | −0.0486 | −0.0004 | 0.00253 |
 
-- **Fit accuracy:** ±0.002 eV.
-- **Area ratio:** the bandgap varies by under 0.005 eV across area ratios from 1:1 to a large cavity. That's under 0.3% on λ_g and under 0.2 efficiency points, so one fit is used for all area ratios.
+- **Fit accuracy:** ±0.003 eV.
+- **Reflectance:** higher reflectance pushes the optimal bandgap up. For 2J at 1600 °C it goes from 0.960 eV at 0.98 to 0.997 eV at 0.985.
+- **Area ratio:** the bandgap varies by under 0.005 eV across area ratios from 1:1 to a large cavity, so one fit is used for all area ratios.
 
 ### 3.3 Cell bin absorptances (replace the old case's values when an `_opt` case is active)
 
 | band | absorptance | meaning |
 |---|---|---|
 | λ < λ_g (above gap) | **0.95** | the remaining 0.05 is reflected back to the emitter |
-| λ ≥ λ_g (below gap) | **0.02** | i.e. 98% sub-bandgap reflectance |
+| λ ≥ λ_g (below gap) | **1 − `R_sub`** | 0.02 at 0.98; 0.015 at 0.985 |
 
 ### 3.4 Efficiency (basis: energy absorbed ABOVE the bandgap)
 
 ```
 u    = 1000 / (T_emitter_C + 273.15)          # instantaneous emitter temperature
-eta_inband_opt[%] = c0 + c1*u + c2*u**2
+eta_inband_opt[%] = c0 + c1*u + c2*u**2 + c3*u**3 + a*(c4 + c5*u + c6*u**2) + a**2*(c7 + c8*u)
 
 # off-design correction (zero when T_emitter == T_design)
 x    = (T_emitter_C - T_design_C) / 100
 u_d  = 1000 / (T_design_C + 273.15)
 d_eta[%] = d1*x + d2*x**2 + d3*x**3 + d4*x**4 + u_d*(d5*x + d6*x**2)
+           + abs(x)*(d7 + d8*u_d + d9*a) + a*(d10*x + d11*x**2)
 
 eta_inband[%] = eta_inband_opt + d_eta
 
@@ -145,20 +155,23 @@ Q_cell_heat = Q_above + Q_below - P_el         # all below-gap absorption is hea
 eta_total   = P_el / (Q_above + Q_below)       # report this; comparable to old cases
 ```
 
-| case | c0 | c1 | c2 |
-|---|---|---|---|
-| `2J_opt` | 77.9829 | −33.0404 | −5.9304 |
-| `3J_opt` | 82.3425 | −39.7226 | −2.8120 |
+| case | c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 |
+|---|---|---|---|---|---|---|---|---|---|
+| `2J_opt` | 74.8063 | −14.9344 | −39.1515 | 19.624 | −6.0262 | 6.8679 | −4.3212 | −0.8026 | 0.6356 |
+| `3J_opt` | 79.7539 | −24.9972 | −29.7998 | 15.9219 | −4.8797 | 4.8738 | −3.3667 | −0.692 | 0.5283 |
 
-| case | d1 | d2 | d3 | d4 | d5 | d6 |
-|---|---|---|---|---|---|---|
-| `2J_opt` | −1.48228 | −0.69737 | 0.01876 | 0.04698 | −0.37026 | −0.85915 |
-| `3J_opt` | −0.93468 | −1.00520 | 0.03141 | 0.07060 | −0.17614 | −1.13921 |
+| case | d1 | d2 | d3 | d4 | d5 | d6 | d7 | d8 | d9 | d10 | d11 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `2J_opt` | −1.45147 | −0.50723 | 0.01621 | 0.02276 | −0.39842 | −0.44461 | 0.00681 | −1.13583 | 0.1536 | −0.34965 | −0.02903 |
+| `3J_opt` | −0.90911 | −0.67802 | 0.02824 | 0.03256 | −0.18318 | −0.54075 | −0.0779 | −1.61849 | 0.19063 | −0.26592 | −0.02681 |
+
+The `abs(x)` terms capture a kink at the design point. When the emitter crosses the design temperature, the junction that limits the series current switches, so the loss is V-shaped near x = 0.
 
 **Validity and warnings:**
 - **`T_design_C` range:** 1000–2600 °C. Warn outside it.
+- **`R_sub` range:** 0.97–0.995. Warn outside it.
 - **Off-design range:** |T_emitter − T_design| ≤ 300 °C. Warn outside it.
-- **Accuracy:** the in-band fit is within 0.08 points; the off-design fit is within 0.5 points (2J) and 0.6 points (3J).
+- **Accuracy:** the in-band fit is within 0.06 points. The off-design fit is within 0.46 points (2J) and 0.48 points (3J), and within 0.35 points for |ΔT| ≤ 100 °C.
 - **Why the off-design term is needed:** running hotter than design loses efficiency fast, about −1 point at +50 °C and −3 points at +100 °C for 2J. Without the correction, using `eta_inband_opt(T_emitter)` alone would overpredict by up to about 11 points at +300 °C.
 
 **Already included (do not apply again):**
@@ -176,22 +189,23 @@ Adapt to the existing structure; a case registry is the suggested shape:
 class CellCase:
     name: str
     basis: Literal["total", "above_gap"]                 # old cases: "total"; _opt: "above_gap"
-    bin_edge_um: Callable[[float], float]                # f(T_design_C); old cases: constant
-    abs_above: float                                     # old cases: existing values
-    abs_below: float
+    bin_edge_um: Callable[[float, float], float]         # f(T_design_C, R_sub); old cases: constant
+    abs_above: float                                     # old cases: existing values; _opt: 0.95
+    abs_below: Callable[[float], float] | float          # _opt: 1 - R_sub; old cases: existing value
+    R_sub: float | None                                  # _opt cases: default 0.98; old cases: None
     efficiency_pct: Callable[..., float]                 # old: existing coefficient form
 ```
 
 Requirements:
 
 1. **Old cases are untouched.** Wrap the existing coefficient sets as `basis="total"`, `P_el = eta * (Q_above + Q_below)`, with their existing bin edge and absorptances. Outputs must be identical to before the change.
-2. **New cases** `2J_opt`, `3J_opt` use `basis="above_gap"` with Sections 3.2–3.4.
+2. **New cases** `2J_opt`, `3J_opt` use `basis="above_gap"` with Sections 3.2–3.4. Expose `R_sub` as a user-settable parameter, e.g. a config field or a case argument such as `get_case("2J_opt", R_sub=0.985)`. The same value must drive the bin edge, the below-gap absorptance and the efficiency. Never let these three use different reflectances.
 3. **Interface:**
    - The efficiency evaluation must receive `Q_above` and `Q_below` separately, which the binning step already produces, plus `T_emitter_C` and `T_design_C`.
    - If call sites currently pass only total absorbed energy, change them to pass both components. Old cases just sum them.
 4. **Bin edge per case:**
    - The binning must use the active case's `bin_edge_um(T_design_C)` and absorptances.
-   - Recompute them whenever the case or `T_design_C` changes, e.g. each optimizer evaluation.
+   - Recompute them whenever the case, `T_design_C` or `R_sub` changes, e.g. each optimizer evaluation.
    - Make sure no cached bin edge or population from another case or temperature leaks through.
 5. **`T_design_C` source:**
    - Default it to the run's shield-temperature setpoint or optimizer variable. Expose it as an optional override.
@@ -211,31 +225,47 @@ Before editing, capture outputs of the existing efficiency model and one represe
 
 ### 5.2 Correlation unit tests (pure formula evaluations; tolerance 1e-3 eV / 1e-3 µm / 0.01 %-pt)
 
-| case | T_design = T_emitter (°C) | Eg_bottom (eV) | λ_g (µm) | eta_inband (%) |
-|---|---|---|---|---|
-| 2J_opt | 1000 | 0.6499 | 1.9076 | 48.37 |
-| 2J_opt | 1400 | 0.8541 | 1.4516 | 56.12 |
-| 2J_opt | 1800 | 1.0712 | 1.1575 | 60.67 |
-| 2J_opt | 2200 | 1.3011 | 0.9529 | 63.65 |
-| 2J_opt | 2600 | 1.5438 | 0.8031 | 65.76 |
-| 3J_opt | 1000 | 0.6235 | 1.9886 | 49.41 |
-| 3J_opt | 1400 | 0.8052 | 1.5397 | 57.60 |
-| 3J_opt | 1800 | 1.0000 | 1.2399 | 62.53 |
-| 3J_opt | 2200 | 1.2077 | 1.0266 | 65.82 |
-| 3J_opt | 2600 | 1.4283 | 0.8680 | 68.18 |
+| case | R_sub | T_design = T_emitter (°C) | Eg_bottom (eV) | λ_g (µm) | eta_inband (%) |
+|---|---|---|---|---|---|
+| 2J_opt | 0.980 | 1000 | 0.6497 | 1.9083 | 48.43 |
+| 2J_opt | 0.980 | 1400 | 0.8542 | 1.4514 | 56.08 |
+| 2J_opt | 0.980 | 1800 | 1.0713 | 1.1573 | 60.70 |
+| 2J_opt | 0.980 | 2200 | 1.3009 | 0.9531 | 63.66 |
+| 2J_opt | 0.980 | 2600 | 1.5429 | 0.8036 | 65.69 |
+| 3J_opt | 0.980 | 1000 | 0.6228 | 1.9909 | 49.45 |
+| 3J_opt | 0.980 | 1400 | 0.8054 | 1.5393 | 57.57 |
+| 3J_opt | 0.980 | 1800 | 1.0004 | 1.2393 | 62.55 |
+| 3J_opt | 0.980 | 2200 | 1.2077 | 1.0266 | 65.83 |
+| 3J_opt | 0.980 | 2600 | 1.4272 | 0.8687 | 68.12 |
+| 2J_opt | 0.985 | 1000 | 0.6778 | 1.8291 | 49.35 |
+| 2J_opt | 0.985 | 1400 | 0.8875 | 1.3971 | 57.05 |
+| 2J_opt | 0.985 | 1800 | 1.1096 | 1.1174 | 61.72 |
+| 2J_opt | 0.985 | 2200 | 1.3443 | 0.9223 | 64.76 |
+| 2J_opt | 0.985 | 2600 | 1.5914 | 0.7791 | 66.84 |
+| 3J_opt | 0.985 | 1000 | 0.6532 | 1.8982 | 50.33 |
+| 3J_opt | 0.985 | 1400 | 0.8416 | 1.4733 | 58.45 |
+| 3J_opt | 0.985 | 1800 | 1.0422 | 1.1896 | 63.47 |
+| 3J_opt | 0.985 | 2200 | 1.2551 | 0.9878 | 66.78 |
+| 3J_opt | 0.985 | 2600 | 1.4804 | 0.8375 | 69.11 |
 
 Off-design (eta_inband = eta_inband_opt(T_emitter) + d_eta), tolerance 0.01 %-pt:
 
-| case | T_design (°C) | T_emitter (°C) | eta_inband (%) |
-|---|---|---|---|
-| 2J_opt | 1400 | 1500 | 54.61 |
-| 2J_opt | 1800 | 1700 | 60.29 |
-| 2J_opt | 2200 | 2400 | 58.25 |
-| 3J_opt | 1400 | 1500 | 56.42 |
-| 3J_opt | 1800 | 1700 | 60.99 |
-| 3J_opt | 2200 | 2400 | 60.59 |
+| case | R_sub | T_design (°C) | T_emitter (°C) | eta_inband (%) |
+|---|---|---|---|---|
+| 2J_opt | 0.980 | 1400 | 1500 | 54.36 |
+| 2J_opt | 0.980 | 1800 | 1700 | 60.12 |
+| 2J_opt | 0.980 | 2200 | 2400 | 58.38 |
+| 3J_opt | 0.980 | 1400 | 1500 | 56.03 |
+| 3J_opt | 0.980 | 1800 | 1700 | 60.71 |
+| 3J_opt | 0.980 | 2200 | 2400 | 60.80 |
+| 2J_opt | 0.985 | 1400 | 1500 | 55.40 |
+| 2J_opt | 0.985 | 1800 | 1700 | 61.00 |
+| 2J_opt | 0.985 | 2200 | 2400 | 59.65 |
+| 3J_opt | 0.985 | 1400 | 1500 | 56.95 |
+| 3J_opt | 0.985 | 1800 | 1700 | 61.49 |
+| 3J_opt | 0.985 | 2200 | 2400 | 61.84 |
 
-Also assert `d_eta == 0` when T_emitter == T_design.
+Also assert `d_eta == 0` when T_emitter == T_design, and that a warning is raised for `R_sub` outside 0.97–0.995.
 
 ### 5.3 Optics integration check (two-surface reference)
 
@@ -243,34 +273,43 @@ Reference configuration:
 - cell fully surrounded by the emitter (F_cell→emitter = 1) in a two-surface gray-band enclosure;
 - A_emitter/A_cell = 1.5;
 - `graphite_IG210` emitter;
-- bin edge λ_g(T) and absorptances 0.95 / 0.02.
+- bin edge λ_g(T_design, R_sub) and absorptances 0.95 / (1 − R_sub).
 
 Fluxes are per cm² of cell.
 
-| case | T (°C) | Q_above (W/cm²) | Q_below (W/cm²) | Q_below/Q_total | eta_total (%) |
-|---|---|---|---|---|---|
-| 2J_opt | 1000 | 1.974 | 0.2537 | 0.1139 | 42.86 |
-| 2J_opt | 1400 | 5.937 | 0.7571 | 0.1131 | 49.77 |
-| 2J_opt | 1800 | 13.463 | 1.7982 | 0.1178 | 53.52 |
-| 2J_opt | 2200 | 25.596 | 3.6796 | 0.1257 | 55.65 |
-| 2J_opt | 2600 | 43.112 | 6.7800 | 0.1359 | 56.83 |
-| 3J_opt | 1000 | 2.268 | 0.2471 | 0.0983 | 44.55 |
-| 3J_opt | 1400 | 7.217 | 0.7289 | 0.0917 | 52.31 |
-| 3J_opt | 1800 | 16.953 | 1.7219 | 0.0922 | 56.76 |
-| 3J_opt | 2200 | 33.044 | 3.5174 | 0.0962 | 59.49 |
-| 3J_opt | 2600 | 56.796 | 6.4822 | 0.1024 | 61.19 |
+| case | R_sub | T (°C) | Q_above (W/cm²) | Q_below (W/cm²) | Q_below/Q_total | eta_total (%) |
+|---|---|---|---|---|---|---|
+| 2J_opt | 0.980 | 1000 | 1.977 | 0.2536 | 0.1137 | 42.93 |
+| 2J_opt | 0.980 | 1400 | 5.937 | 0.7571 | 0.1131 | 49.74 |
+| 2J_opt | 0.980 | 1800 | 13.463 | 1.7982 | 0.1178 | 53.54 |
+| 2J_opt | 0.980 | 2200 | 25.596 | 3.6796 | 0.1257 | 55.66 |
+| 2J_opt | 0.980 | 2600 | 43.213 | 6.7778 | 0.1356 | 56.79 |
+| 3J_opt | 0.980 | 1000 | 2.277 | 0.2469 | 0.0978 | 44.61 |
+| 3J_opt | 0.980 | 1800 | 16.931 | 1.7223 | 0.0923 | 56.77 |
+| 3J_opt | 0.980 | 2600 | 56.905 | 6.4798 | 0.1022 | 61.15 |
+| 2J_opt | 0.985 | 1000 | 1.699 | 0.1949 | 0.1029 | 44.28 |
+| 2J_opt | 0.985 | 1400 | 5.181 | 0.5806 | 0.1008 | 51.30 |
+| 2J_opt | 0.985 | 1800 | 11.850 | 1.3756 | 0.1040 | 55.30 |
+| 2J_opt | 0.985 | 2200 | 22.672 | 2.8084 | 0.1102 | 57.62 |
+| 2J_opt | 0.985 | 2600 | 38.367 | 5.1642 | 0.1186 | 58.91 |
+| 3J_opt | 0.985 | 1000 | 1.940 | 0.1909 | 0.0896 | 45.82 |
+| 3J_opt | 0.985 | 1800 | 14.815 | 1.3271 | 0.0822 | 58.25 |
+| 3J_opt | 0.985 | 2600 | 50.242 | 4.9703 | 0.0900 | 62.89 |
+
+The bin edge comes from 3.2 at the given `R_sub`, with below-gap absorptance 1 − `R_sub`.
 
 - **Test 1 (always):** implement the reference function in 6 as a test helper and assert it reproduces this table (±0.2% on Q, ±0.02 %-pt on eta_total). That validates the emissivity function and the formulas independently of the codebase.
 - **Test 2 (if possible):**
   - If the codebase's optics can be configured as this two-surface case, assert its binned Q_above / Q_below match the table within the codebase's own numerical tolerance (likely ~1%, depending on population size).
   - If it cannot, assert only that `eta_total` from the codebase's own Q's is within ±0.5 points of the table at the same T. The sub-gap fraction is what links the two.
-- Gray-emitter sanity value for the reference helper: 2J_opt, 1500 °C, gray ε = 0.679 + 6e-5·T → Q_above = 6.585, Q_below = 0.9549, Q_below/Q_total = 0.1266.
+- Call the reference helper with `a_below = 1 - R_sub`.
 
 ### 5.4 End-to-end smoke test
 
-Run one optimizer or system evaluation each with `2J_opt` and `3J_opt` at a shield temperature of 1500 °C and 2000 °C, using both emissivity models. Check that:
+Run one optimizer or system evaluation each with `2J_opt` and `3J_opt` at a shield temperature of 1500 °C and 2000 °C, using both emissivity models and `R_sub` = 0.98 and 0.985. Check that:
 - `P_el + Q_cell_heat == Q_above + Q_below`;
 - `eta_total` is within about 1 point of the table above. Both IG210 and gray are fine; gray runs about 0.5–0.9 points lower at low T.
+- Raising `R_sub` from 0.98 to 0.985 raises 2J `eta_total` by roughly 1.4–2.0 points.
 
 ---
 
@@ -302,14 +341,14 @@ def q_bins_reference(T_C, lam_g_um, eps_fn, area_ratio=1.5, a_above=0.95, a_belo
 ## 7. Basis and limitations (put a short version in docstrings)
 
 - **Cell basis ("moderate"):**
-  - sub-bandgap reflectance 98%, above-gap absorptance 0.95, IQE 0.98;
+  - sub-bandgap reflectance `R_sub` (input, 0.97–0.995), above-gap absorptance 0.95, IQE 0.98;
   - Voc 70 mV above the radiative limit per junction (record cells sit about 85 mV above);
   - series resistance 15 mΩ·cm², series-connected;
   - bandgaps chosen for maximum efficiency per total absorbed heat at T_design;
   - cell at a 25 °C sink + 0.5 K·cm²/W.
 - **Efficiency definition:** η_total = P_el / (P_incident − P_reflected), the same as LaPotin et al. (Nature 2022) and Roy-Layinde et al. (Joule 2024).
 - **Temperature trend:** efficiency rises with temperature through a cell-side Carnot-like voltage factor, Voc/ΣEg ≈ 1 − T_cell/T_emitter. Spectral efficiency stays roughly constant with T.
-- **Dominant uncertainty:** sub-bandgap reflectance. Going from 99% to 98% costs about 3–4 points.
+- **Dominant uncertainty:** sub-bandgap reflectance, which is now an input. Going from 98% to 98.5% gains about 1.4–2.0 points of total efficiency (2J), and from 98% to 99% about 3.1–4.6 points.
 - **Design-point model:** off-design behavior is fitted only within ±300 °C of T_design.
 
 ---

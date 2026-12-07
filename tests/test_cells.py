@@ -232,9 +232,32 @@ def test_flat_efficiency_wins_and_heater_gray():
 
 def test_scenarios_cells():
     import thermal.optimize as O
-    for scen, case in (('Pilot', None), ('FOAK', '2J_opt'), ('NOAK', '3J_opt')):
+    for scen, case in (('Pilot', None), ('FOAK', '2J_SS'), ('NOAK', '2J_SS')):        # Nate 2026-12-07
         opt = O.build_opt({'economics': {'cost_scenario': scen}})
         assert opt['cells']['case'] == case and opt['cells']['efficiency'] is None
         cfg = O.design_cfg({'heater': {'max_power_per_m': 5e4}, 'powerstick': {}},
                            O.decode(np.array([v[1] for v in O.design_vars(opt)]), opt), opt)
         assert cfg['powerstick']['cell_case'] == case and cfg['powerstick']['cell_design_T'] is None
+
+
+def test_liner_T_at_flux():
+    """Liner inner-face T at the target flux: = T_design for free _opt / 2J_SS cells, rises with the flux,
+    differs from a pinned design T, and works for the fit cells (YAML table)."""
+    import copy
+    from thermal.build import load_config
+    base = load_config(os.path.join(ROOT, 'tinless_model_input.yaml'))
+
+    def cfg_of(case, flux, T_d=None):
+        c = copy.deepcopy(base)
+        c['storage']['avg_flux'] = flux
+        c['powerstick'].update(cell_case=case, cell_design_T=T_d, cell_efficiency=None, cell_dEg=0.0)
+        return c
+    for case in ('3J_opt', '2J_SS'):
+        c = cfg_of(case, 10.0)
+        assert abs(C.liner_T_at_flux(c) - C.design_from_cfg(c)['T_design_K']) < 1e-3
+    assert C.liner_T_at_flux(cfg_of('3J_opt', 12.0)) > C.liner_T_at_flux(cfg_of('3J_opt', 8.0)) + 20.0
+    pinned = C.liner_T_at_flux(cfg_of('3J_opt', 10.0, T_d=1300.0 + 273.15))
+    free = C.liner_T_at_flux(cfg_of('3J_opt', 10.0))
+    assert abs(pinned - (1300.0 + 273.15)) > 20.0 and abs(pinned - free) > 5.0
+    fit8, fit12 = C.liner_T_at_flux(cfg_of(None, 8.0)), C.liner_T_at_flux(cfg_of(None, 12.0))
+    assert 1000.0 + 273.15 < fit8 < fit12 < 2500.0 + 273.15
