@@ -187,9 +187,13 @@ ASSUMPTIONS = [
     "Degradation: deposition per cycle from the clean discharge; cells replaced and bare areas cleaned at the "
     "set thresholds (deposition.surfaces can keep the cells clean, or the whole stick). Performance is the average "
     "over every cycle of the life.",
-    "Net RTE = net AC out / AC in over the charge and the discharge only. The hold is left out because hold times "
-    "in service are unknown: its losses (heat lost at T_max, floor fans, idle heater leads) are reported as a "
-    "standby loss in MWh of grid electricity per day of hold, and as the RTE with the design cycle's hold.",
+    "Net RTE = conversion only: net AC out / (heat the powersticks take / heater supply efficiency). It covers the "
+    "heater supply, inverters, cells, the stick's non-cell area and the parasitic loads (floor fans while charging "
+    "and discharging, heat rejection of the sticks). Every insulation loss and every heater-lead loss (Joule heat, "
+    "heat drawn from the storage, the fans on the leads' heat), with the heater supply's share of them and the "
+    "floor fans during the hold, is the standing loss, reported apart as %/day of the stored heat and MWh/day of "
+    "grid electricity (design-cycle average): hold times in service are unknown. 'RTE with every loss' = net AC / "
+    "AC bought over the whole design cycle.",
     "Capex = the installed cost (incl. soft costs). Opex over the life = O&M (cell replacements and bare-area "
     "cleanings, incl. soft costs) + electricity (AC bought - net AC sold per cycle, charge and discharge, at the "
     "electricity price), as a present value at the discount rate (each replacement and cleaning at its year, the "
@@ -409,7 +413,8 @@ def _key_results(doc, b, ctx):
     max_rte = O.objective_mode(ctx['opt']) == 'max_rte'
     no_price = min_capex or max_rte
     rows = [
-        ('Net round-trip efficiency (life average, charge + discharge)', f"{b['RTE'] * 100:.2f}%"
+        ('Net round-trip efficiency (life average' + (', conversion only)' if 'standing_pct_day' in b else
+                                                      ', charge + discharge)'), f"{b['RTE'] * 100:.2f}%"
          + (f" (target {O.rte_floor(ctx['opt']) * 100:.2f}%"
             + (f"; {b['trim_status']} at detailed settings" if b.get('trim_status') else '') + ')' if min_capex else
             ' (maximum-RTE case: the highest RTE of this setup, with a very weak capex weight'
@@ -422,7 +427,8 @@ def _key_results(doc, b, ctx):
         ('Objective', (f"capex + O&M opex {_M(b['capex_total'])}" if min_capex else
                        f"highest RTE (capex + O&M opex {_M(b['capex_total'])})" if max_rte else
                        f"capex + opex {_M(b['lifetime_cost'])}")),
-        ('Standby loss (hold, not in the RTE)', _standby_text(b)),
+        (('Standing loss (insulation + heater leads, not in the RTE)' if 'standing_pct_day' in b else
+          'Standby loss (hold, not in the RTE)'), _standby_text(b)),
     ]
     if max_rte and b.get('max_rte_found') is not None:
         rows.append(('Highest RTE found (detailed settings)',
@@ -442,13 +448,16 @@ def _key_results(doc, b, ctx):
     if b.get('leads'):
         rl = _lead_rte(b, ctx['opt'])
         n_l = b.get('N_h', b['N_ps']) * int((ctx['opt'].get('leads') or {}).get('n_per_heater', 2))
-        rows.append(('Heater leads (in the RTE above)', f"{b['E_lead_lost_MWh']:,.0f} MWh lost per cycle; "
+        new = 'standing_pct_day' in b
+        rows.append(('Heater leads (in the standing loss)' if new else 'Heater leads (in the RTE above)',
+                     f"{b['E_lead_lost_MWh']:,.0f} MWh lost per cycle; "
                      + (f"${b['leads']['capex'] * n_l / 1e6:,.2f}M capex (loss weight {b['design'].get('lead_w', float('nan')):.0f} $/MWh)"
                         if no_price else f"${b['leads']['total'] * n_l / 1e6:,.1f}M lifetime")
-                     + f"; RTE without them {rl[0] * 100:.1f}%"))
+                     + ('' if new else f"; RTE without them {rl[0] * 100:.1f}%")))
     if cy is not None:
         rows.append(('Full-cycle check (detailed settings, clean cells)', f"net RTE {cy.RTE * 100:.1f}%"
-                     + (f" ({cy.RTE_hold * 100:.1f}% with the hold)" if hasattr(cy, 'RTE_hold') else '')
+                     + (f" ({cy.RTE_hold * 100:.1f}% with every loss of the cycle)" if hasattr(cy, 'standing_day') else
+                        f" ({cy.RTE_hold * 100:.1f}% with the hold)" if hasattr(cy, 'RTE_hold') else '')
                      + (' (incl. heater leads)' if getattr(cy, 'lead', None) else
                         ' (without heater leads: re-run the full-cycle cell)' if b.get('leads') else '')))
     for k, p in _rte_parts(b, cy).items():
@@ -552,19 +561,27 @@ def _design(doc, b):
     ])
     doc.h2('Performance (life average)')
     doc.kv([
-        ('Net round-trip efficiency (charge + discharge)', f"{b['RTE'] * 100:.2f}% (before parasitic loads "
-                                                            f"{b['RTE_gross'] * 100:.2f}%)"),
-        ('AC bought per cycle (charge + discharge)', f"{b['E_in_MWh']:,.0f} MWh"
-         + (f"; the design cycle's {b['t_hold_hr']:.0f} h hold adds {b['E_hold_MWh']:,.0f} MWh"
-            if b.get('RTE_hold') is not None else f" (of which hold losses {b['E_hold_MWh']:,.0f} MWh)")),
-        ('Standby loss (hold)', _standby_text(b)),
+        ('Net round-trip efficiency' + (' (conversion only)' if 'standing_pct_day' in b else ' (charge + discharge)'),
+         f"{b['RTE'] * 100:.2f}% (before parasitic loads {b['RTE_gross'] * 100:.2f}%)"),
+        ('AC bought per cycle', (f"{b['E_in_MWh']:,.0f} MWh for the heat the sticks take (the RTE's AC in); "
+                                 f"{b['E_in_all_MWh']:,.0f} MWh in all, standing losses of the design cycle included"
+                                 if 'E_in_all_MWh' in b else f"{b['E_in_MWh']:,.0f} MWh"
+                                 + (f"; the design cycle's {b['t_hold_hr']:.0f} h hold adds {b['E_hold_MWh']:,.0f} MWh"
+                                    if b.get('RTE_hold') is not None else
+                                    f" (of which hold losses {b['E_hold_MWh']:,.0f} MWh)"))),
+        (('Standing loss (insulation + heater leads)' if 'standing_pct_day' in b else 'Standby loss (hold)'),
+         _standby_text(b)),
+        *([('Standing loss per design cycle', ', '.join(f"{k.replace('_', ' ')} {v:,.1f}" for k, v in
+                                                        b['standing_parts_MWh'].items())
+            + f" = {b['E_standing_MWh']:,.1f} MWh of grid electricity")] if b.get('standing_parts_MWh') else []),
         ('AC sold per cycle', f"{b['E_out_MWh']:,.0f} MWh gross, {b['E_net_MWh']:,.0f} MWh net of parasitic loads"),
-        ('Fans per cycle (charge + discharge)', f"floor cooling {b['E_floor_fan_MWh']:.1f} MWh, heat rejection "
-                                               f"{b['E_rej_fan_MWh']:.1f} MWh"),
+        ('Fans per cycle (in the RTE)', f"floor cooling {b['E_floor_fan_MWh']:.1f} MWh (charge + discharge), heat "
+                                        f"rejection {b['E_rej_fan_MWh']:.1f} MWh"
+                                        + (' (sticks)' if 'E_rej_lead_MWh' in b else '')),
         ('Cycle', f"charge {b['t_charge_hr']:.1f} h, hold {b['t_hold_hr']:.1f} h, discharge {b['t_discharge_hr']:.1f} h "
                   f"clean / {b['t_discharge_deg_hr']:.1f} h at 2x life-mean wear"),
         ('Energy vs target (clean)', f"{b['energy_mismatch'] * 100:+.1f}%"),
-        ('Insulation heat loss at T_max', f"{b['loss_pct_day']:.2f} %/day of stored heat"),
+        ('Insulation heat loss (cycle average)', f"{b['loss_pct_day']:.2f} %/day of stored heat"),
         ('Per stick per discharge', f"{b['E_stick_fresh_kWh']:,.0f} kWh clean, {b['E_stick_deg_kWh']:,.0f} kWh at 2x "
                                     f"life-mean wear; peak {b['P_stick_fresh_kW']:.0f} kW"),
         ('Peak heat rejection per stick', f"{b['Q_rej_peak_kW']:.0f} kWth"),
@@ -606,7 +623,14 @@ def _om(b):
 
 
 def _standby_text(b):
-    """'41.5 MWh/day of grid electricity (3.54% of the net output per cycle)' or '-' for older records."""
+    """Standing loss (records from 2026-12-10: insulation + heater leads, %/day of the stored heat and MWh/day),
+    standby loss (2026-12-09 records: per day of hold) or '-' for older records."""
+    if b.get('standing_pct_day') is not None:
+        return (f"{b['standing_pct_day']:.2f} %/day of the stored heat, {b['standing_MWh_day']:,.1f} MWh/day of grid "
+                f"electricity (design-cycle average; {b['E_standby_MWh_day']:,.1f} MWh/day during a hold"
+                + (f"; cap {b['standing_max']:.2f} %/day" if b.get('standing_max') else '')
+                + f"). Net RTE with every loss of the design cycle ({b.get('t_hold_hr', 0):.0f} h hold) "
+                f"{b['RTE_hold'] * 100:.2f}%")
     if b.get('E_standby_MWh_day') is None:
         return '-'
     return (f"{b['E_standby_MWh_day']:,.1f} MWh of grid electricity per day of hold ({b['standby_pct_day']:.2f}% of "
@@ -619,11 +643,18 @@ def _cycle(doc, cy):
     J = 1 / 3.6e9
     s = cy.cfg['storage']
     doc.kv([
-        ('Net round-trip efficiency (clean cells, charge + discharge)',
+        ('Net round-trip efficiency (clean cells, ' + ('conversion only)' if hasattr(cy, 'standing_day') else
+                                                       'charge + discharge)'),
          f"{cy.RTE * 100:.1f}% ({cy.RTE_gross * 100:.1f}% before parasitic loads)"),
-        ('AC in / net out (charge + discharge)', f"{getattr(cy, 'AC_in_cycle', A) * J:,.0f} / "
-                                                 f"{getattr(cy, 'net_cycle', cy.net) * J:,.0f} MWh"),
+        ('AC in / net out' + (' (RTE: heat the sticks take)' if hasattr(cy, 'standing_day') else ' (charge + discharge)'),
+         f"{getattr(cy, 'AC_in_cycle', A) * J:,.0f} / {getattr(cy, 'net_cycle', cy.net) * J:,.0f} MWh"),
     ] + ([
+        ('Standing loss (rows marked *)', f"{cy.standing_pct_day:.2f} %/day of the stored heat, "
+                                          f"{cy.standing_day * J:,.1f} MWh/day of grid electricity (cycle average; "
+                                          f"{cy.P_standby * 86400 * J:,.1f} MWh/day during the hold); with every loss of "
+                                          f"this cycle ({cy.t_hold_hr:.0f} h hold): RTE {cy.RTE_hold * 100:.1f}%, AC in "
+                                          f"{A * J:,.0f} / net out {cy.net * J:,.0f} MWh (the ledger below: the whole cycle)"),
+    ] if hasattr(cy, 'standing_day') else [
         ('Hold (standby)', f"{cy.P_standby * 86400 * J:,.1f} MWh of grid electricity per day of hold; with this "
                            f"cycle's {cy.t_hold_hr:.0f} h hold: RTE {cy.RTE_hold * 100:.1f}%, AC in {A * J:,.0f} / net "
                            f"out {cy.net * J:,.0f} MWh (the ledger below: the whole cycle)"),
@@ -639,9 +670,12 @@ def _cycle(doc, cy):
     ] + ([('Heater leads', f"{cy.lead['n']} leads at {cy.lead['I'] / 1e3:.2f} kA (lead table, heater power as run): "
                            f"Joule {cy.lead['E_joule'] * J:,.1f} MWh + from the storage {cy.lead['E_drain'] * J:+,.1f} MWh "
                            f"per cycle (ledger group 'heater leads')")] if getattr(cy, 'lead', None) else []))
+    from .cycle import is_standing
     rows, last = [], None
     for g, lab, v in cy.ledger:
         bold = {'bold': True} if g == 'output' else {}
+        if hasattr(cy, 'standing_day') and is_standing(g, lab):
+            lab = '* ' + lab
         rows.append([g if g != last else '', (lab, bold), (f"{v * J:,.1f}", bold), f"{v / cy.N / 3.6e6:,.0f}",
                      (f"{v / A * 100:.1f}%", bold)])
         last = g
@@ -671,6 +705,8 @@ def _lead_rte(b, opt):
     ld = b.get('leads')
     if not ld:
         return None
+    if 'standing_pct_day' in b:                  # 2026-12-10 on: the lead losses are in the standing loss
+        return b['RTE'], 0.0
     eco = opt['economics']
     n = b.get('N_h', b['N_ps']) * int((opt.get('leads') or {}).get('n_per_heater', 2))
     t_ch = b['t_charge_hr'] * 3600
@@ -789,11 +825,14 @@ def _heaters(doc, b, ctx, out_dir):
         ('Plant capex line (before soft costs)', f"${lead_capex_line(b):,.0f}"
          if b.get('capex_lines') else '-'),
         ('Plant energy per cycle', f"Joule {b['E_lead_joule_MWh']:,.1f} MWh + from the storage {b['E_lead_drain_MWh']:+,.1f} MWh "
-                                   f"= {b['E_lead_lost_MWh']:,.1f} MWh lost ({b['E_lead_lost_MWh'] / eco['eta_in'] / b['E_in_MWh'] * 100:.1f}% "
+                                   f"= {b['E_lead_lost_MWh']:,.1f} MWh lost ({b['E_lead_lost_MWh'] / eco['eta_in'] / b.get('E_in_all_MWh', b['E_in_MWh']) * 100:.1f}% "
                                    f"of the AC bought, with the supply loss)"),
     ]
     rl = _lead_rte(b, opt)
-    if rl:
+    if rl and 'standing_pct_day' in b:
+        rows.append(('Effect on net RTE', "none: the lead losses are part of the standing loss (and of the electricity "
+                                          "opex in a price run), not of the RTE"))
+    elif rl:
         rows.append(('Effect on net RTE', f"{b['RTE'] * 100:.2f}% with the leads; {rl[0] * 100:.2f}% for the same design "
                                           f"without their losses (in the objective and every RTE in this report)"))
     doc.kv(rows)
@@ -1237,7 +1276,7 @@ def _rte_parts(b, cy):
     if cy is not None and hasattr(cy, 'E_cell_abs'):
         out['clean cells, full cycle (detailed)'] = dict(
             RTE=cy.RTE, eta=cy.eta_cell, frac=cy.RTE_frac_cell,
-            deliv=cy.E_cell_abs / cy.AC_in, out=cy.net / cy.DC)
+            deliv=cy.E_cell_abs / getattr(cy, 'AC_in_cycle', cy.AC_in), out=getattr(cy, 'net_cycle', cy.net) / cy.DC)
     return out
 
 
@@ -1342,7 +1381,8 @@ def _cell_efficiency(doc, b, cy, rows, cfg, out_dir, fixed=None, case=None):
     doc.para("Average cell efficiency here = DC out / heat absorbed by the active cells, over the discharge. "
              "RTE / cell efficiency is the fraction of the cells' own efficiency that the plant keeps; it splits "
              "exactly into RTE = delivery x cell efficiency x output, with delivery = heat absorbed by the active "
-             "cells / AC bought (heater supply, insulation losses, absorption on bare and inactive area) and "
+             "cells / the RTE's AC in (heater supply, absorption on bare and inactive area; the insulation and "
+             "heater-lead losses are in the standing loss, not here) and "
              "output = net AC / DC (inverter and parasitic loads: floor-cooling and heat-rejection fans, pumps).")
     parts = _rte_parts(b, cy)
     if not parts:
@@ -1579,11 +1619,13 @@ def _costs(doc, b, opt, opt_inputs, verified):
             + (f" present value at {b['discount_rate'] * 100:g}% ({_M(b['opex_om_nominal'])} undiscounted)"
                if b.get('discount_rate') else ''))]
     if O.capex_modes(opt):
-        kv += [('Energy lost over the life (charge + discharge)', f"{b.get('E_lost_life_MWh', np.nan):,.0f} MWh (not priced)")]
+        kv += [('Energy lost over the life (every loss of the design cycle)',
+                f"{b.get('E_lost_life_MWh', np.nan):,.0f} MWh (not priced)")]
     else:
-        kv += [('Electricity opex over the life (energy lost, charge + discharge)',
+        kv += [('Electricity opex over the life (every loss of the design cycle)',
                 f"{_M(b['loss_cost'])} at ${opt['economics']['elec_price']:.0f}/MWh"
-                + (f", present value ({_M(b['opex_elec_nominal'])} undiscounted)" if b.get('discount_rate') else '')),
+                + (f", present value ({_M(b['opex_elec_nominal'])} undiscounted)" if b.get('discount_rate') else '')
+                + (f"; of which standing losses {_M(b['opex_elec_standing'])}" if 'opex_elec_standing' in b else '')),
                ('Opex over the life (O&M + electricity)', _M(_om(b) + b['loss_cost']))]
     kv += [('Cell replacement', f"{b['n_rep']} x {_M(b['rep_cost'])}"),
            ('Bare-area cleaning', f"{b['n_clean']} x {_M(b['clean_cost'])}")]
@@ -1781,11 +1823,12 @@ def _matched(doc, b, m, opt):
         ('Insulation side / top / bottom stack', [f"{r['design']['t_side']:.2f} / {r['design']['t_top']:.2f} / "
                                                   f"{r['design'].get('L_bot', np.nan):.2f} m" for r in recs]),
         ('Tank', [f"{r.get('D_tank', np.nan):.1f} m dia x {r.get('H_tank', np.nan):.1f} m" for r in recs]),
-        ('Insulation heat loss at T_max', [g(r, 'loss_pct_day', 1, '.2f', ' %/day') for r in recs]),
-        ('Standby loss (hold)', [g(r, 'E_standby_MWh_day', 1, ',.1f', ' MWh/day') for r in recs]),
+        ('Insulation heat loss (cycle average)', [g(r, 'loss_pct_day', 1, '.2f', ' %/day') for r in recs]),
+        ('Standing loss (insulation + leads)', [g(r, 'standing_pct_day', 1, '.2f', ' %/day') for r in recs]),
+        ('Standing loss, grid electricity', [g(r, 'standing_MWh_day', 1, ',.1f', ' MWh/day') for r in recs]),
         ('Energy per stick per discharge (clean)', [g(r, 'E_stick_fresh_kWh', 1, ',.0f', ' kWh') for r in recs]),
         ('Average cell efficiency (life average)', [g(r, 'eta_cell', 100, '.1f', '%') for r in recs]),
-        ('Net RTE (life average, charge + discharge)', [g(r, 'RTE', 100, '.2f', '%') for r in recs]),
+        ('Net RTE (life average, conversion only)', [g(r, 'RTE', 100, '.2f', '%') for r in recs]),
         ('Grid interconnect', [g(r, 'interconnect_kW', 1e-3, '.2f', ' MW') for r in recs]),
         ('Capex (installed)', [g(r, 'capex0', 1e-6, ',.1f', ' $M') for r in recs]),
         ('Capex per kW rated', [f"${r['capex0'] / (p / 1e3):,.0f}/kW" if r.get('capex0') and p == p else '-'
@@ -1892,7 +1935,9 @@ def write_report(out_dir, ctx):
              f"resistive heaters and discharged through thermophotovoltaic powersticks behind rotating RGF "
              f"shades, in an insulated steel tank. "
              + (f"The optimizer picks the design with the lowest capex + O&M opex (installed cost + cell replacements "
-                f"+ cleanings) whose net round-trip efficiency (charge + discharge) reaches {O.rte_floor(opt) * 100:.2f}%; "
+                f"+ cleanings) whose net round-trip efficiency (conversion only) reaches {O.rte_floor(opt) * 100:.2f}%"
+                + (f" and whose standing loss is at most {opt['objective']['standing_max']:.2f} %/day"
+                   if (opt.get('objective') or {}).get('standing_max') else '') + "; "
                 f"no electricity price "
                 f"enters the design (the heater leads are picked along the lead table's capex vs loss range by the "
                 f"design variable lead_w). The optimum is then trimmed at detailed settings to RTE within "

@@ -1,4 +1,4 @@
-"""Capex / opex / RTE definitions (2026-12-09) and the deposition switch (deposition.surfaces)."""
+"""Capex / opex / RTE / standing-loss definitions (2026-12-09, -10) and the deposition switch (deposition.surfaces)."""
 import math
 import os
 import sys
@@ -61,17 +61,25 @@ def test_capex_opex_rte_definitions(evaluated):
     assert r['opex'] == pytest.approx(r['opex_om'] + r['opex_elec'])
     assert r['lifetime_cost'] == pytest.approx(r['capex'] + r['opex'])
     # opex discounted at 7% real: the electricity as an equal yearly cost over 30 yr, a cleaning at its year
-    lost_yr = 25.0 * (r['E_in_MWh'] - r['E_net_MWh']) * 52.142857
+    lost_yr = 25.0 * (r['E_in_all_MWh'] - r['E_net_all_MWh']) * 52.142857      # every loss of the design cycle
     assert r['discount_rate'] == 0.07
     assert r['opex_elec_nominal'] == pytest.approx(lost_yr * 30, rel=1e-4)
     assert r['opex_elec'] == pytest.approx(lost_yr * (1 - 1.07 ** -30) / 0.07, rel=1e-4)
     if r['n_clean'] == 1 and r['n_rep'] == 0:
         assert r['opex_om'] == pytest.approx(r['clean_cost'] * 1.07 ** -r['clean_interval_yr'])
     assert r['opex_om'] <= r['opex_om_nominal']
-    # RTE without the hold; with the design cycle's hold it is lower; the standby is the grid power at T_max
+    # RTE = conversion only (2026-12-10): AC in = the heat the sticks take through the heater supply
     assert r['RTE'] == pytest.approx(r['E_net_MWh'] / r['E_in_MWh'])
+    assert r['E_in_MWh'] == pytest.approx(r['Q_stick_MWh'] / 0.98)
     assert r['RTE_hold'] < r['RTE'] and r['t_hold_hr'] > 0
     assert r['E_standby_MWh_day'] * r['t_hold_hr'] / 24 == pytest.approx(r['E_hold_MWh'], rel=1e-6)
+    # the standing loss closes the balance: loss = conversion loss + standing loss
+    assert (r['E_in_all_MWh'] - r['E_net_all_MWh']) == pytest.approx(
+        r['E_in_MWh'] - r['E_net_MWh'] + r['E_standing_MWh'], rel=1e-9)
+    assert sum(r['standing_parts_MWh'].values()) == pytest.approx(r['E_standing_MWh'], rel=1e-9)
+    assert r['standing_MWh_day'] == pytest.approx(r['E_standing_MWh'] * 24 / (8760 / 52.142857), rel=1e-4)
+    assert r['opex_elec_standing'] + r['opex_elec_conversion'] == pytest.approx(r['opex_elec'])
+    assert r['standing_pct_day'] > r['loss_pct_day'] > 0           # leads on top of the insulation
 
 
 def test_deposition_off(evaluated):
@@ -80,3 +88,15 @@ def test_deposition_off(evaluated):
     assert n['n_rep'] == n['n_clean'] == 0 and n['opex_om'] == 0.0 and n['dep_nm_per_cycle'] == 0.0
     assert n['D_cell_end'] == n['D_bare_end'] == 0.0
     assert n['RTE'] >= a['RTE'] and math.isinf(n['rep_interval_yr'])
+
+
+def test_standing_cap(evaluated):
+    """objective.standing_max caps the standing loss (violation 'standing')."""
+    from thermal.build import load_config
+    r = evaluated['all']
+    cfg = load_config(os.path.join(ROOT, 'tinless_optim_input.yaml'))
+    opt = O.build_opt({'P_rated': 25e6, 'duration_hr': 50.0, 'charge_hr': 50.0,
+                       'economics': {'cost_scenario': 'NOAK', 'elec_price': 25.0}, 'layout': {'pattern': 'hex6'},
+                       'objective': {'standing_max': 0.5 * r['standing_pct_day']}})
+    c = O.evaluate(dict(DESIGN), cfg, opt)
+    assert not c['feasible'] and c['violations']['standing'] == pytest.approx(1.0, rel=1e-6)

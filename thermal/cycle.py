@@ -20,10 +20,14 @@ Uses the YAML design as it stands: no block resizing, no heater-cavity search.
              table at the heater power as run: Joule heat while charging (bought), net heat
              drawn from the storage (put back by the heaters), rejected heat on the fans
 
-The ledger splits the AC bought per cycle (with the hold) into where it ends up. RTE counts the charge and
-the discharge only (net AC out / AC in, the hold's heat make-up, floor fans and idle-lead drain left out:
-hold times in service are unknown); RTE_hold is the round trip with the cycle's hold, and P_standby the grid
-electricity per hour of hold [W]. Steady cycle: the heaters
+The ledger splits the AC bought per cycle (with the hold) into where it ends up, each row in one of two
+buckets (STANDING_ROWS): RTE = conversion only, net AC out / (heat the sticks take / eta_in), covering the
+heater supply, inverters, cells, the stick's non-cell area and the parasitic loads (floor fans while charging
+and discharging, heat rejection of the sticks). Every insulation and heater-lead loss, the heater supply's
+share of them, the fans on the leads' heat and the floor fans during the hold are the standing loss
+(standing_day = grid electricity per day, cycle average; standing_pct_day = heat lost per day / heat stored
+over the full swing), kept out of RTE because hold times in service are unknown. RTE_hold = net AC / AC bought
+with every loss of the cycle; P_standby = grid electricity per hour of hold [W]. Steady cycle: the heaters
 put back the heat the discharge released plus the losses (the stick comes out when the
 volume-weighted block average reaches T_min, so this is ~rho cp V (T_max - T_min) less the
 cutoff overshoot). The uniform-start charge run is used for the charge time and the
@@ -42,6 +46,16 @@ from . import tank as tk
 
 C2K = 273.15
 J_MWh = 1 / 3.6e9
+
+# ledger groups / labels in the standing-loss bucket (the rest is the RTE bucket)
+STANDING_GROUPS = ('heater leads', 'insulation: charge', 'insulation: hold', 'insulation: discharge')
+STANDING_LABELS = ('heater supply (1 - eta_in), standing losses', 'floor-cooling fans (hold)',
+                   'heat-rejection fans (heater leads)')
+
+
+def is_standing(group, label):
+    """True for a ledger row in the standing-loss bucket."""
+    return group in STANDING_GROUPS or label in STANDING_LABELS
 
 
 def _charge(m, cfg, end_hr, P=None):
@@ -224,20 +238,22 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
     heat_in_c = N * E_released + N_h * ch['E_sink'] + E_ch_side + E_ld     # heaters -> block, charge + discharge
     heat_hold = sum(E_hold.values()) + E_ld_h                              # heaters -> block, hold
     heat_in = heat_in_c + heat_hold
-    AC_in_c = (heat_in_c + E_lj) / ei
-    AC_in = AC_in_c + heat_hold / ei
+    AC_in = (heat_in + E_lj) / ei                    # all AC bought per cycle
     k = 1 - E_side_dis / E_rad                       # side + edge heat comes out of the stick's share
+    Q_stick = N * k * E_rad                          # heat the sticks take
+    AC_in_rte = Q_stick / ei                         # RTE: that heat bought through the heater supply
     DC = N * k * E_e
     w_rej = par['heat_rejection_kWe_per_kWth']
-    E_rej, E_rej_h = w_rej * (N * md['E_rej'] + E_lr), w_rej * E_lr_h
+    E_rej, E_rej_l = w_rej * N * md['E_rej'], w_rej * (E_lr + E_lr_h)
     E_floor = L_hot['P_fan'] * (t_ch + t_dis)
     E_floor_h = L_hot['P_fan'] * max(cycle_hr * 3600 - t_ch - t_dis, 0.0)
-    net_c = DC * eo - E_floor - E_rej                # charge + discharge
-    net = net_c - E_floor_h - E_rej_h                # with the hold
+    net_rte = DC * eo - E_floor - E_rej              # conversion only
+    net = net_rte - E_floor_h - E_rej_l              # with every loss of the cycle
     P_standby = (L_hot['Q_total'] + P_ld_idle) / ei + L_hot['P_fan'] + w_rej * P_lr_idle
     rows = [
-        ('power electronics', 'heater supply (1 - eta_in)', AC_in_c - heat_in_c - E_lj),
-        ('power electronics', 'heater supply (1 - eta_in), hold', heat_hold / ei - heat_hold),
+        ('power electronics', 'heater supply (1 - eta_in), heat to the sticks', AC_in_rte - Q_stick),
+        ('power electronics', 'heater supply (1 - eta_in), standing losses',
+         (AC_in - AC_in_rte) - (heat_in + E_lj - Q_stick)),
     ] + ([
         ('heater leads', 'Joule heat (charging)', E_lj),
         ('heater leads', 'heat drawn from the storage (net)', E_ld),
@@ -256,8 +272,8 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
         ('power electronics', 'inverter (1 - eta_out)', DC * (1 - eo)),
         ('parasitics', 'floor-cooling fans (charge + discharge)', E_floor),
         ('parasitics', 'floor-cooling fans (hold)', E_floor_h),
-        ('parasitics', 'heat-rejection fans + pumps', E_rej),
-    ] + ([('parasitics', 'heat-rejection fans (idle leads, hold)', E_rej_h)] if lead else []) + [
+        ('parasitics', 'heat-rejection fans + pumps (sticks)', E_rej),
+    ] + ([('parasitics', 'heat-rejection fans (heater leads)', E_rej_l)] if lead else []) + [
         ('output', 'net AC out', net),
     ]
     resid = AC_in - sum(r[2] for r in rows)
@@ -265,11 +281,17 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
     groups = {}
     for g, _, v in rows:
         groups[g] = groups.get(g, 0.0) + v
-    RTE = net_c / AC_in_c                            # charge + discharge (no hold)
+    RTE = net_rte / AC_in_rte                        # conversion only
     eta_cell = E_e / E_cell                          # cell efficiency, DC / absorbed by the active cells
+    E_standing = sum(v for g, lab, v in rows if is_standing(g, lab))
+    assert abs((AC_in - net) - (AC_in_rte - net_rte) - E_standing) < 1e-6 * AC_in, "standing bucket does not close"
+    days = cycle_hr / 24.0
     res = SimpleNamespace(
-        RTE=RTE, RTE_gross=DC * eo / AC_in_c, RTE_hold=net / AC_in, AC_in=AC_in, net=net, AC_in_cycle=AC_in_c,
-        net_cycle=net_c, P_standby=P_standby, E_standby_hold=AC_in - AC_in_c + E_floor_h + E_rej_h,
+        RTE=RTE, RTE_gross=DC * eo / AC_in_rte, RTE_hold=net / AC_in, AC_in=AC_in, net=net, AC_in_cycle=AC_in_rte,
+        net_cycle=net_rte, Q_stick=Q_stick, P_standby=P_standby,
+        E_standby_hold=heat_hold / ei + E_floor_h + w_rej * E_lr_h,
+        E_standing=E_standing, standing_day=E_standing / days,
+        standing_pct_day=(heat_in + E_lj - Q_stick) / days / hz.E_th * 100,
         ledger=rows, groups=groups, N=N, N_h=N_h,
         layout=hz.layout, cluster=hz.cluster,
         DC=DC, E_cell_abs=N * k * E_cell, eta_cell=eta_cell, RTE_frac_cell=RTE / eta_cell,
@@ -299,16 +321,20 @@ def report(res):
          f"Plant: {res.N} sticks + {getattr(res, 'N_h', res.N)} heaters ({getattr(res, 'layout', 'checkerboard')}); block {res.T_min_C:.0f}-{res.T_max_C:.0f} C; cycle "
          f"{res.cycle_hr:.1f} h = charge {res.t_charge_hr:.1f} + hold {res.t_hold_hr:.1f} + discharge "
          f"{res.t_discharge_hr:.1f} h" + ('' if res.charge_done else '  (CHARGE INCOMPLETE)'),
-         f"Round trip (charge + discharge, no hold): {res.RTE*100:.1f}% net ({res.RTE_gross*100:.1f}% before parasitic "
-         f"loads); AC in {res.AC_in_cycle*J_MWh:,.0f} MWh, net AC out {res.net_cycle*J_MWh:,.0f} MWh",
-         f"Hold (standby): {res.P_standby*24*J_MWh*3600:,.1f} MWh of grid electricity per day of hold; with this cycle's "
-         f"{res.t_hold_hr:.0f} h hold the round trip is {res.RTE_hold*100:.1f}% (AC in {A*J_MWh:,.0f} MWh, net out "
-         f"{res.net*J_MWh:,.0f} MWh). The ledger below is the whole cycle, hold included.",
+         f"Round trip (conversion: heater supply, inverters, cells, stick, parasitic loads): {res.RTE*100:.1f}% net "
+         f"({res.RTE_gross*100:.1f}% before parasitic loads); AC in {res.AC_in_cycle*J_MWh:,.0f} MWh for the heat the "
+         f"sticks take, net AC out {res.net_cycle*J_MWh:,.0f} MWh",
+         f"Standing loss (insulation + heater leads, rows marked *): {res.standing_pct_day:.2f} %/day of the stored "
+         f"heat, {res.standing_day*J_MWh:,.1f} MWh of grid electricity per day (cycle average; "
+         f"{res.P_standby*24*J_MWh*3600:,.1f} MWh/day during the hold). With every loss of this cycle "
+         f"({res.t_hold_hr:.0f} h hold) the round trip is {res.RTE_hold*100:.1f}% (AC in {A*J_MWh:,.0f} MWh, net out "
+         f"{res.net*J_MWh:,.0f} MWh). The ledger below is the whole cycle.",
          "",
-         f"{'':24s}{'':38s}{'MWh/cycle':>11s}{'kWh/stick':>11s}{'% of AC in':>11s}"]
+         f"{'':24s}{'':46s}{'MWh/cycle':>11s}{'kWh/stick':>11s}{'% of AC in':>11s}"]
     last = None
     for g, lab, v in res.ledger:
-        L.append(f"{(g if g != last else ''):24s}{lab:38s}{v*J_MWh:11,.1f}{v/res.N/3.6e6:11,.0f}{v/A*100:10.1f}%")
+        lab_ = ('* ' if is_standing(g, lab) else '  ') + lab
+        L.append(f"{(g if g != last else ''):24s}{lab_[:46]:46s}{v*J_MWh:11,.1f}{v/res.N/3.6e6:11,.0f}{v/A*100:10.1f}%")
         last = g
     L += ["", f"Heat released per stick on discharge {res.E_released/3.6e6:,.0f} kWh; full swing "
           f"{res.T_max_C:.0f} -> {res.T_min_C:.0f} C; block average at stick removal {res.T_end_vol:.0f} C; "
@@ -591,13 +617,14 @@ def plot_losses(cy):
     cols = LEDGER_COLORS
     rows = [r for r in cy.ledger if r[0] != 'output']
     fig, ax = plt.subplots(1, 2, figsize=(16, 6), gridspec_kw={'width_ratios': [3, 2]})
-    lab = [f"{g}: {l}" for g, l, _ in rows]
+    lab = [f"{'* ' if is_standing(g, l) else ''}{g}: {l}" for g, l, _ in rows]
     pct = np.array([v for _, _, v in rows]) / cy.AC_in * 100
     ax[0].barh(lab, pct, color=[cols.get(g, 'k') for g, _, _ in rows])
     for i, p in enumerate(pct):
         ax[0].text(max(p, 0) + 0.3, i, f"{p:.1f}%", va='center', fontsize=8)
     ax[0].invert_yaxis(); ax[0].set_xlabel('% of AC bought'); ax[0].grid(alpha=.3, axis='x')
-    ax[0].set_title(f"Where the electricity goes: net out {cy.RTE*100:.1f}%")
+    ax[0].set_title(f"Where the electricity goes: net out {getattr(cy, 'RTE_hold', cy.RTE)*100:.1f}% of all AC bought "
+                    f"(* = standing loss; RTE {cy.RTE*100:.1f}%)", fontsize=10)
     g = sorted(cy.groups.items(), key=lambda kv: -kv[1])
     ax[1].pie([max(v, 0) for _, v in g], labels=[f"{k}\n{v/cy.AC_in*100:.1f}%" for k, v in g],
               colors=[cols.get(k, 'C2') for k, _ in g], startangle=90, counterclock=False,

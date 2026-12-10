@@ -1134,8 +1134,9 @@ def sec_tank(doc, ctx):
           "(section 9.1). In the lifetime_cost mode, the energy lost over the plant's life is priced at the "
           f"optimizer's electricity price ({ctx['opt']['economics']['elec_price']:g} $/MWh) as electricity opex. "
           "The main mode, min_capex (lowest capex + O&M opex at a target RTE), and the max_rte mode use no "
-          "electricity price: there, losses count only through the round-trip efficiency (RTE). Hold losses are "
-          "in neither: they are reported as the standby loss (section 9.4).")
+          "electricity price. The insulation losses (charge, hold and discharge) are not in the round-trip "
+          "efficiency (RTE): they are part of the standing loss (section 9.4), which those modes can cap "
+          "(objective.standing_max) and the lifetime_cost mode prices with the rest of the electricity.")
     doc.review("All tank cost rates are placeholders (tank.py:38, YAML). Not costed here: penetrations for shade axles "
                "(8 per stick), withdrawal doors or hatches, the stick-handling crane, the argon system, support for "
                "the side insulation, and instrumentation. [confidence high that they are placeholders] "
@@ -1159,9 +1160,9 @@ def sec_tank(doc, ctx):
         "Constraints (each is violated if true): energy mismatch < -tol; D_tank or H_tank above its limit; "
         "max(T_f,max, T_f,col) > floor_limit(c) (floor.T_limit_design, else T_limit_annexM; section 5.5); "
         "p_found > soil_allowable.",
-        "Energy losses: side + edge at the mid temperature during the charge; loss_fn(T_max) during the hold "
-        "(the standby, not in the RTE); the loss_peak fan power P_fan while charging and discharging (in the RTE) "
-        "and during the hold (in the standby).",
+        "Energy losses: side + edge at the mid temperature during the charge; loss_fn(T_max) during the hold; "
+        "all of them standing loss, not in the RTE (section 9.4). The loss_peak fan power P_fan while charging "
+        "and discharging is a parasitic load in the RTE, during the hold part of the standing loss.",
         "Capex: total tank cost plus storage graphite, central values.",
     ])
     doc.p("Worked reference case: tank_system_reference with the YAML tank block, at the v3 design point (D_hot "

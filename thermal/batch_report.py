@@ -18,7 +18,10 @@ maximum-RTE cases, else the best logged design). Sections:
     highest-RTE designs (_section_picks, _plant_geometry)
   - capex and opex breakdown side by side, one table per operating mode
 Terms: capex = the installed cost; opex = O&M (cell replacements, bare-area cleanings) + electricity (the energy
-lost at the price), present value at economics.discount_rate; net RTE = charge + discharge, without the hold (the standby loss is reported on its own).
+lost at the price, standing losses included), present value at economics.discount_rate; net RTE = conversion only
+(heater supply, inverters, cells, stick non-cell area, parasitic loads); standing loss = every insulation and
+heater-lead loss, %/day of the stored heat, reported on its own (optimum.json standing_pct_day; older runs: the
+insulation alone, loss_pct_day).
   - setup and design-variable bounds of the batch
 The batch writes it at its end (settings batch_report); notebook cell [opt_batch_report] writes it for any log.
 """
@@ -181,9 +184,10 @@ def _footprint_m2(b):
 
 # the sweep's comparison quantities: key, label, unit, value of an optimum, format
 SWEEP_PARAMS = [
-    ('RTE', 'Net RTE (life average, charge + discharge)', '%', lambda b: b['RTE'] * 100, '.2f'),
+    ('RTE', 'Net RTE (life average, conversion only)', '%', lambda b: b['RTE'] * 100, '.2f'),
     ('capex', 'Capex (installed)', '$M', lambda b: b.get('capex', b.get('capex0', np.nan)) / 1e6, ',.1f'),
-    ('loss', 'Standing loss (insulation)', '%/day', lambda b: b.get('loss_pct_day', np.nan), '.3f'),
+    ('loss', 'Standing loss (insulation + heater leads)', '%/day',
+     lambda b: b.get('standing_pct_day', b.get('loss_pct_day', np.nan)), '.3f'),
     ('footprint', 'System footprint (tank plan area)', 'm2', _footprint_m2, ',.0f'),
 ]
 
@@ -301,8 +305,9 @@ def _sweep_section(doc, groups, fig_no):
                'footprint m2', 'tank dia x height m', 'sticks + heaters'], _sweep_table_rows(groups),
               widths=[1.0, 0.6, 0.75, 0.7, 0.75, 0.7, 0.9, doc.width - 5.4], size=7.5)
     doc.para("Capex: the installed cost, with soft costs. O&M opex: cell replacements and bare-area cleanings over "
-             "the life, with soft costs. Net RTE: life average (clean and worn cells) over the charge and the "
-             "discharge (no hold), incl. floor fans, heat rejection and heater leads.",
+             "the life, with soft costs. Net RTE: life average (clean and worn cells), conversion only (heater "
+             "supply, inverters, cells, stick non-cell area, floor and heat-rejection fans). Standing loss: every "
+             "insulation and heater-lead loss, % of the stored heat per day (design-cycle average).",
              size=8.5, color=DIM)
     doc.h2(f"Plant layout: lowest, middle and highest {what}")
     unit = AXIS.get(var, var).partition(' [')[2].rstrip(']')
@@ -379,9 +384,10 @@ def _design_rows(c):
     hs = b.get('heater') or {}
     rows = [
         (None, 'Results'),
-        ('Net RTE, life average, charge + discharge [%]', _f(b['RTE'] * 100, '.2f')),
-        ('Net RTE with the design hold [%]', _f(b.get('RTE_hold', np.nan) * 100, '.2f')),
-        ('Standby loss [MWh per day of hold]', _f(b.get('E_standby_MWh_day'), ',.1f')),
+        ('Net RTE, life average, conversion only [%]', _f(b['RTE'] * 100, '.2f')),
+        ('Standing loss [%/day of the stored heat]', _f(b.get('standing_pct_day'), '.2f')),
+        ('Standing loss [MWh/day of grid electricity]', _f(b.get('standing_MWh_day'), ',.1f')),
+        ('Net RTE with every loss of the design cycle [%]', _f(b.get('RTE_hold', np.nan) * 100, '.2f')),
         ('Result', c['outcome']),
     ] + ([('Highest RTE found [%] (its capex + O&M opex)',
            f"{_f(b['max_rte_found'] * 100, '.2f')} ({_f(b.get('max_rte_capex', np.nan) / 1e6, ',.1f')} $M)")]
@@ -502,7 +508,7 @@ def _col_head(c, multi, media=False):
 def _pretty(text):
     """A setup / mode text with commas between its parts: 'NOAK 25 MW, 168 h cycle, 50 h discharge, ...'."""
     return re.sub(r' (?=\d[\d.]* h (?:cycle|discharge|charge|hold)\b|charge:discharge|petcoke|clean cells|'
-                  r'no deposition)', ', ', text)
+                  r'no deposition|standing <=)', ', ', text)
 
 
 def _any_bed(cases):
@@ -941,7 +947,7 @@ def write_batch_report(log, out_path=None):
         plt.close(fig)
         st = [r['status'] for r in tab]
         cap = ["Minimum capex + O&M opex (installed cost + cell replacements + cleanings over the life, incl. soft "
-               "costs; no electricity) vs net RTE (charge + discharge, no hold), one line per setup"
+               "costs; no electricity) vs net RTE (conversion only), one line per setup"
                + (f" ({_pretty(fig_modes[0])}, one per storage medium / deposition setting)." if short else '.')]
         if any(RC.limiting(v) for v in st):
             cap.append("Filled circles: an RTE target limits the design (trimmed into the target band at detailed "
@@ -990,8 +996,9 @@ def write_batch_report(log, out_path=None):
                      os.path.basename(os.path.normpath(c['run'])) if c['run'] else '-'])
     doc.table(['case', 'outcome', 'net RTE %', 'capex $M', 'objective $M', 'run folder'],
               rows, widths=[2.0, 1.7, 0.55, 0.65, 0.6, 1.6], size=7.5)
-    doc.para("Net RTE: life average (clean and worn cells) over the charge and the discharge (no hold), incl. floor "
-             "fans, heat rejection and heater leads. Capex: installed. Objective: capex + O&M opex for RTE-target and "
+    doc.para("Net RTE: life average (clean and worn cells), conversion only (heater supply, inverters, cells, "
+             "stick non-cell area, floor and heat-rejection fans; the insulation and heater-lead losses are the "
+             "standing loss, reported apart). Capex: installed. Objective: capex + O&M opex for RTE-target and "
              "maximum-RTE cases, capex + opex (incl. electricity) for price cases. RTE-target "
              "and maximum-RTE optima are at detailed settings; the others (lowest lifetime cost at an electricity "
              "price) at the optimizer's screening settings, so compare RTE within one kind of case. Each case's run "
@@ -1050,7 +1057,8 @@ def write_batch_report(log, out_path=None):
             doc.h2(_pretty(s))
             _side_by_side(doc, cs, capex_rows, label_w=1.9)
         doc.para("$M incl. soft costs. Opex: every cell replacement and bare cleaning over the life, and (price cases) "
-                 "the electricity bought to cover the energy lost over the life (charge + discharge, no hold), as a "
+                 "the electricity bought to cover the energy lost over the life (every loss of the design cycle, "
+                 "standing losses included), as a "
                  "present value at the setup's discount rate (each replacement and cleaning at its year, the "
                  "electricity as an equal yearly cost). '-': the item does not apply to that design."
                  + (f" Under $0.05M in every case (not shown): {', '.join(sorted(small))}." if small else ''),

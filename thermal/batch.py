@@ -91,7 +91,7 @@ SETTINGS_DEFAULTS = dict(
 
 
 SETUP_KEYS = ('cycle_hr', 'charge_hr', 'duration_hr', 'charge_ratio', 'overrides', 'fix', 'storage', 'deposition',
-              'tag')
+              'standing_max', 'tag')
 # storage medium of a case (setup key 'storage', thermal/bed.py): case-name label and run-folder tag; 'graphite'
 # (the solid block) is the default and gets neither
 STORAGE_LABEL = {'petcoke_25mm': ('petcoke 25 mm', 'pc25'), 'petcoke_mix': ('petcoke 25+2 mm', 'pcmix'),
@@ -120,6 +120,16 @@ def deposition_text(v):
         raise ValueError(f"deposition must be 'all', 'bare' (no deposit on the cells) or 'none' (none on the "
                          f"stick), not {v!r}")
     return ' ' + DEPOSITION_LABEL[n][0]
+
+
+def standing_text(v):
+    """' standing <= 1%/day' for a case's cap on the standing loss (setup key 'standing_max' -> optimizer
+    objective.standing_max, % of the stored heat per day; empty for none)."""
+    if v in (None, ''):
+        return ''
+    if not float(v) > 0:
+        raise ValueError(f"standing_max must be a positive % of the stored heat per day, not {v!r}")
+    return f" standing <= {float(v):g}%/day"
 
 
 FIX_LABEL = {'avg_flux': ('flux', 'W/cm2')}        # case-name label and unit of a fixed design variable
@@ -173,6 +183,7 @@ def _setup_text(setup):
     out += fix_text(setup.get('fix'))
     out += storage_text(setup.get('storage'))
     out += deposition_text(setup.get('deposition'))
+    out += standing_text(setup.get('standing_max'))
     if setup.get('tag'):
         out += f" [{setup['tag']}]"
     elif setup.get('overrides'):
@@ -225,6 +236,10 @@ def as_case(c):
       storage      storage medium: 'graphite' (default) | 'petcoke_25mm' | 'petcoke_mix' | 'iso_graphite'
       deposition   where carbon deposits on the stick: 'all' (default) | 'bare' (none on the cells: no cell wear or
                    replacements, 'clean cells' in the case name) | 'none' (none on the stick, 'no deposition')
+      standing_max cap on the standing loss (insulation + heater leads), % of the stored heat per day
+                   (objective.standing_max; 'standing <= 1%/day' in the case name, '_sl1' in the run folder); wins
+                   over the inputs cell's value. RTE leaves those losses out, so RTE-target and maximum-RTE cases
+                   need a cap to size the insulation and the leads
       tag          short label for the case name and run folder, e.g. 'cell0.5' (recommended with overrides)"""
     if isinstance(c, dict):
         c = dict(c)
@@ -279,6 +294,12 @@ def check_cases(cases, opt_inputs):
             fix_vars(opt_inputs, c['fix'])
         storage_text(c.get('storage'))
         deposition_text(c.get('deposition'))
+        standing_text(c.get('standing_max'))
+        if (c.get('rte_target') is not None and not c.get('standing_max')
+                and not ((opt_inputs or {}).get('objective') or {}).get('standing_max')):
+            import warnings
+            warnings.warn(f"case {c}: RTE-target / maximum-RTE case without standing_max: net RTE leaves the insulation "
+                          "and heater-lead losses out, so nothing limits them (set the case key standing_max)")
 
 
 # ---- reuse of earlier runs with the same inputs (settings['reuse_runs']) --------------------------------------
@@ -478,6 +499,8 @@ def case_inputs(opt_inputs, scenario, price, P_rated, rte_target=None, setup=Non
         ov = O.merge(ov, {'deposition': {'surfaces': str(setup['deposition']).lower()}})
     if ov:
         inputs = O.merge(inputs, {'overrides': ov})
+    if setup.get('standing_max'):                    # cap on the standing loss [%/day]
+        inputs = O.merge(inputs, {'objective': {'standing_max': float(setup['standing_max'])}})
     if setup.get('fix'):                             # fixed design variables: pinned (lower = upper bound)
         inputs = O.merge(inputs, {'design_vars': fix_vars(inputs, setup['fix'])})
     return inputs
@@ -516,6 +539,8 @@ def _run_dir(opt, setup=None):
         tail += '_' + STORAGE_LABEL[str(setup['storage']).lower()][1]
     if deposition_text(setup.get('deposition')):
         tail += '_' + DEPOSITION_LABEL[str(setup['deposition']).lower()][1]
+    if setup.get('standing_max'):
+        tail += f"_sl{float(setup['standing_max']):g}"
     tag = str(setup.get('tag') or '').strip()
     if tag:
         tail += '_' + ''.join(ch if ch.isalnum() or ch in '.-' else '-' for ch in tag)
@@ -559,7 +584,7 @@ def _figures(figs, opt, rows, best, base_cfg, say):
                            if O.capex_modes(opt) else f"(+ electricity \\${b['loss_cost']/1e6:,.1f}M)"))
     plt.tight_layout()
     figs.keep('pareto_and_capex', 'Left: capex + O&M opex (cell replacements, cleanings) vs net round-trip efficiency '
-                                  '(charge + discharge) of every feasible design, with the Pareto front. Right: capex '
+                                  '(conversion only) of every feasible design, with the Pareto front. Right: capex '
                                   'breakdown of the optimum and its O&M opex (incl. soft costs).', fig=fig)
     plt.close(fig)
     if ok:
@@ -1085,7 +1110,7 @@ def _summary(results, t0, log):
     _say(log, f"\nbatch done in {(time.perf_counter() - t0) / 3600:.1f} h")
     _say(log, f"{'case':28s} {'objective':>11s} {'capex':>9s} {'RTE':>7s} {'cycle RTE':>10s}  plant / run folder"
               "  (objective: capex + opex, or capex + O&M opex for RTE-target and maximum-RTE cases; "
-              "capex = installed; RTE = charge + discharge, no hold)")
+              "capex = installed; RTE = conversion only, standing loss apart)")
     for r in results:
         b = r.get('best')
         if b:

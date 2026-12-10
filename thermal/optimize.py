@@ -21,14 +21,21 @@ One design = one call of `evaluate(x, base_cfg, opt)`:
                      switches the deposit off on the cells ('bare') or on the whole stick ('none').
   5. metrics         capex = the installed cost (x (1 + soft costs)); opex = cell replacements +
                      bare-area cleanings (O&M, x (1 + soft costs)) + the electricity bought to cover
-                     the energy lost (price x (AC in - net AC out) x cycles), discounted to the start
-                     of operation at economics.discount_rate (each replacement / cleaning at its year,
-                     the electricity as an equal yearly cost; *_nominal = undiscounted); net round-trip
-                     efficiency = (AC out - floor and heat-rejection fans) / AC in over the charge and
-                     the discharge only. The hold (standby: the losses at T_max while the stick is out,
-                     the floor fans and the heater leads' idle drain) is left out of RTE and opex,
-                     because hold times in service are unknown: it is reported on its own as a standby
-                     power (MWh per day of hold), with RTE_hold = the RTE including the design cycle's hold
+                     every loss of the design cycle (price x (AC bought - net AC sold) x cycles, standing
+                     losses included), discounted to the start of operation at economics.discount_rate
+                     (each replacement / cleaning at its year, the electricity as an equal yearly cost;
+                     *_nominal = undiscounted).
+                     Net round-trip efficiency (2026-12-10) = conversion only: (AC out - floor fans
+                     while charging and discharging - heat-rejection fans of the sticks) / (heat taken
+                     by the sticks / eta_in). It covers the heater supply, inverters, cells, the stick's
+                     non-cell area and the parasitic loads. Every insulation loss (charge, hold,
+                     discharge) and every heater-lead loss (Joule heat, heat drawn from the storage,
+                     the fans that reject lead heat), the heater supply's share of them and the floor
+                     fans during the hold are the STANDING LOSS, reported on its own per day
+                     (standing_MWh_day = grid electricity per day, design-cycle average;
+                     standing_pct_day = the heat lost per day / heat stored over the full swing), so
+                     RTE does not depend on hold times or insulation. RTE_hold = net AC / AC bought
+                     with every loss of the design cycle (the old all-in RTE).
 
 Optimized variables (DESIGN_VARS, or opt['design_vars'] from the notebook inputs cell) are reparameterized so every point in the box is a
 valid geometry: powerstick side as a fraction of what fits in the liner, block height as
@@ -39,6 +46,9 @@ Objective (objective.mode):
   'lifetime_cost' (default): minimize lifetime cost = capex + opex (O&M + the lifetime cost of the energy lost),
       with one electricity price for charge and discharge (so efficiency is weighted in $). Optional
       floor RTE >= objective.rte_min.
+  Every mode: optional cap standing_pct_day <= objective.standing_max (% of the stored heat per day; violation
+      'standing'). The RTE-target and max-RTE modes need it: nothing else there limits the insulation and
+      heater-lead losses, which are outside RTE.
   'min_capex': minimize capex + O&M opex (cell replacements, cleanings; field capex_total) subject to net
       RTE >= objective.rte_target (no electricity price
       anywhere in the design: the heater leads are picked along the lead table's capex vs loss range by
@@ -81,7 +91,7 @@ C2K = 273.15
 #   2026-12-07: FOAK and NOAK cells 2J_SS (Sylvia Spruytte's tandem model; thermal/ss_tandem.py)
 #   2026-12-09: RTE and opex without the hold (standby reported on its own); capex = installed cost, opex =
 #               O&M + electricity, discounted (economics.discount_rate); deposition.surfaces switch
-MODEL_REV = '2026-12-09 RTE without hold, capex installed, discounted opex'
+MODEL_REV = '2026-12-10 RTE = conversion only, standing loss apart'
 INFEASIBLE = 1e4
 FAILED = 1e5
 OBJECTIVE_MODES = ('lifetime_cost', 'min_capex', 'max_rte')
@@ -114,7 +124,10 @@ OPT_DEFAULTS = {
     # mode 'min_capex': capex + O&M opex only, net RTE >= rte_target; the batch trims the optimum to RTE in
     # [rte_target, rte_target + rte_tol] at detailed settings (rte_tol 0.001 = 0.1 percentage point).
     # mode 'max_rte': the highest net RTE (a very weak capex weight, MAX_RTE_CAPEX_W); no RTE floor
-    'objective': {'mode': 'lifetime_cost', 'rte_min': 0.0, 'rte_target': None, 'rte_tol': 0.001},
+    # standing_max: cap on the standing loss (insulation + heater leads), % of the stored heat per day (None = no
+    # cap); RTE leaves those losses out, so the min_capex / max_rte modes need it to size insulation and leads
+    'objective': {'mode': 'lifetime_cost', 'rte_min': 0.0, 'rte_target': None, 'rte_tol': 0.001,
+                  'standing_max': None},
     # case overrides: applied after the cost scenario (so they win over it), e.g. {'costs': {'cell_per_cm2': 0.5}}
     'overrides': {},
     # Storage medium (not in the defaults, read with .get, so earlier runs' inputs stay the same):
@@ -1192,8 +1205,8 @@ def evaluate_design(d, base_cfg, opt):
         E_released = 0.5 * (mf['E_released'] + md['E_released'])
         E_charge_heat = (N * E_released + N_h * hs['E_sink']                # heater cells: N_h of them
                          + (L_mid['Q_side'] + L_mid['Q_edge']) * hs['t_charge'] * 3600)
-        # RTE and opex count the charge and the discharge only (charge, then discharge right away); the hold
-        # (standby) is kept apart, because hold times in service are unknown
+        # RTE = conversion only (heater supply, inverters, cells, stick non-cell area, parasitic loads); every
+        # insulation and heater-lead loss is the standing loss, kept apart (hold times in service are unknown)
         t_hold_s = max(t_hold, 0.0) * 3600
         P_hold_heat = tank.loss_fn(T_max_C)                                 # W at T_max, stick out, door closed
         # heater leads (lead table): per lead at this design's current, t_top and block T_max. Joule heat
@@ -1211,22 +1224,30 @@ def evaluate_design(d, base_cfg, opt):
             E_charge_heat += E_lead_drain
             P_lead_drain_idle = le['n'] * ld['drain_idle']
             P_lead_rej_idle = le['n'] * max(ld['Q_rej_idle'], 0.0)
-        E_in = (E_charge_heat + E_lead_joule) / eco['eta_in']
+        ei, w_rej = eco['eta_in'], par['heat_rejection_kWe_per_kWth']
+        E_hold_heat = (P_hold_heat + P_lead_drain_idle) * t_hold_s
+        E_in_all = (E_charge_heat + E_lead_joule + E_hold_heat) / ei       # all AC bought per design cycle
         E_out = N * 0.5 * (E_f_ac + E_d_ac)
         P_floor_fan = tank.loss_peak['P_fan']
         E_floor_fan = P_floor_fan * (hs['t_charge'] + t_dis) * 3600         # while charging and discharging
-        E_rej_fan = par['heat_rejection_kWe_per_kWth'] * (N * 0.5 * (mf['E_rej'] + md['E_rej']) + E_lead_rej)
-        E_net = E_out - E_floor_fan - E_rej_fan
+        E_rej_stick = w_rej * N * 0.5 * (mf['E_rej'] + md['E_rej'])         # fans on the sticks' heat
+        E_rej_lead = w_rej * (E_lead_rej + P_lead_rej_idle * t_hold_s)      # fans on the leads' heat, whole cycle
+        E_floor_hold = P_floor_fan * t_hold_s
+        # RTE: the heat the sticks take (side + edge share off, as the output) bought through the heater supply
+        Q_stick = N * (1 - pf) * 0.5 * (mf['E_rad'] + md['E_rad'])
+        E_in = Q_stick / ei
+        E_net = E_out - E_floor_fan - E_rej_stick
         RTE, RTE_gross = E_net / E_in, E_out / E_in
-        # standby (hold): the heat lost at T_max and the leads' idle drain, put back by the heaters (bought
-        # through eta_in), plus the floor fans and the heat rejection of the idle leads. P_standby = grid
-        # electricity per hour of hold [W]; RTE_hold = the RTE with the design cycle's hold (the definition
-        # used before 2026-12-09)
-        E_hold_heat = (P_hold_heat + P_lead_drain_idle) * t_hold_s
-        E_hold_par = (P_floor_fan + par['heat_rejection_kWe_per_kWth'] * P_lead_rej_idle) * t_hold_s
-        P_standby = ((P_hold_heat + P_lead_drain_idle) / eco['eta_in'] + P_floor_fan
-                     + par['heat_rejection_kWe_per_kWth'] * P_lead_rej_idle)
-        RTE_hold = (E_net - E_hold_par) / (E_in + E_hold_heat / eco['eta_in'])
+        # standing loss per design cycle: heat lost through the insulation and the leads (Joule heat included),
+        # bought through the heater supply, + the fans on the leads' heat + the floor fans during the hold
+        Q_standing = E_in_all * ei - Q_stick
+        E_standing = E_in_all - E_in + E_rej_lead + E_floor_hold
+        days = cycle_hr / 24.0
+        E_net_all = E_net - E_rej_lead - E_floor_hold
+        RTE_hold = E_net_all / E_in_all                                     # every loss of the design cycle
+        # hold rate (standby): grid electricity per hour of hold [W] at T_max, stick out, leads idle
+        E_hold_par = (P_floor_fan + w_rej * P_lead_rej_idle) * t_hold_s
+        P_standby = (P_hold_heat + P_lead_drain_idle) / ei + P_floor_fan + w_rej * P_lead_rej_idle
         # average cell efficiency = DC / heat absorbed by the active cells, life average; the
         # absorbed heat is scaled to the plant like the output (side + edge share)
         E_abs = mf['E_cell'] + md['E_cell']
@@ -1235,6 +1256,10 @@ def evaluate_design(d, base_cfg, opt):
         rte_min = rte_floor(opt)                  # rte_target (min_capex) or rte_min
         if RTE < rte_min:
             viol['rte'] = 1 - RTE / rte_min
+        standing_pct_day = Q_standing / days / hz.E_th * 100
+        s_max = (opt.get('objective') or {}).get('standing_max')
+        if s_max and standing_pct_day > float(s_max):
+            viol['standing'] = standing_pct_day / float(s_max) - 1
         # capex
         ps = m.powerstick
         A_cell_cm2 = 4 * ps.width * m.L * (1 - ps.f_bare) * 1e4
@@ -1301,8 +1326,10 @@ def evaluate_design(d, base_cfg, opt):
         opex_om = (rep_cost * sum(pv(k * per_yr(d_rep)) for k in range(1, n_rep + 1))
                    + clean_cost * sum(pv(k * per_yr(d_cln)) for k in clean_ks))
         capex_total = capex0 + opex_om
-        loss_yr = eco['elec_price'] * (E_in - E_net) / 3.6e9 * eco['cycles_per_year']   # $ per year
+        # electricity: the whole design cycle's loss (conversion + standing), $ per year
+        loss_yr = eco['elec_price'] * (E_in_all - E_net_all) / 3.6e9 * eco['cycles_per_year']
         loss_cost, loss_cost_nom = loss_yr * annuity, loss_yr * Y
+        f_std = E_standing / (E_in_all - E_net_all) if E_in_all > E_net_all else 0.0   # standing share
 
         MWh = 1 / 3.6e9
         out.update(
@@ -1311,16 +1338,27 @@ def evaluate_design(d, base_cfg, opt):
             capex=capex0, opex=opex_om + loss_cost, opex_om=opex_om, opex_elec=loss_cost,
             opex_om_nominal=opex_om_nom, opex_elec_nominal=loss_cost_nom, discount_rate=r_disc,
             deposition_surfaces=surf,
-            E_lost_life_MWh=(E_in - E_net) * MWh * cyc_life, rte_floor=rte_min, objective_mode=objective_mode(opt),
+            opex_elec_standing=loss_cost * f_std, opex_elec_conversion=loss_cost * (1 - f_std),
+            E_lost_life_MWh=(E_in_all - E_net_all) * MWh * cyc_life, rte_floor=rte_min, objective_mode=objective_mode(opt),
             capex_total=capex_total, capex0=capex0, capex_lines=lines,
             rep_cost=rep_cost, n_rep=n_rep, rep_interval_yr=per_yr(d_rep), n_clean=n_clean,
             clean_interval_yr=per_yr(d_cln), clean_cost=clean_cost, D_cell_end=D_c, D_bare_end=D_b,
             RTE=RTE, RTE_gross=RTE_gross, eta_cell=eta_cell, RTE_frac_cell=RTE / eta_cell, RTE_hold=RTE_hold,
             P_standby_kW=P_standby / 1e3, E_standby_MWh_day=P_standby * 86400 / 3.6e9,
             standby_pct_day=P_standby * 86400 / E_net * 100 if E_net > 0 else np.nan,
+            standing_MWh_day=E_standing / days * MWh, standing_pct_day=standing_pct_day,
+            standing_max=float(s_max) if s_max else None, E_standing_MWh=E_standing * MWh,
+            Q_standing_MWh=Q_standing * MWh, Q_stick_MWh=Q_stick * MWh,
+            E_in_all_MWh=E_in_all * MWh, E_net_all_MWh=E_net_all * MWh,
+            standing_parts_MWh=dict(
+                insulation=(Q_standing - E_lead_joule - E_lead_drain - P_lead_drain_idle * t_hold_s) * MWh,
+                leads=(E_lead_joule + E_lead_drain + P_lead_drain_idle * t_hold_s) * MWh,
+                heater_supply=(E_in_all - E_in) * (1 - ei) * MWh,
+                fans=(E_rej_lead + E_floor_hold) * MWh),
             E_cell_abs_MWh=E_cell_abs * MWh, E_dc_MWh=E_out / eo * MWh, E_out_MWh=E_out * MWh, E_net_MWh=E_net * MWh, E_in_MWh=E_in * MWh,
             E_hold_MWh=(E_hold_heat / eco['eta_in'] + E_hold_par) * MWh, E_floor_fan_MWh=E_floor_fan * MWh,
-            E_rej_fan_MWh=E_rej_fan * MWh, P_floor_fan_kW=P_floor_fan / 1e3,
+            E_rej_fan_MWh=E_rej_stick * MWh, E_rej_lead_MWh=E_rej_lead * MWh, E_floor_hold_MWh=E_floor_hold * MWh,
+            P_floor_fan_kW=P_floor_fan / 1e3,
             N_ps=N, N_h=N_h, D_hot=hz.D_hot, D_tank=geo.D_tank, H_tank=geo.H_tank,
             energy_mismatch=hz.energy_mismatch, dep_nm_per_cycle=dep_nm,
             E_stick_fresh_kWh=st_f.E_stick_e / 3.6e6, E_stick_deg_kWh=st_d.E_stick_e / 3.6e6,
@@ -1777,9 +1815,14 @@ def summary(res):
           if 'T_floor_col_C' in res else []),
         f"Cycle: charge {res['t_charge_hr']:.1f} h, hold {res['t_hold_hr']:.1f} h, discharge {res['t_discharge_hr']:.1f} h clean / "
         f"{res['t_discharge_deg_hr']:.1f} h at 2x life-mean wear; energy vs target {res['energy_mismatch']*100:+.1f}% (clean); "
-        f"heat loss at T_max {res['loss_pct_day']:.2f} %/day of the stored heat"
-        + (f"; standby {res['E_standby_MWh_day']:,.1f} MWh/day of grid electricity ({res['standby_pct_day']:.2f}% of "
-           f"the net output per day of hold)" if 'E_standby_MWh_day' in res else ''),
+        f"insulation heat loss {res['loss_pct_day']:.2f} %/day of the stored heat (cycle average)"
+        + (f"; standby {res['E_standby_MWh_day']:,.1f} MWh/day of grid electricity during a hold"
+           if 'E_standby_MWh_day' in res else ''),
+        *([f"Standing loss (insulation + heater leads, design-cycle average): {res['standing_pct_day']:.2f} %/day of "
+           f"the stored heat, {res['standing_MWh_day']:,.1f} MWh/day of grid electricity ("
+           + ', '.join(f"{k.replace('_', ' ')} {v:,.0f}" for k, v in res['standing_parts_MWh'].items())
+           + " MWh per cycle)" + (f"; cap {res['standing_max']:.2f} %/day" if res.get('standing_max') else '')]
+          if 'standing_pct_day' in res else []),
         f"Per stick: {res['E_stick_fresh_kWh']:,.0f} kWh clean, {0.5*(res['E_stick_fresh_kWh']+res['E_stick_deg_kWh']):,.0f} kWh "
         f"life average ({res['E_stick_deg_kWh']:,.0f} kWh at D_cell {res['D_cell_end']:.3f} / D_bare "
         f"{res['D_bare_end']:.3f} = 2x life-mean wear); deposition {res['dep_nm_per_cycle']*1e3:.2f} pm/cycle"
@@ -1789,11 +1832,14 @@ def summary(res):
         f"Flux (clean): {ff.get('frac_above', 0)*100:.0f}% of stick-in time above target, {ff.get('frac_band', 0)*100:.0f}% at "
         f"target, {ff.get('frac_below', 0)*100:.0f}% below; std {ff.get('flux_std', 0):.2f} W/cm2, rms about target "
         f"{ff.get('flux_rms_dev', 0):.2f}, max {ff.get('flux_max', 0):.1f}, end {ff.get('flux_end', 0):.1f}",
-        f"Per cycle (charge + discharge, no hold): out {res['E_out_MWh']:,.0f} MWh AC - fans {res['E_floor_fan_MWh']:,.1f} "
-        f"floor / {res['E_rej_fan_MWh']:,.1f} heat rejection = {res['E_net_MWh']:,.0f} MWh net; in {res['E_in_MWh']:,.0f} MWh; "
-        f"the design cycle's hold adds {res['E_hold_MWh']:,.0f} MWh",
-        f"Round trip (charge + discharge): {res['RTE']*100:.2f}% net ({res['RTE_gross']*100:.1f}% before parasitic loads)"
-        + (f"; {res['RTE_hold']*100:.2f}% with the design cycle's {res['t_hold_hr']:.0f} h hold" if 'RTE_hold' in res else ''),
+        f"Per cycle: out {res['E_out_MWh']:,.0f} MWh AC - fans {res['E_floor_fan_MWh']:,.1f} "
+        f"floor (charge + discharge) / {res['E_rej_fan_MWh']:,.1f} heat rejection (sticks) = {res['E_net_MWh']:,.0f} MWh net; "
+        f"in {res['E_in_MWh']:,.0f} MWh for the heat the sticks take"
+        + (f"; all AC bought {res['E_in_all_MWh']:,.0f} MWh, net {res['E_net_all_MWh']:,.0f} MWh" if 'E_in_all_MWh' in res else ''),
+        f"Round trip (conversion: heater supply, inverters, cells, stick, parasitic loads): {res['RTE']*100:.2f}% net "
+        f"({res['RTE_gross']*100:.1f}% before parasitic loads)"
+        + (f"; {res['RTE_hold']*100:.2f}% with every loss of the design cycle ({res['t_hold_hr']:.0f} h hold)"
+           if 'RTE_hold' in res else ''),
         f"Capex ${res['capex0']/1e6:.1f}M initial (incl. soft costs): " + ', '.join(
             f"{k.split(' (')[0]} ${v/1e6:.1f}M" for k, v in res['capex_lines'].items())
         + f"; inverters {res['inverter_kW']/1e3:.1f} MW, interconnect {res['interconnect_kW']/1e3:.1f} MW "

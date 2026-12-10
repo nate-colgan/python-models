@@ -439,16 +439,16 @@ def sec_heater_leads(doc, ctx):
                  'design\'s charge time; t_off = cycle time - t_ch. The Joule heat E_J is electricity we pay for; '
                  'the heat drained from storage, E_drain, has to be put back by the heaters; the rejected heat E_rej '
                  'is a load on the dry coolers.')
-    doc.p("These enter the per-cycle energy accounting of section 9.4, which defines the other terms. E_drain and "
-          "E_J add to the AC electricity bought for charging, E_AC,in (both pass through the charging efficiency "
-          "eta_in). The leads' rejected heat, E_rej,lead, adds to the fan and pump power taken off the AC output, "
-          "E_AC,net:")
-    doc.eq(r'E_{AC,in} = \frac{N(E_{rel} + E_{sink,ch}) + (Q_{side}+Q_{edge})\,t_{ch}'
-           r' + E_{drain} + E_J}{\eta_{in}},\qquad E_{AC,net} = E_{AC,out} - P_{fan}\,(t_{ch} + t_{dis}) - c_{rej}\,'
-           r'(N\,\overline{E_{rej}} + E_{rej,lead})')
-    doc.p("Here the leads' idle drain and rejected heat count over the discharge only (t_off = t_dis). Over the "
-          "hold they are part of the standby loss, P_drain,idle and P_rej,idle in section 9.4, not of the RTE. The "
-          "lead table itself is still built weighting the idle state by cycle - charge_hr hours.")
+    doc.p("These enter the per-cycle energy accounting of section 9.4, which defines the other terms. Since "
+          "2026-12-10 every lead loss is part of the standing loss, not of the RTE: E_drain and E_J add to the AC "
+          "electricity bought over the design cycle, E_AC,all (both through the charging efficiency eta_in), and "
+          "the fans on the leads' rejected heat, c_rej E_rej,lead, to the standing loss:")
+    doc.eq(r'E_{AC,all} \ni \frac{E_{drain} + E_J + P_{drain,idle}\,t_{hold}}{\eta_{in}},\qquad '
+           r'E_{stand} \ni c_{rej}\,(E_{rej,lead} + P_{rej,idle}\,t_{hold})')
+    doc.p("Here E_drain and E_rej,lead cover the charge and the discharge (t_off = t_dis); the hold adds the idle "
+          "terms. So in the RTE-target and maximum-RTE modes the leads count only through the standing-loss cap "
+          "(objective.standing_max) and their capex; in the lifetime_cost mode their losses are in the electricity "
+          "opex. The lead table itself is still built weighting the idle state by cycle - charge_hr hours.")
     doc.p("The other places the leads show up:")
     doc.bl([
         "Capex: a 'heater leads' line = n x (lead material + joints), times (1 + soft costs) like the other lines. "
@@ -461,7 +461,7 @@ def sec_heater_leads(doc, ctx):
         "Outputs: leads (the per-lead table values), and E_lead_joule_MWh, E_lead_drain_MWh and E_lead_lost_MWh "
         "per cycle.",
         "Full-cycle ledger: a group 'heater leads' with the Joule heat and the net heat drawn from the storage. "
-        "The heat-rejection fan line includes the leads.",
+        "A separate heat-rejection fan line for the leads. All of them are marked as standing loss.",
     ])
     doc.p("Without a lead table (leads.table = None), none of this is applied and the element runs up through the "
           "roof insulation, as before the lead model existed.")

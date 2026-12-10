@@ -149,18 +149,22 @@ def sec_optimizer(doc, opt):
         [("Opex: ", {'bold': True}),
          ("the costs over the plant's life. O&M opex: the cell replacements and bare-area cleanings (section 9.4), "
           "with soft costs. Electricity opex: the electricity bought to cover the energy lost, (AC bought - net AC "
-          "sold) per cycle x cycles over the life, at one price for buying and selling (the plant's net electricity "
-          "bill). Opex is a present value at the start of operation, at the real discount rate "
+          "sold) per cycle x cycles over the life, standing losses of the design cycle included, at one price for "
+          "buying and selling (the plant's net electricity bill). Opex is a present value at the start of operation, at the real discount rate "
           "economics.discount_rate: each replacement and cleaning at the year it happens, the electricity as an "
           "equal cost at the end of every year. A dollar spent in year 20 counts for less than one spent on "
           "building the plant.", {})],
         [("Net RTE: ", {'bold': True}),
-         ("net AC sold / AC bought over the charge and the discharge only, as if the discharge followed the charge "
-          "straight away. The hold between them is left out because hold times in service aren't known.", {})],
-        [("Standby loss: ", {'bold': True}),
-         ("the hold's cost on its own: the grid electricity per day of hold (heat lost at T_max, made up by the "
-          "heaters, plus the floor fans and the heater leads' idle drain). The RTE with the design cycle's hold is "
-          "also reported (RTE_hold, the definition used before 2026-12-09).", {})],
+         ("conversion only: net AC sold / the AC that buys the heat the powersticks take. It covers the heater "
+          "supply, the inverters, the cells, the heat the stick absorbs off its cells (bare and inactive area) and "
+          "the parasitic loads (floor fans while charging and discharging, heat rejection of the sticks). No "
+          "insulation or heater-lead loss is in it, so it doesn't depend on how long the block waits hot.", {})],
+        [("Standing loss: ", {'bold': True}),
+         ("every insulation loss (charge, hold and discharge) and every heater-lead loss (Joule heat, heat drawn "
+          "from the storage, the fans that reject the leads' heat), with the heater supply's loss on them and the "
+          "floor fans during the hold. Reported per day over the design cycle: as % of the heat stored over the "
+          "full swing, and as MWh of grid electricity. The RTE with every loss of the design cycle is also "
+          "reported (RTE_hold, the definition used before 2026-12-09).", {})],
     ])
     doc.p("There are three objective modes (objective.mode). Since 2026-12-03 the first one is the main one:")
     doc.bl([
@@ -201,9 +205,11 @@ def sec_optimizer(doc, opt):
           f"Y = {ec['lifetime_yr']:.0f} years and r = {_r:g} ({_r * 100:g}% real; with it $1 a year for "
           f"{ec['lifetime_yr']:.0f} years is worth ${((1 - (1 + _r) ** -ec['lifetime_yr']) / _r if _r else ec['lifetime_yr']):.1f} "
           "today). In lifetime_cost mode p_e = ${ec['elec_price']:.0f}/MWh is the "
-          "electricity price, E_AC,in the electricity bought per cycle (charge and discharge, no hold) and E_AC,net "
-          "the electricity sold per cycle net of fans, both with the cells at their life-average wear. The hold "
-          "isn't priced: its standby loss is reported per day of hold. In the code, capex_total = capex + O&M "
+          "electricity price, and E_AC,in - E_AC,net is every loss of the design cycle, standing losses included "
+          "(E_AC,all - E_AC,net,all in section 9.4), with the cells at their life-average wear. The other modes "
+          "don't price electricity; there an optional cap objective.standing_max "
+          f"({ob.get('standing_max')}) on the standing loss [%/day] keeps the insulation and the heater leads in "
+          "check, since the RTE doesn't see them. In the code, capex_total = capex + O&M "
           "opex (the min_capex objective) and lifetime_cost = capex + opex. lifetime_cost mode can also take an "
           f"RTE floor, objective.rte_min ({ob.get('rte_min', 0)}; 0 = none).")
     doc.p("The search method (section 9.7) needs one number per design, f. Feasible designs score their objective; "
@@ -295,26 +301,42 @@ def sec_optimizer(doc, opt):
           "during a discharge (into the stick, plus roof and floor losses while the stick is in), averaged over "
           "clean and worn cells. E_sink,ch is the roof and floor loss of one cell during its charge. Q_side and "
           "Q_edge are the plant's side and edge losses at the mid temperature. The charge and the discharge are "
-          "counted as if one followed the other straight away; the hold comes after:")
-    doc.eq(r'E_{AC,in} = \frac{N\,(E_{rel} + E_{sink,ch}) + (Q_{side}+Q_{edge})\,t_{ch} + E_{drain} + E_J}{\eta_{in}}',
+          "counted as if one followed the other straight away, then the hold t_hold = t_cycle - t_ch - t_dis. "
+          "The AC bought over the whole design cycle is")
+    doc.eq(r'E_{AC,all} = \frac{N\,(E_{rel} + E_{sink,ch}) + (Q_{side}+Q_{edge})\,t_{ch} + E_{drain} + E_J + '
+           r'(Q_{loss}(T_{max}) + P_{drain,idle})\,t_{hold}}{\eta_{in}}',
            where='E_J, E_drain: Joule heat in the heater leads while charging, and the net heat the leads draw from '
-                 'the storage while charging and during the discharge (section 4.8; zero when no lead table is used).')
+                 'the storage while charging and during the discharge (section 4.8; zero when no lead table is used); '
+                 'Q_loss(T_max), P_drain,idle: every insulation loss path at T_max and the idle leads\' drain during '
+                 'the hold.')
+    doc.p("The RTE counts only the conversion: the heat the sticks take, Q_stick (their life-average absorbed "
+          "heat, less the side and edge share pi_se, as the output), bought through the heater supply, against "
+          "the net AC out:")
+    doc.eq(r'E_{AC,in} = \frac{Q_{stick}}{\eta_{in}},\qquad Q_{stick} = N\,(1-\pi_{se})\,'
+           r'\frac{E_{rad,clean} + E_{rad,worn}}{2}')
     doc.eq(r'E_{AC,out} = N\,\eta_{out}\,(1-\pi_{se})\,\frac{E_{e,clean} + E_{e,worn}}{2},\qquad '
-           r'E_{AC,net} = E_{AC,out} - P_{floor\,fan}\,(t_{ch} + t_{dis}) - c_{rej}\,(N\,\overline{E_{rej}} + E_{rej,lead})')
+           r'E_{AC,net} = E_{AC,out} - P_{floor\,fan}\,(t_{ch} + t_{dis}) - c_{rej}\,N\,\overline{E_{rej}}')
     doc.eq(r'\mathrm{RTE_{net}} = E_{AC,net}/E_{AC,in}')
-    doc.p("The hold (standby): with the sticks pulled out the block loses Q_loss(T_max) through every path, the "
-          "idle heater leads drain P_drain,idle from the storage and reject P_rej,idle, and the floor fans keep "
-          "running. The heaters put the heat back. Per hour of hold this costs the grid")
-    doc.eq(r'P_{standby} = \frac{Q_{loss}(T_{max}) + P_{drain,idle}}{\eta_{in}} + P_{floor\,fan} + c_{rej}\,P_{rej,idle}',
-           where='reported as MWh per day of hold, and as a % of E_AC,net per day of hold.')
-    doc.p("With the design cycle's hold t_hold = t_cycle - t_ch - t_dis, the round trip including the hold is")
-    doc.eq(r'\mathrm{RTE_{hold}} = \frac{E_{AC,net} - (P_{floor\,fan} + c_{rej}P_{rej,idle})\,t_{hold}}'
-           r'{E_{AC,in} + (Q_{loss}(T_{max}) + P_{drain,idle})\,t_{hold}/\eta_{in}}')
+    doc.p("Everything else is the standing loss: the heat lost through the insulation and the heater leads, "
+          "bought through the heater supply, plus the fans that reject the leads' heat and the floor fans during "
+          "the hold. Per design cycle, in grid electricity, and as a share of the heat stored over the full swing "
+          "E_th:")
+    doc.eq(r'E_{stand} = E_{AC,all} - E_{AC,in} + c_{rej}\,(E_{rej,lead} + P_{rej,idle}\,t_{hold}) + '
+           r'P_{floor\,fan}\,t_{hold}')
+    doc.eq(r'\mathrm{standing\ loss} = \frac{E_{stand}}{t_{cycle}/24\,h}\;[\mathrm{MWh/day}],\qquad '
+           r'\frac{(\eta_{in}E_{AC,all} - Q_{stick})\,/\,(t_{cycle}/24\,h)}{E_{th}}\;[\%/\mathrm{day}]',
+           where='a design-cycle average. It splits into insulation, heater leads, heater supply and fans in the '
+                 'reports.')
+    doc.p("The losses close: E_AC,all - E_AC,net,all = (E_AC,in - E_AC,net) + E_stand, with E_AC,net,all = "
+          "E_AC,net - the standing fans. The round trip with every loss of the design cycle, and the grid power "
+          "per hour of hold (sticks out, leads idle, block at T_max), are also reported:")
+    doc.eq(r'\mathrm{RTE_{hold}} = E_{AC,net,all}/E_{AC,all},\qquad P_{standby} = \frac{Q_{loss}(T_{max}) + '
+           r'P_{drain,idle}}{\eta_{in}} + P_{floor\,fan} + c_{rej}\,P_{rej,idle}')
     doc.p(f"eta_in = {ec['eta_in']} and eta_out = {ec['eta_out']} are the heater supply and inverter efficiencies "
           "(the cost scenario sets them). pi_se is the fraction of the stick's energy lost to side and edge losses "
           f"(tank.stick_correction). c_rej = {opt['parasitics']['heat_rejection_kWe_per_kWth']} kWe per kWth is the "
-          "power the dry coolers use per unit of heat the sticks reject. The floor fans run the whole cycle: their "
-          "charge and discharge share is in E_AC,net, their hold share in the standby. The "
+          "power the dry coolers use per unit of heat rejected. The floor fans run the whole cycle: their charge "
+          "and discharge share is a parasitic load in the RTE, their hold share in the standing loss. The "
           "charge buys back the heat the discharge released (a steady cycle), not a uniform T_min -> T_max swing, "
           "because the stick comes out when the block's average temperature reaches T_min while the temperature "
           "field is still uneven.")
@@ -587,9 +609,13 @@ def sec_cycle(doc, cy, top, opt):
         ('Heater', f"{cy.hm.heater.max_power / 1e3:,.0f} kW, cavity {np.pi * cy.hm.r_in / 2 * 1e3:.0f} mm square"),
         ('Plant', f"{cy.N} sticks + {getattr(cy, 'N_h', cy.N)} heaters ({getattr(cy, 'layout', 'checkerboard')}), tank {cy.tank.geo.D_tank:.1f} x {cy.tank.geo.H_tank:.1f} m"),
         ('Cycle', f"charge {cy.t_charge_hr:.1f} h, hold {cy.t_hold_hr:.1f} h, discharge {cy.t_discharge_hr:.1f} h"),
-        ('Net round trip (clean cells, charge + discharge)', f"{cy.RTE * 100:.1f}%"),
-        ('Standby (hold)', f"{cy.P_standby * 86400 * J_MWh:,.1f} MWh of grid electricity per day of hold; with this "
-                           f"cycle's {cy.t_hold_hr:.0f} h hold the round trip is {cy.RTE_hold * 100:.1f}%"),
+        ('Net round trip (clean cells, conversion only)', f"{cy.RTE * 100:.1f}%"),
+        ('Standing loss (insulation + heater leads)', f"{cy.standing_pct_day:.2f} %/day of the stored heat, "
+                                                      f"{cy.standing_day * J_MWh:,.1f} MWh/day of grid electricity "
+                                                      f"(cycle average; {cy.P_standby * 86400 * J_MWh:,.1f} MWh/day "
+                                                      f"during the hold); with every loss of this cycle "
+                                                      f"({cy.t_hold_hr:.0f} h hold) the round trip is "
+                                                      f"{cy.RTE_hold * 100:.1f}%"),
     ])
     fig, _ = plot_layout(cy)
     doc.fig(fig, 'Example design to scale. Plan view (left): sticks (blue) in square cavities, each inside its liner '
@@ -604,11 +630,14 @@ def sec_cycle(doc, cy, top, opt):
                  'discharge, the cell flux and the shade position.', name='Figure 8.2')
     fig, _ = plot_losses(cy)
     doc.fig(fig, 'Where the electricity bought in one cycle goes, as a percentage of the AC (grid) electricity '
-                 'bought. The whole cycle, hold included; the net RTE above leaves the hold rows out.',
+                 'bought, over the whole cycle. Rows marked * are the standing loss (insulation, heater leads), '
+                 'outside the net RTE.',
             name='Figure 8.3')
+    from .cycle import is_standing
     rows, last = [], None
     for g, lab, v in cy.ledger:
-        rows.append([g if g != last else '', lab, f"{v * J_MWh:,.1f}", f"{v / cy.AC_in * 100:.1f}%"])
+        rows.append([g if g != last else '', ('* ' if is_standing(g, lab) else '') + lab, f"{v * J_MWh:,.1f}",
+                     f"{v / cy.AC_in * 100:.1f}%"])
         last = g
     doc.table(['group', 'item', 'MWh / cycle', '% of AC in'], rows, widths=[1.6, 3.2, 1.1, 1.1])
     doc.h2('8.1 Ledger definitions')
@@ -624,9 +653,9 @@ def sec_cycle(doc, cy, top, opt):
         'whole charge time, because the block warms roughly steadily from one to the other.',
         'Insulation, hold: every loss path with the block at T_max for the whole hold. The heaters make this up, '
         'so the block stays at T_max. During the hold the sticks are pulled out and the door is closed. We don\'t '
-        'model the loss through the door. The hold rows (these, the heater supply loss on them, the floor fans '
-        'during the hold and the idle leads during the hold) are the standby: they are in the ledger but not in '
-        'the net RTE (section 9.4).',
+        'model the loss through the door. Every insulation and heater-lead row (charge, hold and discharge), '
+        'the heater supply loss on them, the fans on the leads\' heat and the floor fans during the hold are the '
+        'standing loss (marked *): in the ledger but not in the net RTE (section 9.4).',
         'Insulation, discharge: the roof and floor losses (the loss sink in the discharge run) plus the side and '
         'edge losses. The side and edge heat is taken out of the heat the sticks would otherwise absorb, since it '
         'leaves the same block.',
@@ -691,11 +720,15 @@ def sec_overview(doc, ctx):
     doc.bl([
         [("Capex, opex and RTE (8, 9.1, 9.4; 2026-12-09). ", {'bold': True}),
          ("Capex is now the installed cost only. Opex is reported on its own: cell replacements and cleanings "
-          "(O&M) plus, at an electricity price, the electricity bought to cover the energy lost. Net RTE counts the "
-          "charge and the discharge only. The hold is reported on its own as a standby loss per day of hold, and "
-          "as the RTE with the design cycle's hold (the old definition, about 1.5-2 points lower on a weekly "
-          "cycle). The RTE-target mode minimizes capex + O&M opex. Opex is discounted to a present value "
-          "(economics.discount_rate, 7% real by default).", {})],
+          "(O&M) plus, at an electricity price, the electricity bought to cover the energy lost. The RTE-target "
+          "mode minimizes capex + O&M opex. Opex is discounted to a present value (economics.discount_rate, 7% "
+          "real by default).", {})],
+        [("RTE = conversion only, standing loss apart (8, 9.1, 9.4; 2026-12-10). ", {'bold': True}),
+         ("Net RTE counts the heater supply, inverters, cells, the stick's non-cell area and the parasitic loads. "
+          "Every insulation and heater-lead loss is the standing loss, reported per day (% of the stored heat, MWh "
+          "of grid electricity) and capped by objective.standing_max (batch case key standing_max). On the "
+          "2026-12-08 NOAK $25 design: 42.4% vs 40.7% (charge + discharge, 2026-12-09) and 39.1% with every loss "
+          "of the weekly cycle (the old definition).", {})],
         [("Deposition switch (4.7, 9.4). ", {'bold': True}),
          ("deposition.surfaces (batch case key deposition) turns the carbon deposit off on the cells only, or on "
           "the whole stick.", {})],
@@ -738,9 +771,12 @@ def sec_overview(doc, ctx):
     ])
     doc.h2('1.5 Terms used in this document')
     doc.table(['term', 'meaning'], [
-        ['RTE (net)', "round-trip efficiency: electricity sold per cycle, after the plant's own fans, divided by "
-                      "electricity bought per cycle, over the charge and the discharge only (no hold)"],
-        ['RTE_hold', "the net RTE including the design cycle's hold (heat lost while the block waits hot)"],
+        ['RTE (net)', "round-trip efficiency, conversion only: electricity sold per cycle after the plant's own "
+                      "fans, divided by the electricity that buys the heat the sticks take (no insulation or "
+                      "heater-lead loss)"],
+        ['standing loss', 'every insulation and heater-lead loss (with the heater supply and fan power they cost), '
+                          'per day: % of the stored heat and MWh of grid electricity, design-cycle average'],
+        ['RTE_hold', "the net RTE with every loss of the design cycle, standing losses included"],
         ['standby loss', 'grid electricity per day of hold: heat lost at T_max made up by the heaters, floor fans, '
                          'idle heater leads'],
         ['TPV, powerstick', 'thermophotovoltaic: PV cells that convert the infrared light from a hot surface. A '
