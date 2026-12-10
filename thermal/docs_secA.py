@@ -2,8 +2,8 @@
 conduction (4.1), powerstick and cells (4.5), material properties (7) and the matching
 alternative options (appendix A).
 
-Numbers are computed live from the YAML / code where practical (a geometry-only build of the
-YAML base case, property functions evaluated on grids) and file:line references are found by
+Numbers are computed live from the input file / code where practical (a geometry-only build of the
+example case, property functions evaluated on grids) and file:line references are found by
 searching the source, so the text follows the code. Each sec_* function returns rows
 [area, setting, value, where] for the numerical-settings summary (section 10).
 """
@@ -65,7 +65,7 @@ def _f(x, nd=3):
 
 
 def _cache(ctx):
-    """Geometry-only build of the YAML base case + its heater cell (cached in ctx)."""
+    """Geometry-only build of the example case + its heater cell (cached in ctx)."""
     if '_secA' in ctx:
         return ctx['_secA']
     from .build import build_tinless, build_heater
@@ -138,7 +138,7 @@ def sec_inputs_geometry(doc, ctx):
 
     # ---------------------------------------------------------------- 2
     doc.h1('2. Inputs')
-    doc.p("All model inputs come from one YAML file (a plain-text settings file), ",
+    doc.p("All model inputs come from one input file (a plain-text settings file in YAML format), ",
           (ctx['yaml_path'], {'mono': True}), ". ",
           ("build.load_config", {'mono': True}), f" ({ref('build.py', 'def load_config')}) reads it. It tries the "
           "UTF-8 text encoding first, then cp1252, then latin-1, because the notebook cell that writes the file "
@@ -148,9 +148,9 @@ def sec_inputs_geometry(doc, ctx):
           f"({ref('build.py', 'def _apply_overrides')}). They are applied to a copy, so the original settings are "
           f"never changed. The optimizer overwrites some keys for every design it tries "
           f"({ref('optimize.py', 'def design_cfg')}; section 9). Those keys are flagged in the table below. Their "
-          "YAML values only matter when the model is run on its own from the notebook.")
-    doc.h2('2.1 YAML inputs')
-    doc.p("Every individual setting in the YAML is listed below with its value and the comment from the file. "
+          "input-file values only matter when the model is run on its own from the notebook.")
+    doc.h2('2.1 Input file')
+    doc.p("Every individual setting in the input file is listed below with its value and the comment from the file. "
           "Temperatures in the storage, powerstick and heater groups are in K; tank temperatures are in C. "
           "Lengths are in m.")
     yaml_table(doc, ctx['yaml_path'])
@@ -181,20 +181,21 @@ def sec_inputs_geometry(doc, ctx):
         ['radiation.vf_method, vf_rays', 'unused here', 'Only for the cavity without shades or with the porous '
          'shade. The vane view factors (the fraction of radiation leaving one surface that reaches another) use '
          'vane_rays.', ref('build.py', "n_rays = int(rad_cfg.get('vf_rays'")],
-        ['emissivity_tables[0].range', 'ignored', "The YAML reads 'end_time-1' as text. Only the first table is "
+        ['emissivity_tables[0].range', 'ignored', "The input file reads 'end_time-1' as text. Only the first table is "
          "used, so tables that change with time are not supported.", ref('build.py', "raw_emis = cfg['emissivity_tables']")],
         ['print_outputs_bool', 'unused', 'Read only by the older tin-loop model (simulation.py).', 'simulation.py'],
-        ['powerstick.cooling_temp', 'partly used', 'Only sets the default bottom-cap temperature. It does not enter '
-         'the cell efficiency or the stick emission (section 4.5).', ref('build.py', 'T_cap=float(T_ps if T_cap')],
+        ['powerstick.cooling_temp', 'partly used', 'Sets the cell side of the deposition gas-film temperature (section 4.7) and, plus powerstick.bare_temp_rise (25 K), the default bottom-cap temperature. It does not enter the cell efficiency (the 2J_SS cells use '
+         'their own 25 C sink; the fit has no cell temperature) or the stick emission (section 4.5).',
+         ref('build.py', 'dep_kwargs = dict(T_ps=T_ps')],
         ['heater.charge_hr', 'notebook only', 'Read by the cycle cell of the model notebook. The optimizer has its '
          'own charge_hr (section 9).', 'notebook'],
         ['tank.block_axial_losses', 'discharge only', 'Turns the roof and floor heat losses on or off in the '
          'discharge only. The charge always includes them.', ref('sizing.py', "t_cfg.get('block_axial_losses'")],
     ]
     doc.table(['key', 'status', 'why', 'where'], unused, widths=[1.7, 0.8, 3.3, 1.3], size=8)
-    doc.h3('YAML comments that disagree with the code')
+    doc.h3('input-file comments that disagree with the code')
     end_h = float(cfg['end_time']) / 3600
-    doc.table(['key', 'YAML comment says', 'code does', 'where'], [
+    doc.table(['key', 'input-file comment says', 'code does', 'where'], [
         ['end_time', '"(50 hr discharge)"', f"{cfg['end_time']} s = {end_h:.1f} h. The run normally stops "
          "earlier, at the T_min cutoff (when the block's average temperature falls to T_min). The optimizer uses "
          "max(end_time, 4 x duration).", ref('optimize.py', "cfg['end_time'] = max(")],
@@ -207,13 +208,13 @@ def sec_inputs_geometry(doc, ctx):
          'electric output.', ref('build.py', 'E_req = avg_flux')],
         ['emissivity_tables.range', '"time-varying tables"', 'Ignored (see above).', ref('build.py', "raw_emis = cfg['emissivity_tables']")],
     ], widths=[1.2, 1.7, 3.0, 1.2], size=8)
-    doc.review(f"The YAML comments for end_time (says 50 h, is {end_h:.1f} h) and dt_long (the code uses it when "
+    doc.review(f"The input-file comments for end_time (says 50 h, is {end_h:.1f} h) and dt_long (the code uses it when "
                "the shades are fully open, not when they are clamped closed) disagree with the code, and several "
                "keys are unused or ignored (table in 2.2). We're confident of this. It doesn't change results, but "
                f"it misleads users ({ref('tinless.py', 'if t < dt_short_duration:')}).")
     doc.h2('2.3 Defaults used when a key is missing')
-    doc.p("If a key is missing from the YAML, build_tinless (the function that builds the model from the YAML) "
-          "uses the default below. With the current YAML only one default is in effect: storage.volume_factor is "
+    doc.p("If a key is missing from the input file, build_tinless (the function that builds the model from the input file) "
+          "uses the default below. With the current input file only one default is in effect: storage.volume_factor is "
           "absent, so it is 1.0 unless the sizing loop sets it.")
     dflt = [
         ['liner_material', "'tac'", ref('build.py', "liner_material = cfg.get('liner_material'")],
@@ -230,11 +231,12 @@ def sec_inputs_geometry(doc, ctx):
         ['radiation.axial', 'False', ref('build.py', "axial = bool(rad_cfg.get('axial'")],
         ['radiation.vane_rays', '2^14', ref('build.py', "rad_cfg.get('vane_rays'")],
         ['liner_bottom.enabled', 'False', ref('build.py', "lb_enabled = bool(lb_cfg.get('enabled'")],
-        ['liner_bottom.rgf_thickness', '0.025 m (YAML 0.05)', ref('build.py', "t_rgf = float(lb_cfg.get('rgf_thickness'")],
+        ['liner_bottom.rgf_thickness', '0.025 m (input file 0.05)', ref('build.py', "t_rgf = float(lb_cfg.get('rgf_thickness'")],
         ['liner_bottom.rgf_outer_emissivity', 'shade.surface_emissivity', ref('build.py', "eps_R = lb_cfg.get('rgf_outer_emissivity'")],
-        ['bottom_cap.temperature', 'powerstick.cooling_temp', ref('build.py', "T_cap = (cfg.get('bottom_cap'")],
+        ['bottom_cap.temperature', 'powerstick.cooling_temp + bare_temp_rise', ref('build.py', "T_cap = (cfg.get('bottom_cap'")],
+        ['powerstick.bare_temp_rise', '25 K', ref('build.py', "T_bare = T_ps + float(p.get('bare_temp_rise'")],
         ['dt_short_duration', '3600 s', ref('build.py', "dt_short_duration=cfg.get('dt_short_duration'")],
-        ['degradation.emis_end', '0.8', ref('build.py', "e_end = float(deg.get('emis_end'")],
+        ['degradation.emis_end', '0.7', ref('build.py', "e_end = float(deg.get('emis_end'")],
         ['powerstick.tungsten_foil_thickness', '25 um (deposition only)', ref('build.py', "tungsten_foil_thickness")],
         ['heater.max_power', 'max_power_per_m x H (KeyError if both missing)', ref('heater.py', 'def heater_max_power')],
     ]
@@ -251,7 +253,7 @@ def sec_inputs_geometry(doc, ctx):
     doc.p("The model doesn't simulate the whole plant. It simulates two representative cells: a stick cell (one "
           "powerstick and the graphite around it, for the discharge) and a heater cell (one heater and its "
           "graphite, for the charge). build.build_tinless builds the stick cell and build.build_heater the heater "
-          "cell. All numbers in this section are for the YAML base case and are computed when the document is "
+          "cell. All numbers in this section are for the example case and are computed when the document is "
           "generated. The optimizer's designs change the stick length L, the block height H, the liner and stick "
           "sides, the vane thickness, the flux and the temperatures (section 9). The example design is in "
           "section 8.")
@@ -272,7 +274,7 @@ def sec_inputs_geometry(doc, ctx):
           "cavity. A liner-bottom plate with an RGF pad closes the liner at its lower end.")
     fig = _plan_figure(m)
     if fig is not None:
-        doc.fig(fig, 'Horizontal section of the stick cell (YAML base case) to scale: square cavity, vanes closed '
+        doc.fig(fig, 'Horizontal section of the stick cell (example case) to scale: square cavity, vanes closed '
                      '(solid) and open (dashed), liner, stick, and the equal-perimeter circles the model uses in '
                      'place of the squares (dotted; section 3.2). The outer dashed circle is the adiabatic cell '
                      'boundary r_out.',
@@ -320,10 +322,10 @@ def sec_inputs_geometry(doc, ctx):
            r'AR = \frac{r_{in}}{r_{ps}}',
            where='l: vane length, set so the open corner vanes clear the liner corners by c; S_min: cavity side, '
                  'set so the open face vanes clear the cavity wall by c; r_in: equal-perimeter cavity radius; AR: '
-                 'cavity-to-stick radius ratio (YAML name area_ratio).')
+                 'cavity-to-stick radius ratio (input-file name area_ratio).')
     doc.p(f"For the base case: c = {cfg['shade'].get('vane_clearance', 0.005) * 1e3:.0f} mm, l = {lay['l'] * 1e3:.1f} mm, "
           f"S_min = {2 * lay['A'] * 1e3:.0f} mm, r_in = {m.r_in * 1e3:.1f} mm, so AR = {m.area_ratio:.2f} "
-          f"(the YAML area_ratio of {p['area_ratio']} is ignored). The vanes are t = {lay['t'] * 1e3:.1f} mm thick. "
+          f"(the input file area_ratio of {p['area_ratio']} is ignored). The vanes are t = {lay['t'] * 1e3:.1f} mm thick. "
           "Closed vanes meet at an angle, so to keep thick neighbors from overlapping, each vane end is shortened "
           "by t tan(pi/8)/2 + gap/2. That leaves a gap of "
           f"{lay['gap'] * 1e3:.3f} mm between the inner corners of neighboring vanes "
@@ -366,7 +368,7 @@ def sec_inputs_geometry(doc, ctx):
                  "points spaced evenly in log(lambda) over the table range.")
     doc.eq(r'E_{req} = q_{set}\,A_{ps}\,f_{cell}\,\frac{t_{dis}}{f_Q},\qquad A_{ps} = 4\,s_{ps}\,L',
            where='E_req: heat the block must deliver [J]; q_set: target cell flux, storage.avg_flux converted from '
-                 'W/cm2 to W/m2 (x 1e4); A_ps: stick surface area; t_dis: design discharge time, '
+                 'W_t/cm2 to W/m2 (x 1e4); A_ps: stick surface area; t_dis: design discharge time, '
                  'storage.duration_hr x 3600 [s].')
     doc.eq(r'V_{block} = \phi_V\,\frac{E_{req}}{\rho(\bar{T})\,c_p(\bar{T})\,\Delta T},\qquad '
            r'r_{out} = \sqrt{\frac{V_{block}}{\pi H} + r_{in}^2}',
@@ -451,10 +453,10 @@ def sec_inputs_geometry(doc, ctx):
     fig = _rz_figure(m, hm)
     if fig is not None:
         doc.fig(fig, 'Vertical (r-z) sections with the conduction mesh, stick cell (left) and heater cell (right), '
-                     'YAML base case, radial scale exaggerated. Gray lines: ring boundaries; dots: nodes. Blue: '
+                     'example case, radial scale exaggerated. Gray lines: ring boundaries; dots: nodes. Blue: '
                      'stick; black: liner, liner-bottom plate; orange: RGF pad; green dashed: vane ring (octagon '
                      'equivalent); red: heater element.', name='Figure 3.3')
-    rows += [['block mesh', 'axial rings (total over H)', f"{s['num_ax_segments']} (YAML); optimizer max(10, round(H/dz))",
+    rows += [['block mesh', 'axial rings (total over H)', f"{s['num_ax_segments']} (input file); optimizer max(10, round(H/dz))",
               ref('viewfactors.py', 'def axial_mesh')],
              ['block mesh', 'lower / active split', f"{me.n_low} / {me.n_act}, edge at z = H - L",
               ref('viewfactors.py', 'n_act = min(max(int(round(')],
@@ -505,7 +507,7 @@ def sec_inputs_geometry(doc, ctx):
 
     doc.h2('3.8 Derived geometry summary')
     cy = ctx.get('cy')
-    cols = [('YAML base case', m, hm)]
+    cols = [('example case', m, hm)]
     if cy is not None and getattr(cy, 'm', None) is not None:
         cols.append(('example design (sec. 8)', cy.m, getattr(cy, 'hm', None)))
     names = ['stick length L', 'block height H', 'rings lower + active', 'r_ps / r_liner', 'vane length l / thickness t',
@@ -605,10 +607,10 @@ def _sec_block(doc, ctx, m, hm):
     doc.p("An explicit scheme is only stable if the sub-step is short enough. Each new node temperature should "
           "be a weighted average of the old temperatures around it. If the sub-step is longer than the node's "
           "time constant C / sum G, the node overshoots, and the solution can oscillate or blow up. So n_sub "
-          "starts from the YAML sub_steps and is raised (never lowered) until every node meets this limit, with a "
+          "starts from the input-file sub_steps and is raised (never lowered) until every node meets this limit, with a "
           "safety factor. The limit is computed once per call, with start-of-step properties. The wall radiation "
           "is left out of it because it is handled implicitly (below):")
-    doc.eq(r'n_{sub} = \max\left(n_{sub,YAML},\;\left\lceil \frac{\Delta t}{s\,\Delta t_{crit}} \right\rceil\right),'
+    doc.eq(r'n_{sub} = \max\left(n_{sub,input},\;\left\lceil \frac{\Delta t}{s\,\Delta t_{crit}} \right\rceil\right),'
            r'\qquad \Delta t_{crit} = \min_{ij}\,\frac{C_{ij}}{\sum_{nb} G_{ij,nb}}',
            where=f"s: safety factor = {safety} ({ref('components.py', 'n_sub = max(n_sub')}); dt_crit: the "
                  "shortest node time constant. The count used is stored in last_n_sub.")
@@ -627,7 +629,7 @@ def _sec_block(doc, ctx, m, hm):
           "cavity (section 4.2), not by conduction through the graphite.")
     rows += [['block conduction', 'time integration', 'forward Euler (explicit), properties at sub-step start',
               ref('components.py', 'T = T + net * sub_dt / C')],
-             ['block conduction', 'minimum sub-steps', f"{cfg['sub_steps']} (YAML sub_steps)", ref('build.py', "sub_steps=cfg['sub_steps']")],
+             ['block conduction', 'minimum sub-steps', f"{cfg['sub_steps']} (input-file sub_steps)", ref('build.py', "sub_steps=cfg['sub_steps']")],
              ['block conduction', 'stability safety factor', f"{safety}; dt_crit = min C/sum G (stick {dtc_s:.0f} s)",
               ref('components.py', 'dt_crit = float(np.min')],
              ['block conduction', 'sub-steps used (base case)', ', '.join(f"{ns[d]} @ {d} s" for d in ns),
@@ -689,7 +691,7 @@ def _sec_block(doc, ctx, m, hm):
                f"{drh / 2 * 1e3:.0f} mm in the heater cell) as the wall surface temperature "
                f"({ref('components.py', 'hin_r[:, 0] = 0.0 if implicit else Q_rad')}; "
                f"{ref('tinless.py', 'T_h, Q_segs = _solve_T_heater(T[:, 0])')}). Estimated difference between "
-               f"surface and node: {fac_h * q_hmax:.0f} K in the heater cell at the YAML heater power cap "
+               f"surface and node: {fac_h * q_hmax:.0f} K in the heater cell at the example-case heater power cap "
                f"({q_hmax / 1e3:.0f} kW/m2) and {fac_h * q_h30:.0f} K at the power of a {ch_hr:g} h charge "
                f"({q_h30 / 1e3:.1f} kW/m2); about {fac_s * 5e3:.0f}-{fac_s * 15e3:.0f} K in the discharge "
                "(5-15 kW/m2). In the charge, heat flows into the graphite, so the real surface is hotter than the "
@@ -753,7 +755,7 @@ def _build_flowchart():
     d = 1.4
     y = [9.0 - k * d for k in range(7)]
     return flowchart({
-        'y': (3.4, y[0], 'YAML dict + dotted overrides\n(load_config, _apply_overrides)', 'io'),
+        'y': (3.4, y[0], 'input-file dict + dotted overrides\n(load_config, _apply_overrides)', 'io'),
         'c': (3.4, y[1], 'Cavity and vanes around the liner: l = s_l + sqrt2 c,\nS = 4l + 2c, r_in = 2S/pi; '
                          'octagon r_sh; legacy shade checks', 'proc'),
         'e': (3.4, y[2], 'Energy: f_cell, f_Q (incident_energy at T_min - 100 K)\nE_req = q A f_cell t / f_Q', 'proc'),
@@ -904,11 +906,11 @@ def sec_stick(doc, ctx):
           f"the stick is computed in axial.LinerTable ({ref('axial.py', 'class LinerTable')}; section 4.4); the "
           "PowerStick object only carries the geometry, the area fractions and the emissivity table.")
     doc.h3('Spectral emissivity table')
-    doc.p("How much light each part absorbs depends on the wavelength, so the YAML gives a table "
+    doc.p("How much light each part absorbs depends on the wavelength, so the input file gives a table "
           "(emissivity_tables[0].value): for each wavelength band, the absorptance of the active, bare and inactive "
           "parts. (For an opaque surface absorptance equals emissivity, so the table is labeled emissivity.) The "
           "first band edge is the cells' bandgap wavelength: shorter wavelengths can be converted to electricity, "
-          f"longer ones can't. For the YAML cells lambda_g = {bg} um "
+          f"longer ones can't. For the example-case cells lambda_g = {bg} um "
           f"({ref('axial.py', 'self.band_gap = tab[0][0][1]')}). The bandgap-optimized cells of the FOAK and NOAK "
           "cost scenarios (first-of-a-kind and nth-of-a-kind plants, section 9.6) replace the cell columns of this "
           "table with their own (option 3 below).")
@@ -934,10 +936,18 @@ def sec_stick(doc, ctx):
     from .docs_secF import sec_cell_models
     rows += sec_cell_models(doc, ctx, m) or []
     doc.h3('Cooling temperature')
-    doc.p(f"powerstick.cooling_temp = {p['cooling_temp']} K is only used as the default temperature of the bottom cap "
-          f"under the liner bottom (section 4.4, {ref('build.py', 'T_cap=float(T_ps if T_cap')}). The stick's own "
-          "emission is neglected because it is water-cooled and much colder than the liner, and the cell "
-          "temperature does not enter the efficiency.")
+    _rise = float(p.get('bare_temp_rise', 25.0))
+    doc.p(f"powerstick.cooling_temp = {p['cooling_temp']:.2f} K ({p['cooling_temp'] - 273.15:.0f} C) is the stick "
+          f"coolant temperature, the same 25 C as the 2J_SS cells' sink. The cells are taken to sit at it. The bare "
+          f"stick areas and the bottom cap run a fixed powerstick.bare_temp_rise = {_rise:.0f} K hotter (a thermal "
+          "resistance from the coolant could replace this offset later). The coolant temperature enters in two "
+          "places: as the cell-side temperature T_ps in the deposition model, where the carbon diffusivity is taken "
+          "at the gas-film mean (T_emitter + T_ps) / 2 (section 4.7; 25 K on T_ps moves the deposit rate by about "
+          "2%), and, plus the offset, as the default temperature of the bottom cap under the liner bottom (section "
+          f"4.4, {ref('build.py', 'T_cap=float(T_bare if T_cap')}). The bare-area temperature is not used anywhere "
+          "else yet, because the stick's own emission is neglected: it is water-cooled and much colder than the "
+          "liner. The cell efficiency does not use cooling_temp: the quadratic fit has no cell temperature, and the "
+          "2J_SS cells (FOAK, NOAK) sit at their own 25 C sink + R_th x the heat they don't convert (section 4.5).")
     doc.h3('Degradation')
     doc.p(f"For lifetime studies, wear on the stick surfaces is set by cfg['degradation'] = "
           "{cell: D_c, bare: D_b, emis_end} "
@@ -946,7 +956,7 @@ def sec_stick(doc, ctx):
            r'\varepsilon_{in} \rightarrow \varepsilon_{in} + D_c\,(\varepsilon_{end} - \varepsilon_{in}),\qquad '
            r'\eta \rightarrow (1-D_c)\,\eta',
            where='D_c, D_b: degradation of the cells and of the bare area (0 = clean; 1 = emissivity has reached '
-                 'eps_end); eps_end: emissivity of a fully degraded surface (default 0.8). The active-cell '
+                 'eps_end); eps_end: emissivity of a fully degraded surface (default 0.7: carbon at the near-room temperature of the stick, a constant). The active-cell '
                  'absorptance is unchanged. Sizing (f_Q, E_req) always uses the clean table, so the geometry is '
                  'the same. How D is found from deposition: sections 4.7 and 9.4.')
     doc.h3('Legacy cell routines')
@@ -1100,7 +1110,7 @@ def sec_properties(doc, ctx):
     doc.p(f"The 2400 C entries are extrapolated: c_p held flat, k continued with the 1200-1995 C slope. At the "
           f"mean operating temperature ({Tavg_C:.0f} C) the tables give c_p = {np.interp(Tavg_C, tC, cp_tab):.0f} "
           f"J/kg-K and k = {np.interp(Tavg_C, tC, k_tab):.1f} W/m-K. For comparison, the graphite density for the "
-          f"tank columns in the YAML (tank.columns.rho_graphite) is "
+          f"tank columns in the input file (tank.columns.rho_graphite) is "
           f"{_f(ctx['base_cfg'].get('tank', {}).get('columns', {}).get('rho_graphite', np.nan))} kg/m3.")
     doc.review(f"The block properties are constants with no source, and they disagree with the tables in the same "
                f"functions: rho = {_f(P.storage_rho(T_lo))} kg/m3 (1743 commented out), c_p = {_f(P.storage_cp(T_lo))} "
@@ -1176,7 +1186,7 @@ def sec_properties(doc, ctx):
     doc.p(f"panel_efficiency(bandgap, T_emitter, flux) ({ref('properties.py', 'def panel_efficiency')}) is a quadratic "
           "fit of efficiency against the emitter temperature, for cells with one of three bandgap wavelengths, "
           "with an optional factor for the cell flux:")
-    doc.eq(r'\eta_0 = a\,T^2 + b\,T + c,\qquad \eta = \eta_0\;0.998^{\,2\,q\,(1-\eta_0)}\;\;(q\ \mathrm{in\ W/cm^2})',
+    doc.eq(r'\eta_0 = a\,T^2 + b\,T + c,\qquad \eta = \eta_0\;0.998^{\,2\,q\,(1-\eta_0)}\;\;(q\ \mathrm{in\ W_t/cm^2})',
            where='T: emitter (liner inner face) temperature [K]; q: absorbed cell flux; eta_0: efficiency with no '
                  'flux factor.')
     doc.table(['bandgap [um]', 'a [1/K2]', 'b [1/K]', 'c', 'peak eta_0', 'at T [K]', 'eta_0 < 0 outside [K]'],
@@ -1227,7 +1237,7 @@ def sec_properties(doc, ctx):
         a.axvspan(T_lo, T_hi, color='#F3E0C8', alpha=0.5, lw=0)
         a.tick_params(labelsize=7)
     fig.tight_layout()
-    doc.fig(fig, 'Graphite conductivity and specific heat. Shaded: block operating range of the YAML case.', name='Figure 7.1')
+    doc.fig(fig, 'Graphite conductivity and specific heat. Shaded: block operating range of the example case.', name='Figure 7.1')
 
     fig, axs = plt.subplots(1, 2, figsize=(7.0, 3.0))
     ax = axs[0]
@@ -1272,8 +1282,8 @@ def sec_properties(doc, ctx):
     for bg, col in zip(sorted(P._PANEL_EFF_COEFFS), ('#2F5F9E', '#2E7D32', '#B5520A')):
         ax.plot(Te, [P.panel_efficiency(bg, t) for t in Te], color=col, label=f"{bg} um, no flux")
     q = float(m.cfg['storage']['avg_flux'])
-    ax.plot(Te, [P.panel_efficiency(1.24, t, flux=q) for t in Te], color='#2F5F9E', ls='--', label=f"1.24 um, {q:g} W/cm2")
-    ax.plot(Te, [P.panel_efficiency(1.24, t, flux=2 * q) for t in Te], color='#2F5F9E', ls=':', label=f"1.24 um, {2 * q:g} W/cm2")
+    ax.plot(Te, [P.panel_efficiency(1.24, t, flux=q) for t in Te], color='#2F5F9E', ls='--', label=f"1.24 um, {q:g} W_t/cm2")
+    ax.plot(Te, [P.panel_efficiency(1.24, t, flux=2 * q) for t in Te], color='#2F5F9E', ls=':', label=f"1.24 um, {2 * q:g} W_t/cm2")
     ax.set_xlabel('emitter (liner inner face) T [K]'); ax.set_ylabel('efficiency'); ax.set_ylim(0, 0.55)
     ax.set_title('panel_efficiency', fontsize=9)
     ax.legend(fontsize=6.5)

@@ -70,7 +70,7 @@ DESC = {
     'costs.stick_fixed': ('$', 1, 'powerstick, fixed per stick'),
     'economics.cost_scenario': ('', 1, 'cost scenario (thermal/cost_scenarios.py) applied over the inputs; '
                                        'None = inputs as written'),
-    'costs.iso_graphite_per_kg': ('$/kg', 1, 'iso-molded graphite: support columns and heaters (None = YAML '
+    'costs.iso_graphite_per_kg': ('$/kg', 1, 'iso-molded graphite: support columns and heaters (None = input-file '
                                              'column_graphite_per_kg)'),
     'costs.heater_fixed': ('$', 1, 'heater, fixed per heater (machining, terminals, assembly, install)'),
     'costs.heater_graphite_per_kg': ('$/kg', 1, 'heater element graphite (None = iso_graphite_per_kg)'),
@@ -104,7 +104,7 @@ DESC = {
     'costs.shade_linkage': ('$', 1, 'per stick, linkage drive (placeholder)'),
     'parasitics.heat_rejection_kWe_per_kWth': ('kWe/kWth', 1, 'dry-cooler fans + pumps per kW rejected'),
     'heater.voltage': ('V', 1, 'heater DC supply voltage at full power (element, current I = P / V, arc gap); '
-                               'None = YAML heater.voltage; scenarios: Pilot 60, FOAK 80, NOAK 100 V'),
+                               'None = input-file heater.voltage; scenarios: Pilot 60, FOAK 80, NOAK 100 V'),
     'heater.voltage_override': ('V', 1, 'voltage study only: wins over heater.voltage'),
     'cells.efficiency': ('-', 1, 'TPV cell efficiency: a number = that flat efficiency (wins over cells.case); '
                                  'None = the cells.case model'),
@@ -153,7 +153,7 @@ VAR_PHYS = {
     'ps_frac': ('ps_side', 'mm (powerstick side)', 1e3, '.0f'),
     'L': ('L', 'm', 1, '.2f'),
     'H_frac': ('H_block', 'm (block height)', 1, '.2f'),
-    'avg_flux': ('avg_flux', 'W/cm2', 1, '.2f'),
+    'avg_flux': ('avg_flux', 'W_t/cm2', 1, '.2f'),
     'shade_8th': ('shade_thickness', 'in', 1 / INCH, '.3f'),
     't_side': ('t_side', 'm', 1, '.2f'),
     't_top': ('t_top', 'm', 1, '.2f'),
@@ -440,7 +440,7 @@ def _key_results(doc, b, ctx):
                   f"+ {b.get('N_h', b['N_ps'])} heaters ({b.get('layout', 'checkerboard')} layout)"),
         ('Block', f"{b['T_min_C']:.0f} - {d['T_max_C']:.0f} C (swing {b['swing']:.0f} C), {d['H_block']:.2f} m tall"),
         ('Powerstick / liner', f"{d['ps_side'] * 1e3:.0f} mm x {d['L']:.2f} m / {d['liner_side'] * 1e3:.0f} mm, "
-                               f"flux target {d['avg_flux']:.1f} W/cm2"),
+                               f"flux target {d['avg_flux']:.1f} W_t/cm2"),
         ('Tank', f"{b['D_tank']:.1f} m dia x {b['H_tank']:.1f} m"),
         ('Heater', f"{hs.get('P_heater', np.nan) / 1e3:,.0f} kW each; grid interconnect "
                    f"{b['interconnect_kW'] / 1e3:.1f} MW"),
@@ -554,7 +554,7 @@ def _design(doc, b):
         ('Insulation side / top / bottom stack', f"{d['t_side']:.2f} m / {d['t_top']:.2f} m / "
                                                  f"{d.get('L_bot', float('nan')):.2f} m"),
         ('Floor (design-day air)', f"max {b.get('T_floor_max_C', float('nan')):.0f} C, column hot spot "
-                                   f"{b.get('T_floor_col_C', float('nan')):.0f} C at {b.get('v_air', float('nan')):.0f} m/s; "
+                                   f"{b.get('T_floor_col_C', float('nan')):.0f} C at {b.get('v_air', float('nan')):.1f} m/s; "
                                    f"foundation {b.get('foundation_kPa', float('nan')):.0f} kPa"),
         ('Inverters / interconnect', f"{b['inverter_kW'] / 1e3:.1f} MW / {b['interconnect_kW'] / 1e3:.1f} MW "
                                      f"(charging draw {b['P_charge_ac_kW'] / 1e3:.1f} MW)"),
@@ -596,9 +596,9 @@ def _design(doc, b):
         ('Wear state of the averaging run', f"D_cell {b['D_cell_end']:.4f}, D_bare {b['D_bare_end']:.4f} "
                                             f"(2x the life-mean)"),
     ])
-    lab = {'flux_target': 'target [W/cm2]', 'frac_above': 'time above target band', 'frac_band': 'time in target band',
-           'frac_below': 'time below target band', 'flux_std': 'flux std [W/cm2]',
-           'flux_rms': 'rms about target [W/cm2]', 'flux_max': 'max flux [W/cm2]', 'flux_end': 'flux at end [W/cm2]'}
+    lab = {'flux_target': 'target [W_t/cm2]', 'frac_above': 'time above target band', 'frac_band': 'time in target band',
+           'frac_below': 'time below target band', 'flux_std': 'flux std [W_t/cm2]',
+           'flux_rms': 'rms about target [W_t/cm2]', 'flux_max': 'max flux [W_t/cm2]', 'flux_end': 'flux at end [W_t/cm2]'}
     ff = b.get('flux_fresh') or {}
     doc.h2('Cell flux, clean discharge')
     doc.kv([(lab[k], f"{ff[k] * 100:.0f}%" if k.startswith('frac') else _fmt(ff[k])) for k in lab if k in ff])
@@ -1208,10 +1208,10 @@ def _plant2d(doc, p, out_dir):
         f"{st['E_elec_1d_kWh']:,.0f} kWh for the 1-D cell; center {np.mean(rel[ctr]) * 100:.1f}%, outermost "
         f"{np.mean(rel[edge]) * 100:.1f}% of it. Plant DC per cycle {mt['E_dc_MWh']:,.2f} MWh "
         f"({(mt['E_dc_ratio'] - 1) * 100:+.1f}% vs {i['N_ps']} 1-D cells).",
-        (f"{int(opened.sum())} stick(s) reach fully open shades (cell flux below the {mt['flux_target']:.2f} W/cm2 "
+        (f"{int(opened.sum())} stick(s) reach fully open shades (cell flux below the {mt['flux_target']:.2f} W_t/cm2 "
          f"target), the first after {np.nanmin(st['t_shade_open_h']):.1f} h; lowest cell flux "
-         f"{np.nanmin(st['flux_min']):.2f} W/cm2." if opened.any() else
-         f"Every stick holds the {mt['flux_target']:.2f} W/cm2 target to the end of the discharge."),
+         f"{np.nanmin(st['flux_min']):.2f} W_t/cm2." if opened.any() else
+         f"Every stick holds the {mt['flux_target']:.2f} W_t/cm2 target to the end of the discharge."),
         f"Emitter temperature at the end of discharge: {np.nanmin(st['T_em_end_C']):.0f} - "
         f"{np.nanmax(st['T_em_end_C']):.0f} C (center {np.mean(st['T_em_end_C'][ctr]):.0f} C, outermost "
         f"{np.mean(st['T_em_end_C'][edge]):.0f} C); wall surface spread around one cavity up to "
@@ -1228,7 +1228,7 @@ def _plant2d(doc, p, out_dir):
     ] + list(mt['notes']) + ([f"Animation: {os.path.basename(p['animation'])} in the run folder."] if p.get('animation') else []))
     o = np.argsort(st['r'])
     doc.table(['stick', 'from center [m]', 'DC per discharge [kWh]', '% of 1-D cell', 'shades fully open after [h]',
-               'min cell flux [W/cm2]', 'emitter at end [C]', 'perimeter spread at end [K]'],
+               'min cell flux [W_t/cm2]', 'emitter at end [C]', 'perimeter spread at end [K]'],
               [[f"S{j + 1}", f"{st['r'][j]:.2f}", f"{st['E_elec_kWh'][j]:,.0f}", f"{rel[j] * 100:.1f}",
                 f"{st['t_shade_open_h'][j]:.1f}" if np.isfinite(st['t_shade_open_h'][j]) else 'never',
                 f"{st['flux_min'][j]:.2f}", f"{st['T_em_end_C'][j]:.0f}", f"{st['dT_perim_end'][j]:.0f}"] for j in o],
@@ -1499,7 +1499,7 @@ def _cell_efficiency(doc, b, cy, rows, cfg, out_dir, fixed=None, case=None):
         a.plot(TC, panel_efficiency(bg, TC + C2K) * 100, c='#555555', lw=2, label='fit, no flux derate')
         for fl, ls in ((flux_t, '-'), (2 * flux_t, '--')):
             a.plot(TC, panel_efficiency(bg, TC + C2K, flux=fl) * 100, c='#2f6aa8', lw=2, ls=ls,
-                   label=f"fit at {fl:.1f} W/cm2" + (' (flux target)' if fl == flux_t else ''))
+                   label=f"fit at {fl:.1f} W_t/cm2" + (' (flux target)' if fl == flux_t else ''))
         if len(T):
             a.axvspan(T.min(), T.max(), color='#f2c14e', alpha=.2, lw=0, label='liner range, optimum discharge')
         if zoom:
@@ -1598,7 +1598,7 @@ def _top(doc, best, n=10):
                      f"{d['ps_side'] * 1e3:.0f}", f"{d['L']:.2f}", f"{d['H_block']:.2f}", f"{d['avg_flux']:.1f}",
                      f"{d['shade_thickness'] / INCH:.3f}", f"{d['t_side']:.2f} / {d['t_top']:.2f}",
                      f"{d['T_max_C']:.0f}", f"{r['T_min_C']:.0f}"])
-    doc.table(['rank', 'RTE %', 'sticks', 'liner mm', 'stick mm', 'L m', 'block H m', 'flux W/cm2', 'shade in',
+    doc.table(['rank', 'RTE %', 'sticks', 'liner mm', 'stick mm', 'L m', 'block H m', 'flux W_t/cm2', 'shade in',
                'insul. side / top m', 'T_max C', 'T_min C'], rows, size=8)
 
 
@@ -1810,7 +1810,7 @@ def _matched(doc, b, m, opt):
         ('Stick side x length', [f"{r['design']['ps_side'] * 1e3:.0f} mm x {r['design']['L']:.2f} m" for r in recs]),
         ('Liner side', [g(r, 'liner_side', 1e3, '.0f', ' mm') for r in recs]),
         ('Shade thickness', [g(r, 'shade_thickness', 1 / INCH, '.3f', ' in') for r in recs]),
-        ('Flux target', [g(r, 'avg_flux', 1, '.1f', ' W/cm2') for r in recs]),
+        ('Flux target', [g(r, 'avg_flux', 1, '.1f', ' W_t/cm2') for r in recs]),
         ('Block height', [g(r, 'H_block', 1, '.2f', ' m') for r in recs]),
         ('Block T_min - T_max', [f"{r['T_min_C']:.0f} - {r['design']['T_max_C']:.0f} C" for r in recs]),
         ('Stick cavity', [f"{math.pi * r.get('r_in', np.nan) / 2 * 1e3:.0f} mm square" for r in recs]),

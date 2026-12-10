@@ -164,6 +164,10 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
 
     side_len, area_ratio = p['side_len'], p.get('area_ratio')    # area_ratio: only without a shade
     f_bare, f_active, T_ps = p['f_bare'], p['f_active'], p['cooling_temp']
+    # bare stick areas and the bottom cap run bare_temp_rise [K] above the coolant (cells sit at the coolant).
+    # Fixed offset for now; a thermal resistance from the coolant could replace it later. Only the bottom cap
+    # uses it today (the stick's own emission is neglected); deposition is on the cells, at T_ps.
+    T_bare = T_ps + float(p.get('bare_temp_rise', 25.0))
     liner_side_len = p['liner_side_len']
     liner_thickness = p.get('liner_thickness', 0.0)
     liner_tungsten_foil = p.get('tungsten_foil', False)
@@ -290,7 +294,7 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
         f"Mesh: H_block={H_block} m = L, {n_act} rings (dz={L/n_act:.3f} m)")
 
     # ── Deposition degradation (optimizer) ──────────────────────────────────
-    # cfg['degradation'] = {'cell': D_c, 'bare': D_b, 'emis_end': 0.8}
+    # cfg['degradation'] = {'cell': D_c, 'bare': D_b, 'emis_end': 0.7}
     #   D_c: cell efficiency x (1 - D_c); inactive (on-cell) emissivity rises linearly to emis_end
     #   D_b: bare-area emissivity rises linearly to emis_end (bare areas are cleaned separately)
     # {'frac': D} sets both. The sizing above keeps the fresh table, so a degraded model has
@@ -301,7 +305,7 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
     D_deg = D_c
     emis_run = emissivity_table
     if D_c > 0 or D_b > 0:
-        e_end = float(deg.get('emis_end', 0.8))
+        e_end = float(deg.get('emis_end', 0.7))     # carbon at the cold stick, constant
         emis_run = [(b, a, e_b + D_b * (e_end - e_b), e_i + D_c * (e_end - e_i))
                     for (b, a, e_b, e_i) in emissivity_table]
 
@@ -333,7 +337,7 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
         T_cap = (cfg.get('bottom_cap', {}) or {}).get('temperature', None)
         pad = dict(t_rgf=t_rgf, t_lb=t_lb,
                    eps_R=float(sh.get('surface_emissivity', 0.8) if eps_R is None else eps_R),
-                   T_cap=float(T_ps if T_cap is None else T_cap),
+                   T_cap=float(T_bare if T_cap is None else T_cap),
                    include_cells=bool(lb_cfg.get('include_flux_to_cells_in_power', False)))
     sim = TinlessSimulation(storage, powerstick,
                             shade_bool=shade_bool, shade_side_len=shade_side_len,

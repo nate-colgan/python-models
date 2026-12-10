@@ -133,7 +133,7 @@ def collect(log):
     return cases, meta
 
 
-AXIS = {'avg_flux': 'Cell flux target [W/cm2]'}     # axis label of a fixed design variable
+AXIS = {'avg_flux': 'Cell flux target [W_t/cm2]'}     # axis label of a fixed design variable
 
 
 def _fixed(c):
@@ -404,7 +404,7 @@ def _design_rows(c):
         ('Powersticks / heaters', f"{b.get('N_ps', '-')} / {b.get('N_h', '-')}"),
         ('Powerstick [mm square x m long]', f"{_f(d['ps_side'] * 1e3, '.0f')} x {_f(d['L'], '.2f')}"),
         ('Stick cavity (liner) [mm square]', _f(d['liner_side'] * 1e3, '.0f')),
-        ('Cell flux target [W/cm2]', _f(d['avg_flux'], '.2f')),
+        ('Cell flux target [W_t/cm2]', _f(d['avg_flux'], '.2f')),
         ('Liner inner T at the target flux [C]', _f(c.get('liner_T_C'), '.0f')),
         ('Block height [m]', _f(d['H_block'], '.2f')),
         ('Block T_max / T_min [C]', f"{_f(d['T_max_C'], '.0f')} / {_f(b.get('T_min_C'), '.0f')}"),

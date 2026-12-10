@@ -38,7 +38,7 @@ SCENARIOS = {
             'iso_graphite_per_kg': 20.0, 'heater_graphite_per_kg': None,
             'heater_fixed': 7500.0,
         },
-        'parasitics': {'heat_rejection_kWe_per_kWth': 0.05},
+        'parasitics': {'heat_rejection_kWe_per_kWth': 1 / 30},   # Nate 2026-12-10 (was 1/20)
         'cells': {'efficiency': None, 'case': None},       # quadratic fit (emitter temperature + flux)
         'heater': {'voltage': 60.0},       # V DC heater supply (Nate 2026-12-01)
         'tank_costs': {'storage_graphite_per_kg': 1.50, 'steel_per_t': 5030.0, 'deck_per_t': 5030.0,
@@ -53,7 +53,7 @@ SCENARIOS = {
             'iso_graphite_per_kg': 16.0, 'heater_graphite_per_kg': None,
             'heater_fixed': 6000.0,
         },
-        'parasitics': {'heat_rejection_kWe_per_kWth': 0.05},
+        'parasitics': {'heat_rejection_kWe_per_kWth': 1 / 50},   # Nate 2026-12-10 (was 1/20)
         'cells': {'efficiency': None, 'case': '2J_SS'},    # 2J tandem on Sylvia Spruytte's model (cells.py; was 2J_opt)
         'heater': {'voltage': 80.0},       # V DC heater supply (Nate 2026-12-01)
         'tank_costs': {'storage_graphite_per_kg': 0.75, 'steel_per_t': 5030.0, 'deck_per_t': 5030.0,
@@ -68,7 +68,7 @@ SCENARIOS = {
             'iso_graphite_per_kg': 2.0, 'heater_graphite_per_kg': None,
             'heater_fixed': 4500.0,
         },
-        'parasitics': {'heat_rejection_kWe_per_kWth': 0.05},
+        'parasitics': {'heat_rejection_kWe_per_kWth': 1 / 50},   # Nate 2026-12-10 (was 1/20)
         'cells': {'efficiency': None, 'case': '2J_SS'},    # 2J tandem on Sylvia Spruytte's model (cells.py; was 3J_opt)
         'heater': {'voltage': 100.0},      # V DC heater supply (Nate 2026-12-01)
         'tank_costs': {'storage_graphite_per_kg': 0.50, 'steel_per_t': 5030.0, 'deck_per_t': 5030.0,
@@ -78,12 +78,12 @@ SCENARIOS = {
 
 # what a scenario changes, for the notes in the run report
 NOTES = {
-    'pilot': "Pilot (2027): eta_in / eta_out 0.95; heater supply 60 V; cell efficiency the quadratic fit; cells $36.5/cm2 all-in module cost (cells push the optimum "
+    'pilot': "Pilot (2027): eta_in / eta_out 0.95; heater supply 60 V; heat rejection 1/30 kWe per kWth; cell efficiency the quadratic fit; cells $36.5/cm2 all-in module cost (cells push the optimum "
              "toward high flux: consider raising the avg_flux bound).",
-    'foak': "FOAK (2028 Phase 1): heater supply 80 V; 2-junction tandem cells on the contractor's model (2J_SS, Sylvia "
+    'foak': "FOAK (2028 Phase 1): heater supply 80 V; heat rejection 1/50 kWe per kWth; 2-junction tandem cells on the contractor's model (2J_SS, Sylvia "
             "Spruytte Dec 2026, designed for the emitter temperature at the target flux). Storage 'graphite' at $0.75/kg is baked anode-type carbon: a different "
             "material (density, conductivity, purity), priced here only.",
-    'noak': "NOAK (2034 Phase 3): heater supply 100 V; 2-junction tandem cells on the contractor's model (2J_SS, Sylvia "
+    'noak': "NOAK (2034 Phase 3): heater supply 100 V; heat rejection 1/50 kWe per kWth; 2-junction tandem cells on the contractor's model (2J_SS, Sylvia "
             "Spruytte Dec 2026, designed for the emitter temperature at the target flux). Storage 'graphite' at $0.50/kg is baked anode-type carbon: a different "
             "material (density, conductivity, purity), priced here only.",
 }

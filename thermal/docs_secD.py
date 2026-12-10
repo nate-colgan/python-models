@@ -2,7 +2,7 @@
 
 sec_tank(doc, ctx) writes section 5 and returns the numerical-settings rows for section 10;
 alternatives(doc, ctx) writes the tank options for Appendix A. Numbers are computed live
-from thermal.tank and the YAML `tank:` block (tank_system_reference = v3 design point)."""
+from thermal.tank and the input file `tank:` block (tank_system_reference = v3 design point)."""
 import copy
 import math
 
@@ -68,7 +68,12 @@ DESC = {
     'floor.fin_t': ('m', 'fin thickness', 'floor_air'),
     'floor.fin_pitch': ('m', 'fin spacing (center to center)', 'floor_air'),
     'floor.channel_clearance': ('m', 'gap below the fins; channel height = fin_h + clearance', 'floor_air'),
-    'floor.v_air': ('m/s', 'air velocity in the channels; one pass, flow length = D_tank', 'floor_air'),
+    'floor.v_air': ('m/s', 'air velocity in the channels (fixed value; used only with v_air_auto false); one pass, '
+                           'flow length = D_tank', 'floor_air'),
+    'floor.v_air_auto': ('-', 'size v_air per design: the lowest speed meeting the floor design limit',
+                         'size_floor_air'),
+    'floor.v_air_min': ('m/s', 'lower bound of the sized air speed', 'size_floor_air'),
+    'floor.v_air_max': ('m/s', 'upper bound of the sized air speed', 'size_floor_air'),
     'floor.K_minor': ('-', 'minor-loss coefficient (inlet, outlet, louvers)', 'floor_air'),
     'floor.eta_fan': ('-', 'fan efficiency', 'floor_air'),
     'floor.T_limit_normal': ('C', 'API 650 base floor limit - reported as a margin only', 'floor_air'),
@@ -380,7 +385,7 @@ def _fig_floor(res, c, T_hot):
     ax.axhline(c['floor']['T_limit_annexM'], color='#B5520A', ls='--', lw=0.9)
     ax.text(V[0], c['floor']['T_limit_annexM'] + 3, f"T_limit_annexM {c['floor']['T_limit_annexM']:.0f} C",
             fontsize=7, color='#B5520A')
-    ax.axvline(c['floor']['v_air'], color='k', lw=0.6, ls=':')
+    ax.axvline(res.floor_design.get('v_air', c['floor']['v_air']), color='k', lw=0.6, ls=':')
     ax.set_xlabel('channel air velocity v_air [m/s]')
     ax.set_ylabel('temperature [C], design-day air')
     ax.grid(alpha=0.3)
@@ -406,7 +411,7 @@ def _fig_sink(sink, T_max, T_min):
 
 def _fig_order():
     b = {
-        'in': (3.4, 8.78, 'StickInputs (stick_from_run)  +  YAML tank: block (merge_defaults)', 'io'),
+        'in': (3.4, 8.78, 'StickInputs (stick_from_run)  +  input file tank: block (merge_defaults)', 'io'),
         'hz': (3.4, 7.98, 'size_hot_zone: N_ps = ceil(P_rated / P_stick), pitch, D_hot, fill, m_g, E_th, mismatch',
                'proc'),
         'geo': (3.4, 7.18, 'tank_geometry: D_tank, H_tank, H_wd, A_hot, A_tank, p_bear (+ range warnings)', 'proc'),
@@ -443,7 +448,7 @@ def _inputs_table(doc, c):
         if k.split('.')[-1] in OPT_SET or k in OPT_SET:
             mean += ' [set per design by the optimizer]'
         rows.append([k, _v(dv), (_v(uv), {'bold': True}) if diff else _v(uv), unit, mean, where])
-    doc.table(['key (tank.)', 'code default', 'in use (YAML)', 'unit', 'meaning', 'used in'], rows,
+    doc.table(['key (tank.)', 'code default', 'in use (input file)', 'unit', 'meaning', 'used in'], rows,
               widths=[1.35, 0.65, 0.7, 0.55, 2.75, 1.1], size=7.5)
 
 
@@ -611,8 +616,8 @@ def sec_tank(doc, ctx):
                "affects reviewability only] (tank.py:1)")
 
     doc.h3('Inputs of the tank model')
-    doc.p("All inputs come from the tank: block of the YAML, laid over the code defaults in tank.TANK_DEFAULTS "
-          "(tank.py:40-89). Any key missing from the YAML takes its default. (merge_defaults also turns numeric "
+    doc.p("All inputs come from the tank: block of the input file, laid over the code defaults in tank.TANK_DEFAULTS "
+          "(tank.py:40-89). Any key missing from the input file takes its default. (merge_defaults also turns numeric "
           "strings such as '25.0e6' into floats.) Bold values in the table differ from the code default. Cost "
           "rates are in section 5.8. For every design, the optimizer overwrites t_side, t_top and L_bot (all "
           "three are optimizer design variables), P_rated, duration_hr, layout and block_axial_losses "
@@ -621,8 +626,8 @@ def sec_tank(doc, ctx):
     _inputs_table(doc, c)
     if tk.TANK_DEFAULTS['floor']['T_limit_annexM'] != fl_c['T_limit_annexM']:
         doc.review(f"The code default floor.T_limit_annexM is {tk.TANK_DEFAULTS['floor']['T_limit_annexM']:.0f} C, "
-                   f"but the YAML uses {fl_c['T_limit_annexM']:.0f} C. If the YAML key were ever removed, the "
-                   "default would apply with no warning. (tank.py TANK_DEFAULTS, YAML tank.floor)")
+                   f"but the input file uses {fl_c['T_limit_annexM']:.0f} C. If the input-file key were ever removed, the "
+                   "default would apply with no warning. (tank.py TANK_DEFAULTS, input file tank.floor)")
     doc.h3('Fixed internal constants and correlations')
     _constants_table(doc)
 
@@ -757,7 +762,7 @@ def sec_tank(doc, ctx):
           "bearing pressure used before under hot tanks at concentrating solar power (CSP) plants). The optimizer "
           f"limits are D_tank <= {ctx['opt']['limits']['D_tank_max']:g} m and H_tank <= "
           f"{ctx['opt']['limits']['H_tank_max']:g} m.")
-    doc.review("The default withdrawal headspace H_wd = L_ps + t_top (marked 'assumption' in the YAML) counts t_top "
+    doc.review("The default withdrawal headspace H_wd = L_ps + t_top (marked 'assumption' in the input file) counts t_top "
                "a second time: the roof Thermax is already in H_tank. It also has no allowance for hoist or crane "
                "clearance, or for liner and shade hardware above the stick. It feeds the H_tank <= 30 m constraint "
                "and the shell cost. [confidence medium] (tank.py:369)")
@@ -849,7 +854,7 @@ def sec_tank(doc, ctx):
         "stick correction below.",
     ])
     doc.fig(_fig_losses(ref, c), "Loss by path against a uniform hot-face temperature, reference plant (v3 point, "
-                                 "YAML insulation), annual-mean air.", width=6.0, name='Figure 5.4')
+                                 "input-file insulation), annual-mean air.", width=6.0, name='Figure 5.4')
     doc.review(f"'Design day' changes only the floor-air inlet temperature ({c['T_air_design']:g} C). The shell, deck "
                f"and roof still see T_amb = {c['T_amb']:g} C, with no solar gain or sky temperature, so the design "
                "shell and deck temperatures are optimistic (too low). The loss itself is hardly affected, because the "
@@ -936,16 +941,16 @@ def sec_tank(doc, ctx):
           "we scale the column heat by one factor fitted to a 3-D FEA (finite-element analysis) of the v3 design. "
           "The FEA gave 774 kW through 982 m2 (pitch 1.70 m, L_bot 2.0 m, 2400 C hot face, joint at 1100 C, floor "
           "held at 85 C). f_3D is the value that makes N_col f_3D Q_1D + Q_thx match it (root solve on [0.1, 20]). "
-          "Re-run with the current YAML: ",
+          "Re-run with the current input file: ",
           (f"f_3D = {cal['f_3D']:.3f}", {'bold': True}),
           f" (1-D columns {cal['Q_col_1D'] / 1e3:.0f} kW + Thermax {cal['Q_thx'] / 1e3:.0f} kW = "
-          f"{cal['Q_1D'] / 1e3:.0f} kW uncorrected). The YAML uses f_3D = {col['f_3D']:g}.")
-    doc.review(f"f_3D: the YAML uses {col['f_3D']:g} (calibrated; re-run gives {cal['f_3D']:.3f}), the code default "
+          f"{cal['Q_1D'] / 1e3:.0f} kW uncorrected). The input file uses f_3D = {col['f_3D']:g}.")
+    doc.review(f"f_3D: the input file uses {col['f_3D']:g} (calibrated; re-run gives {cal['f_3D']:.3f}), the code default "
                f"is {tk.TANK_DEFAULTS['columns']['f_3D']:g}, tests/test_tank.py pins 0.54, and earlier project notes "
                "quote 0.88 for sigma_ref 2.81 MPa. The calibration point uses T1 = 1100 C, a fixed 1.70 m pitch and "
                f"an 85 C floor, but the design uses T1 = {col['T1']:.0f} C, a computed pitch and the model's own floor "
                "temperature. It is one number fitted to one FEA point, so it is only valid near the v3 column "
-               "geometry. [confidence medium; the column path is ~2/3 of the bottom loss] (YAML tank.columns.f_3D; "
+               "geometry. [confidence medium; the column path is ~2/3 of the bottom loss] (input file tank.columns.f_3D; "
                "tank.py:935-954)")
     doc.review("Only creep at the hot face is checked. Not checked: buckling (the tapered foot is "
                f"{col['w_min'] * 1e3:.0f} x {col['thickness'] * 1e3:.0f} mm over ~{ref.cols.L_g:.1f} m; slenderness "
@@ -993,8 +998,17 @@ def sec_tank(doc, ctx):
           f"in the plate. That heat is f_foot Q_1D (f_foot = {col['f_foot']:g}), not f_3D Q_1D. A column picks up "
           "heat sideways from the Thermax around it on the way down, so its foot carries more than its top; f_3D "
           "only matches the total bottom heat (section 5.4). V_dot "
-          "and P_fan depend only on the geometry and v_air. The fan runs at constant speed all cycle, and v_air is "
-          "an input: there is no fan-sizing loop, and the floor temperature is only checked.")
+          "and P_fan depend only on the geometry and v_air. The fan runs at constant speed all cycle.")
+    doc.p("Air speed sizing (floor.v_air_auto, default true since 2026-12-10). The pressure drop goes as v^2 and "
+          "the air volume as v, so the fan power goes roughly as v^3, and any speed above what the floor needs is "
+          f"wasted. size_floor_air ({ref('tank.py', 'def size_floor_air')}) therefore picks, for each design, the "
+          "lowest v_air between floor.v_air_min and floor.v_air_max that keeps max(T_f,max, T_f,col) at or below "
+          "the floor design limit on the design day (T_air_design). It bisects on log(v_air) to 0.5% in speed, "
+          "re-designing the columns (_design_bottom) at every trial speed, and keeps the feasible side. If even "
+          "v_air_max is too hot it is used, and the floor constraint below flags the design; if v_air_min already "
+          "meets the limit, v_air_min is used. The sized speed then sets the fan power used everywhere (peak and "
+          "cycle losses, the RTE and standing-loss fan terms, the fan capex on V_dot). With v_air_auto false the "
+          "input-file v_air is used as a fixed value.")
     doc.p("Iterations. The bottom heat depends on the floor temperature, and the floor temperature depends on the "
           "bottom heat, so bottom_and_floor iterates (a fixed point on T_f). It starts at T_f = T_in + 30 K, then "
           "sets T_f to T_f,avg(Q_bot(T_f)) until T_f changes by less than 1e-3 K (at most 60 iterations, with a "
@@ -1014,7 +1028,7 @@ def sec_tank(doc, ctx):
                                            "against channel air velocity for the reference plant, with the columns "
                                            "held at their design geometry. Dashed line: the Annex M limit "
                                            "(T_limit_annexM); the design limit is given in the text. Dotted line: "
-                                           "the YAML v_air.", width=6.0,
+                                           "the sized (or fixed) v_air.", width=6.0,
             name='Figure 5.6')
     fd_ = ref.floor_design
     Q_foot_now = col['f_foot'] * tk.column_heat(ref.cols, T_ref_max, ref.cols.T_floor_design)[0]
@@ -1025,7 +1039,7 @@ def sec_tank(doc, ctx):
                f"column is {fd_['T_floor_col']:.0f} C, {fd_['T_floor_col'] - fd_['T_floor_max']:.0f} K above the "
                "floor maximum. Ignoring heat spreading in the plate overstates the spot. The model's warning "
                "suggests concentrating fins under the column lines as a fix; that isn't modeled. [confidence "
-               "medium] (tank.py:523-528, 560-564; YAML tank.columns.f_foot)")
+               "medium] (tank.py:523-528, 560-564; input file tank.columns.f_foot)")
     doc.review("Floor-air simplifications. Air properties are fixed at 60 C for both the 15 C and 40 C inlets (~5-10 % "
                "error in density, which affects dT_air and fan power). D_h treats the fin gap plus the clearance as a "
                "closed duct. Every channel is taken as D_tank long; the chords off the centerline are shorter, so "
@@ -1137,7 +1151,7 @@ def sec_tank(doc, ctx):
           "electricity price. The insulation losses (charge, hold and discharge) are not in the round-trip "
           "efficiency (RTE): they are part of the standing loss (section 9.4), which those modes can cap "
           "(objective.standing_max) and the lifetime_cost mode prices with the rest of the electricity.")
-    doc.review("All tank cost rates are placeholders (tank.py:38, YAML). Not costed here: penetrations for shade axles "
+    doc.review("All tank cost rates are placeholders (tank.py:38, input file). Not costed here: penetrations for shade axles "
                "(8 per stick), withdrawal doors or hatches, the stick-handling crane, the argon system, support for "
                "the side insulation, and instrumentation. [confidence high that they are placeholders] "
                "(tank.py:604-659)")
@@ -1165,7 +1179,7 @@ def sec_tank(doc, ctx):
         "and discharging is a parasitic load in the RTE, during the hold part of the standing loss.",
         "Capex: total tank cost plus storage graphite, central values.",
     ])
-    doc.p("Worked reference case: tank_system_reference with the YAML tank block, at the v3 design point (D_hot "
+    doc.p("Worked reference case: tank_system_reference with the input file tank block, at the v3 design point (D_hot "
           "35.4 m, H 10 m, 10,490 t graphite, 3.0 GWh_th). For the cycle average the hot face sweeps uniformly from "
           "2400 to 1900 C"
           + ("; the right column is the example design's plant (section 8)." if plant is not None else "."))
@@ -1196,8 +1210,8 @@ def sec_tank(doc, ctx):
         ['tank', 'provisional sink plant', 'eta_e = 0.45 (N from energy)', 'tank.cell_loss_sink'],
         ['tank', 'f_3D calibration', 'brentq on [0.1, 20], xtol 1e-6', 'tank.calibrate_f3d'],
         ['tank', 'floor air properties', 'fixed at ~60 C', 'tank.AIR'],
-        ['tank', 'f_3D (in use)', f"{col['f_3D']:g}", 'YAML tank.columns.f_3D'],
-        ['tank', 'f_foot (in use, floor hot spot)', f"{col['f_foot']:g}", 'YAML tank.columns.f_foot'],
+        ['tank', 'f_3D (in use)', f"{col['f_3D']:g}", 'input file tank.columns.f_3D'],
+        ['tank', 'f_foot (in use, floor hot spot)', f"{col['f_foot']:g}", 'input file tank.columns.f_foot'],
         ['tank', 'floor design limit', f"{tk.floor_limit(c):g} C", 'tank.floor_limit'],
     ]
 
@@ -1215,7 +1229,7 @@ def alternatives(doc, ctx):
         "and T1 is then the oxide's maximum service temperature, with a warning if the joint is hotter.",
         "columns.pitch = x (m): fixes the column spacing instead of deriving it from w_max and the creep allowable. "
         "The hot-face section is then F/sigma_allow(T_max), which may be wider than w_max with no warning.",
-        f"H_wd = x (m): sets the stick-withdrawal headspace directly (default L_ps + t_top; current YAML "
+        f"H_wd = x (m): sets the stick-withdrawal headspace directly (default L_ps + t_top; current input file "
         f"{'null' if c['H_wd'] is None else c['H_wd']}).",
         "bottom_and_floor(..., T_floor=x) holds the floor at a fixed temperature (used for calibration, and for "
         "comparison with FEA that has a fixed floor).",

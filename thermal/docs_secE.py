@@ -2,7 +2,7 @@
 leads (1-D model, lifetime cost, optimizer), the lead table and how leads enter the plant model.
 
 Numbers are read from the code (thermal/heater.py, thermal/heater_leads.py, thermal/optimize.py),
-the YAML (ctx['base_cfg']), the optimizer settings (ctx['opt']) and, when the run uses one, the
+the input file (ctx['base_cfg']), the optimizer settings (ctx['opt']) and, when the run uses one, the
 lead table, when the document is built. file:line references follow the code.
 """
 import math
@@ -184,7 +184,7 @@ def sec_heater_leads(doc, ctx):
                  'rho_e: electrical resistivity [ohm m], the maximum of properties.heater_graphite_resistivity over '
                  '[T_min, max_temperature] (Mersen 2020 data up to 2002 C, extrapolated above); I: heater current [A].')
     if el['type'] == 'tube':
-        doc.table(['quantity', 'YAML heater at its power cap', 'note'], [
+        doc.table(['quantity', 'example-case heater at its power cap', 'note'], [
             ['power', f"{el['P'] / 1e3:,.0f} kW", f"max_power_per_m {h['max_power_per_m'] / 1e3:.0f} kW/m x H {Hb:g} m"],
             ['voltage / current', f"{el['V']:g} V / {el['I'] / 1e3:,.2f} kA", 'heater.voltage; I = P / V'],
             ['resistivity used', f"{el['rho_e'] * 1e6:.2f} uOhm m", 'highest over the operating range'],
@@ -453,7 +453,8 @@ def sec_heater_leads(doc, ctx):
     doc.bl([
         "Capex: a 'heater leads' line = n x (lead material + joints), times (1 + soft costs) like the other lines. "
         "The leads' Joule power at full current is added to each heater's power supply rating "
-        "(charge_electrics_per_kW) and to the plant's charging power, which sizes the grid interconnect.",
+        "(charge_electrics_per_kW; 0 in the Pilot / FOAK / NOAK scenarios, where the power electronics are inside "
+        "the interconnect) and to the plant's charging power, which sizes the grid interconnect.",
         "Heat rejection capacity per stick slot = the larger of (the stick's peak heat during discharge + the idle "
         "leads' rejected heat) and (the leads' rejected heat while charging). The two don't happen at the same "
         "time, so the cooling is sized for the worse one.",

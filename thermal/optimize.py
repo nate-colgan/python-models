@@ -91,7 +91,11 @@ C2K = 273.15
 #   2026-12-07: FOAK and NOAK cells 2J_SS (Sylvia Spruytte's tandem model; thermal/ss_tandem.py)
 #   2026-12-09: RTE and opex without the hold (standby reported on its own); capex = installed cost, opex =
 #               O&M + electricity, discounted (economics.discount_rate); deposition.surfaces switch
-MODEL_REV = '2026-12-10 RTE = conversion only, standing loss apart'
+#   2026-12-10: RTE = conversion only, standing loss apart
+#   2026-12-10b: coolant 25 C, bare areas / bottom cap +25 K (powerstick.bare_temp_rise), deposition emis_end 0.7
+#   2026-12-10c: floor air speed sized per design (tank.floor.v_air_auto)
+#   2026-12-10d: heat-rejection parasitic 1/30 Pilot, 1/50 FOAK / NOAK (was 1/20)
+MODEL_REV = '2026-12-10d coolant 25 C, bare +25 K, emis_end 0.7, floor air sized, rejection 1/30, 1/50'
 INFEASIBLE = 1e4
 FAILED = 1e5
 OBJECTIVE_MODES = ('lifetime_cost', 'min_capex', 'max_rte')
@@ -194,7 +198,7 @@ OPT_DEFAULTS = {
         # the stick at all: no wear, replacements or cleanings)
         'surfaces': 'all',
         'd_dead_nm': 10.0,        # linear: D = deposit / d_dead (cells dead at 10 nm)
-        'emis_end': 0.8,          # bare / inactive emissivity at D = 1
+        'emis_end': 0.7,          # bare / inactive emissivity at D = 1 (carbon near room T, constant)
         'cell_replace_D': 0.1,    # replace cells at this D
         'bare_clean_D': 0.01,     # clean bare areas (reset their emissivity) at this D
     },
@@ -244,7 +248,7 @@ DESIGN_VARS = [
     ('ps_frac', 0.0, 1.0, False, 'powerstick side: 0.10 m + frac x (room in liner - 0.10)'),
     ('L', 3.0, 6.0, False, 'stick length [m]'),
     ('H_frac', 0.0, 1.0, False, 'block height: L + dz_min + frac x (H_max - L - dz_min)'),
-    ('avg_flux', 5.0, 20.0, False, 'cell flux target [W/cm2] (continuous)'),
+    ('avg_flux', 5.0, 20.0, False, 'cell flux target [W_t/cm2 absorbed heat] (continuous)'),
     ('shade_8th', 2, 48, True, 'shade thickness i x 1/8 in (1/4 - 6 in)'),
     ('t_side', 0.5, 3.0, False, 'tank side insulation [m]'),
     ('t_top', 0.5, 3.0, False, 'tank top insulation [m]'),
@@ -1368,7 +1372,7 @@ def evaluate_design(d, base_cfg, opt):
             t_charge_hr=hs['t_charge'], t_hold_hr=t_hold, heater_area_ratio=hs['ar'], heater_cavity_D=2 * hs['r_cav'], heater_cavity_side=math.pi * hs['r_cav'] / 2,
             side_edge_frac=pf, loss_pct_day=tank.loss_cycle['Q_total'] * 86400 / hz.E_th * 100,
             Q_rej_peak_kW=Q_rej_peak / 1e3, inverter_kW=inv_kW, interconnect_kW=ic_kW, P_charge_ac_kW=P_chg_ac / 1e3,
-            T_floor_max_C=fl['T_floor_max'], T_floor_col_C=fl['T_floor_col'], v_air=c['floor']['v_air'],
+            T_floor_max_C=fl['T_floor_max'], T_floor_col_C=fl['T_floor_col'], v_air=fl.get('v_air', c['floor']['v_air']),
             foundation_kPa=tank.foundation_pressure / 1e3,
             r_in=m.r_in, r_out=m.r_out, liner_cost=ls['liner'], shade_cost=ls['shade'],
             shade_rgf_m3=ls['shade_rgf_m3'], shade_parts=ls['shade_parts'],
@@ -1793,7 +1797,7 @@ def summary(res):
     """Printable one-design report (multi-line str)."""
     d = res['design']
     L = [f"Design: liner {d['liner_side']*1e3:.0f} mm, powerstick {d['ps_side']*1e3:.0f} mm, L {d['L']:.2f} m, "
-         f"block H {d['H_block']:.2f} m, flux {d['avg_flux']:.1f} W/cm2, shade {d['shade_thickness']/INCH:.2f} in, "
+         f"block H {d['H_block']:.2f} m, flux {d['avg_flux']:.1f} W_t/cm2, shade {d['shade_thickness']/INCH:.2f} in, "
          f"insulation side {d['t_side']:.2f} / top {d['t_top']:.2f} m, bottom stack {d.get('L_bot', float('nan')):.2f} m, "
          f"T_max {d['T_max_C']:.0f} C" + (f", lead loss weight {d['lead_w']:.0f} $/MWh" if 'lead_w' in d else '')]
     if res.get('error'):
@@ -1810,7 +1814,7 @@ def summary(res):
         + (f"; element {describe_heater(h['element'])}, {res.get('m_heater_kg', np.nan):,.0f} kg" if h.get('element') else ''),
         f"Layout: stick-heater spacing {res['pitch']:.3f} m, graphite walls " + ', '.join(f"{k} {v*1e3:.0f}" for k, v in res['webs'].items())
         + " mm",
-        *([f"Floor (design-day air {res.get('v_air', float('nan')):.0f} m/s): max {res['T_floor_max_C']:.0f} C, "
+        *([f"Floor (design-day air {res.get('v_air', float('nan')):.1f} m/s): max {res['T_floor_max_C']:.0f} C, "
            f"column hot spot {res['T_floor_col_C']:.0f} C; foundation {res['foundation_kPa']:.0f} kPa"]
           if 'T_floor_col_C' in res else []),
         f"Cycle: charge {res['t_charge_hr']:.1f} h, hold {res['t_hold_hr']:.1f} h, discharge {res['t_discharge_hr']:.1f} h clean / "
@@ -1830,7 +1834,7 @@ def summary(res):
         f"Maintenance: {res['n_rep']} cell replacements ({_every(res['rep_interval_yr'])}), "
         f"{res['n_clean']} bare-area cleanings besides ({_every(res['clean_interval_yr'])})",
         f"Flux (clean): {ff.get('frac_above', 0)*100:.0f}% of stick-in time above target, {ff.get('frac_band', 0)*100:.0f}% at "
-        f"target, {ff.get('frac_below', 0)*100:.0f}% below; std {ff.get('flux_std', 0):.2f} W/cm2, rms about target "
+        f"target, {ff.get('frac_below', 0)*100:.0f}% below; std {ff.get('flux_std', 0):.2f} W_t/cm2, rms about target "
         f"{ff.get('flux_rms_dev', 0):.2f}, max {ff.get('flux_max', 0):.1f}, end {ff.get('flux_end', 0):.1f}",
         f"Per cycle: out {res['E_out_MWh']:,.0f} MWh AC - fans {res['E_floor_fan_MWh']:,.1f} "
         f"floor (charge + discharge) / {res['E_rej_fan_MWh']:,.1f} heat rejection (sticks) = {res['E_net_MWh']:,.0f} MWh net; "

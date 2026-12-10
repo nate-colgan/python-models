@@ -88,7 +88,8 @@ def test_reference_design_point():
     own column basis (pitch 1.5 m, sigma_ref 1.62 MPa, 0.15 m square minimum section)."""
     res = T.tank_system_reference({'columns': {'f_3D': 0.54, 'T1': 1150.0, 'pitch': 1.5, 'sigma_ref': 1.62e6,
                                                'w_min': 0.0225 / 0.23},
-                                   't_side': 1.03, 't_top': 1.03})
+                                   't_side': 1.03, 't_top': 1.03,
+                                   'floor': {'v_air_auto': False}})       # the brief's fixed 6 m/s floor air
     near = lambda v, ref, tol=0.30: abs(v / ref - 1) <= tol
     assert near(res.cols.N_col, 437, 0.02)
     assert near(math.sqrt(res.cols.A_top), 0.40, 0.05) and near(math.sqrt(res.cols.A_joint), 0.15, 0.05)
@@ -408,3 +409,16 @@ def test_heater_gap_from_voltage():
     assert O.heater_gap(fixed, {'heater': {'voltage': 180.0}}) == 0.25
     with pytest.raises(ValueError):
         O.heater_gap(opt, {'heater': {}})
+
+
+def test_floor_air_sized_to_limit():
+    """floor.v_air_auto: the lowest air speed whose design-day floor meets the limit (Nate 2026-12-10)."""
+    r = T.tank_system_reference({'floor': {'T_limit_design': 150.0}})
+    fl, lim = r.floor_design, T.floor_limit(r.cfg)
+    v = fl['v_air']
+    assert r.cfg['floor']['v_air'] == v
+    assert T._floor_T(fl) <= lim < T._floor_T(fl) + 3.0          # at the limit, feasible side
+    slower = T.tank_system_reference({'floor': {'T_limit_design': 150.0, 'v_air_auto': False, 'v_air': v * 0.97}})
+    assert T._floor_T(slower.floor_design) > lim                    # any slower is too hot
+    fixed = T.tank_system_reference({'floor': {'T_limit_design': 150.0, 'v_air_auto': False, 'v_air': 10.0}})
+    assert fixed.floor_design['v_air'] == 10.0 and fixed.loss_peak['P_fan'] > r.loss_peak['P_fan']

@@ -7,7 +7,7 @@ inputs and code constants, flowcharts, property plots and example charge / disch
     build_docs('docs/tinless_model_documentation.docx', base_cfg, opt, example_dir='opt_runs/<run>')
 
 Prose lives in the section functions below (thermal/docs_sections.py holds the component
-physics); numbers in tables are read from the code / YAML when the document is built.
+physics); numbers in tables are read from the code / input file when the document is built.
 """
 import datetime as _dt
 import os
@@ -48,10 +48,10 @@ def run_example(base_cfg, opt, log_dir, verbose=False):
 
 def doc_config(base_cfg, opt, top=None, model_yaml='tinless_model_input.yaml'):
     """Full model config for the document's base case (sections 2-7) -> (cfg, description).
-    A model YAML with a design is used as it is. The optimizer YAML is slim (only the physics the optimizer
-    uses, no design), so then the model YAML fills in the rest, with the optimizer YAML's values winning, and
-    the design is the example design (top) when there is one, else the model YAML's. The base case always uses
-    the fitted cell efficiency, whatever cell model the YAML picks: section 4.5 covers every cell option."""
+    A model input file with a design is used as it is. The optimizer input file is slim (only the physics the optimizer
+    uses, no design), so then the model input file fills in the rest, with the optimizer input file's values winning, and
+    the design is the example design (top) when there is one, else the model input file's. The base case always uses
+    the fitted cell efficiency, whatever cell model the input file picks: section 4.5 covers every cell option."""
     import copy
     from . import optimize as O
     from .build import load_config
@@ -59,21 +59,21 @@ def doc_config(base_cfg, opt, top=None, model_yaml='tinless_model_input.yaml'):
         cfg = copy.deepcopy(base_cfg)
         pp = cfg['powerstick']
         pp['cell_case'] = pp['cell_efficiency'] = pp['cell_design_T'] = None
-        return cfg, 'the design in the YAML'
+        return cfg, 'the design in the input file'
     if not os.path.exists(model_yaml):
-        raise ValueError(f"the YAML holds no design and {model_yaml} is missing: pass a model YAML config")
+        raise ValueError(f"the input file holds no design and {model_yaml} is missing: pass a model input file config")
     full = O.merge(load_config(model_yaml), base_cfg)
     if top is not None:
         d = dict(top['design'])
         if top.get('T_min_C') is not None:
             d['T_min_guess_C'] = top['T_min_C']
         cfg = O.design_cfg(full, d, O.merge(opt, {'fidelity': O.DETAILED}))
-        src = ("the example design of section 8, with the optimizer YAML's physics and the model YAML "
-               f"({model_yaml}) for the keys the optimizer YAML doesn't have")
+        src = ("the example design of section 8, with the optimizer input file's physics and the model input file "
+               f"({model_yaml}) for the keys the optimizer input file doesn't have")
     else:
         cfg = full
-        src = (f"the design in {model_yaml}, with the optimizer YAML's physics where the two differ (the "
-               "optimizer YAML holds no design)")
+        src = (f"the design in {model_yaml}, with the optimizer input file's physics where the two differ (the "
+               "optimizer input file holds no design)")
     pp = cfg['powerstick']
     pp['cell_case'] = pp['cell_efficiency'] = pp['cell_design_T'] = None
     return cfg, src
@@ -106,7 +106,7 @@ def yaml_table(doc, yaml_path, prefix=None, exclude=(), size=8):
             continue
         note = 'replaced per design by the optimizer' if k in SET_BY_OPTIMIZER else ''
         rows.append([k, v, c, (note, {'color': DIM, 'italic': True}) if note else ''])
-    doc.table(['YAML key', 'value', 'meaning (YAML comment)', ''], rows, widths=[1.9, 0.9, 3.3, 1.0], size=size)
+    doc.table(['input-file key', 'value', 'meaning (input-file comment)', ''], rows, widths=[1.9, 0.9, 3.3, 1.0], size=size)
 
 
 def opt_inputs_table(doc, opt, groups=None, size=8):
@@ -231,7 +231,8 @@ def sec_optimizer(doc, opt):
           "1/8 in. A variable whose lower and upper bounds are equal is pinned: it is left out of the search.")
     rows = []
     for name, lo, hi, integer, desc in O.design_vars(opt):
-        rows.append([name, f"{lo:g}", f"{hi:g}", 'yes' if integer else 'no', desc])
+        rows.append([name, f"{lo:g}", f"{hi:g}", 'yes' if integer else 'no',
+                     desc.replace('[W/cm2]', '[W_t/cm2 absorbed heat]')])     # older inputs' wording
     doc.table(['variable', 'lower', 'upper', 'integer', 'meaning'], rows, widths=[0.9, 0.6, 0.6, 0.6, 4.4])
     doc.p("How the fractions turn into dimensions (optimize.decode):")
     doc.eq(r's_{ps} = 0.10 + \phi_{ps}\,\left(\min(0.40,\; s_{liner} - 2g_{ps}) - 0.10\right),\qquad '
@@ -257,7 +258,7 @@ def sec_optimizer(doc, opt):
     doc.p("optimize.evaluate_design runs these steps. If any step fails, the design is returned as infeasible with "
           "the violation that stopped it.")
     fig = flowchart({
-        'd': (3.6, 9.4, 'Design vector x  ->  decode  ->  model config\n(YAML + design + fidelity settings)', 'io'),
+        'd': (3.6, 9.4, 'Design vector x  ->  decode  ->  model config\n(input file + design + fidelity settings)', 'io'),
         's': (3.6, 8.2, '1. Shade-open sizing (discharge runs, clean cells)\nT_min, block volume -> shades fully open '
                         'at duration', 'loop'),
         'c1': (3.6, 7.0, 'T_min >= floor?  swing within limits?\nflux target reachable?', 'dec'),
@@ -334,7 +335,7 @@ def sec_optimizer(doc, opt):
            r'P_{drain,idle}}{\eta_{in}} + P_{floor\,fan} + c_{rej}\,P_{rej,idle}')
     doc.p(f"eta_in = {ec['eta_in']} and eta_out = {ec['eta_out']} are the heater supply and inverter efficiencies "
           "(the cost scenario sets them). pi_se is the fraction of the stick's energy lost to side and edge losses "
-          f"(tank.stick_correction). c_rej = {opt['parasitics']['heat_rejection_kWe_per_kWth']} kWe per kWth is the "
+          f"(tank.stick_correction). c_rej = {opt['parasitics']['heat_rejection_kWe_per_kWth']:.3g} kWe per kWth (cost scenarios: 1/30 Pilot, 1/50 FOAK and NOAK) is the "
           "power the dry coolers use per unit of heat rejected. The floor fans run the whole cycle: their charge "
           "and discharge share is a parasitic load in the RTE, their hold share in the standing loss. The "
           "charge buys back the heat the discharge released (a steady cycle), not a uniform T_min -> T_max swing, "
@@ -365,7 +366,7 @@ def sec_optimizer(doc, opt):
     doc.h2('9.5 Capital cost model')
     doc.p("Capex lines, the installed cost (each x (1 + soft costs)):")
     doc.bl([
-        'tank: containment, insulation, supports, floor and foundation (section 5.8, central values of the YAML cost '
+        'tank: containment, insulation, supports, floor and foundation (section 5.8, central values of the input file cost '
         'triples, replaced by the optimizer inputs tank_costs and costs.iso_graphite_per_kg where given);',
         'storage graphite: graphite mass x storage_graphite_per_kg;',
         'powersticks: cells (cell_per_cm2 x 4 s L (1 - f_bare)) + stick_per_m x L + stick_fixed, per stick;',
@@ -401,7 +402,7 @@ def sec_optimizer(doc, opt):
     doc.p("Settings: mutation factor varied randomly in [0.5, 1.0) each generation, crossover probability 0.7, "
           "first population spread evenly over the bounds (a Sobol sample), the whole generation evaluated in "
           "parallel before the population is updated, the shade thickness kept an integer, and no gradient polish "
-          "at the end. The YAML design is one member of the first population. A run stops after maxiter "
+          "at the end. The input file's design is one member of the first population. A run stops after maxiter "
           "generations, when the population has converged (the spread of f under 0.1 % of its mean), or at the "
           "stagnation stop (optimize.StallStop): after min_gen generations, when the best design improved by "
           "less than stall_tol over the last stall_gens generations. An RTE-target run also stops after "
@@ -547,7 +548,7 @@ def _sec_batches(doc, opt):
     doc.h3('Reusing earlier runs')
     doc.p("Before an RTE-target or maximum-RTE case runs, the batch looks for a finished earlier run with the same "
           "inputs (batch.find_reusable) and uses it instead of running again. 'Same inputs' means the same effective "
-          "optimizer inputs (scenario and overrides applied, numbers to 10 digits), the same YAML and lead inputs, "
+          "optimizer inputs (scenario and overrides applied, numbers to 10 digits), the same input file and lead inputs, "
           "and the same model revision. The model revision (optimize.MODEL_REV, now "
           f"'{O.MODEL_REV}') is a label changed whenever a code "
           "change moves the results for the same inputs; a run from an older revision is never reused. Other code "
@@ -605,7 +606,7 @@ def sec_cycle(doc, cy, top, opt):
         ('Block', f"height {cy.m.H_block:.2f} m, r {cy.m.r_in:.3f} - {cy.m.r_out:.3f} m, "
                   f"{cy.T_min_C:.0f} - {cy.T_max_C:.0f} C"),
         ('Shade', f"{d['shade_thickness'] / INCH:.3f} in"),
-        ('Flux target', f"{d['avg_flux']:.2f} W/cm2"),
+        ('Flux target', f"{d['avg_flux']:.2f} W_t/cm2"),
         ('Heater', f"{cy.hm.heater.max_power / 1e3:,.0f} kW, cavity {np.pi * cy.hm.r_in / 2 * 1e3:.0f} mm square"),
         ('Plant', f"{cy.N} sticks + {getattr(cy, 'N_h', cy.N)} heaters ({getattr(cy, 'layout', 'checkerboard')}), tank {cy.tank.geo.D_tank:.1f} x {cy.tank.geo.H_tank:.1f} m"),
         ('Cycle', f"charge {cy.t_charge_hr:.1f} h, hold {cy.t_hold_hr:.1f} h, discharge {cy.t_discharge_hr:.1f} h"),
@@ -680,7 +681,7 @@ def sec_overview(doc, ctx):
           "goes in, how each part is modeled, which numbers are fixed in the code, how the time-stepping runs, how "
           "a plant is assembled and costed, and how the optimizer searches for designs. Notes marked Review flag "
           "approximations, placeholders or possible errors; section 11 lists them all. Numbers in the tables are "
-          "read from the code and the YAML when the document is generated, so they match the code version on the "
+          "read from the code and the input file when the document is generated, so they match the code version on the "
           "title page.")
     doc.h2('1.1 The system')
     doc.p("Electricity heats a large graphite block through resistive heaters (charge). The block is held hot "
@@ -700,7 +701,7 @@ def sec_overview(doc, ctx):
           "the charge. The tank model multiplies the cells into a plant and adds the plant-scale losses, structure "
           "and costs; the cycle accounting turns it into a round-trip efficiency; the optimizer wraps it all.")
     fig = flowchart({
-        'y': (1.6, 8.6, 'YAML inputs\n(tinless_model_input.yaml)', 'io'),
+        'y': (1.6, 8.6, 'Input file\n(tinless_model_input.yaml)', 'io'),
         'o': (5.4, 8.6, 'Optimizer inputs + design\nvariables (optimize.py)', 'io'),
         'b': (3.5, 7.3, 'Geometry and mesh (build.py)\nstick cell + heater cell', 'proc'),
         'r': (5.2, 5.9, 'Discharge transient (tinless.py)\nradiation enclosure, vanes,\nliner, stick, block '
@@ -762,11 +763,13 @@ def sec_overview(doc, ctx):
     doc.bl([
         'Temperatures are in K inside the cell model and in C in the tank model and optimizer outputs; tables say '
         'which.',
-        'Cell flux and target flux are in W/cm2 of active cell area.',
+        'Cell flux and target flux are thermal: the radiant heat absorbed by the active cells, in W_t/cm2 of active '
+        'cell area (W_t = watts thermal). They are not electric power densities: the cells make roughly flux x cell '
+        'efficiency in W_e/cm2 (about 5 W_e/cm2 at a 10 W_t/cm2 target and 50% efficiency).',
         "'Screening' and 'detailed' settings refer to the optimizer's fidelity levels (section 9.7).",
         'file.py:line references point at the code version on the title page.',
-        f"Sections 2-7 use one base case for their numbers ('the YAML case'): {ctx.get('case_src', 'the design in the YAML')}, "
-        "with the fitted cell efficiency (option 1 of section 4.5) whatever cell model the YAML picks, so the "
+        f"Sections 2-7 use one base case for their numbers ('the example case'): {ctx.get('case_src', 'the design in the input file')}, "
+        "with the fitted cell efficiency (option 1 of section 4.5) whatever cell model the input file picks, so the "
         "numbers in sections 2-7 don't change when the cell model does.",
     ])
     doc.h2('1.5 Terms used in this document')
@@ -784,7 +787,8 @@ def sec_overview(doc, ctx):
         ['liner (shield)', 'the thin graphite box around the stick. Its inner face is the emitter the cells see'],
         ['shades, vanes', 'the eight rotating graphite-felt vanes between the block wall and the liner. They throttle '
                           'the radiation to hold the cell flux at the target'],
-        ['target flux', 'the light power absorbed per cm2 of active cell that the shades hold during a discharge'],
+        ['target flux (cell flux)', 'the radiant heat absorbed per cm2 of active cell (W_t/cm2, thermal, not '
+                                    'electric) that the shades hold during a discharge'],
         ['bandgap', "the photon energy a PV cell needs to make electricity. Light at wavelengths longer than the "
                     "bandgap wavelength lambda_g can't be converted"],
         ['emissivity, absorptance', 'how much a surface emits or absorbs compared with a perfect (black) surface; '
@@ -837,7 +841,7 @@ def sec_review(doc):
 
 
 CODE_MAP = [
-    ('thermal/build.py', 'Builds the stick-cell and heater-cell models from the YAML: geometry, mesh, components, '
+    ('thermal/build.py', 'Builds the stick-cell and heater-cell models from the input file: geometry, mesh, components, '
                          'radiation model wiring, degradation, heater power cap.'),
     ('thermal/components.py', 'Powerstick, storage block (conduction), heater and related component classes.'),
     ('thermal/tinless.py', 'TinlessSimulation: discharge (run_simulation) and charge (run_heating_simulation) '
@@ -876,7 +880,7 @@ CODE_MAP = [
     ('thermal/plan2d.py', '2-D plan-view conduction of one repeating layout cell over a full cycle.'),
     ('thermal/plant2d.py', '2-D plan-view model of a whole small plant (edge effects).'),
     ('thermal/report.py', 'Run report (Word) of an optimizer run.'),
-    ('thermal/docs*.py', 'This document.'),
+    ('thermal/docs*.py', 'This document (docs_params.py: the parameter table of Appendix C).'),
 ]
 
 
@@ -885,7 +889,7 @@ def build_docs(path, base_cfg, opt, yaml_path=None, example_dir=None, cy=None, t
     """Write the model documentation to `path` (.docx). example_dir: optimizer run whose best
     design is re-run as the example (default: the latest run in opt_runs/); pass cy / top to
     reuse an example already run; run_example_design=False skips it (quick check). base_cfg: the model or
-    optimizer YAML config (see doc_config); yaml_path: its file (None: guessed from it). lead_detail:
+    optimizer input file config (see doc_config); yaml_path: its file (None: guessed from it). lead_detail:
     heater_leads.lead_for_design result for the example lead figure (else a lead-table point). -> path"""
     import importlib
     from . import docs_secA, docs_secB, docs_secC, docs_secD, docs_secE, docs_secF
@@ -934,7 +938,7 @@ def build_docs(path, base_cfg, opt, yaml_path=None, example_dir=None, cy=None, t
     sec_numerics(doc, numerics)                                        # 10
     sec_review(doc)                                                    # 11
     doc.h1('Appendix A. Alternative model options')
-    doc.p('The code keeps some older or alternative models that the current YAML settings switch off. They are '
+    doc.p('The code keeps some older or alternative models that the current input-file settings switch off. They are '
           'listed here, with the setting that selects them, so a reader knows they exist and that the results '
           "above don't use them.")
     for mod in (docs_secA, docs_secB, docs_secC, docs_secD):
@@ -943,6 +947,9 @@ def build_docs(path, base_cfg, opt, yaml_path=None, example_dir=None, cy=None, t
             f(doc, ctx)
     doc.h1('Appendix B. Code map')
     doc.table(['file', 'contents'], [list(r) for r in CODE_MAP], widths=[1.8, 5.3])
+    from . import docs_params
+    importlib.reload(docs_params)
+    docs_params.sec_parameters(doc, ctx)                               # Appendix C
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     doc.save(path)
     say(f"written {path} ({len(doc.reviews)} review items)")

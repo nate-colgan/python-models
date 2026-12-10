@@ -1,7 +1,7 @@
 """Model documentation, part F: the TPV cell efficiency models (section 4.5) and the graphite emissivity
 (section 7.2). Called from docs_secA (sec_stick, sec_properties).
 
-Numbers are computed live from the code and the YAML base case (thermal/cells.py, thermal/properties.py).
+Numbers are computed live from the code and the example case (thermal/cells.py, thermal/properties.py).
 """
 import copy
 
@@ -12,19 +12,19 @@ from .docs_secA import ref, _plt
 C2K = 273.15
 BLUE, GREEN, ORANGE, GRAY = '#2F5F9E', '#2E7D32', '#B5520A', '#777777'
 CASE_COLORS = {'2J_opt': BLUE, '3J_opt': GREEN}
-FLUXES = (3.0, 5.0, 8.0, 10.0, 15.0)       # W/cm2: the optimizer's avg_flux range
+FLUXES = (3.0, 5.0, 8.0, 10.0, 15.0)       # W_t/cm2: the optimizer's avg_flux range
 
 
 # --------------------------------------------------------------------------
 # helpers
 # --------------------------------------------------------------------------
 def _base_table(cfg):
-    """The YAML cell emissivity table (not an _opt table a case may have put on the built model)."""
+    """The input file cell emissivity table (not an _opt table a case may have put on the built model)."""
     return [(tuple(r[0]), float(r[1]), float(r[2]), float(r[3])) for r in cfg['emissivity_tables'][0]['value']]
 
 
 def _optics(cfg):
-    """(f_bare, f_active, r_ratio, eps_in_fn) of the YAML base case."""
+    """(f_bare, f_active, r_ratio, eps_in_fn) of the example case."""
     from .properties import graphite_emissivity, liner_eps_in
     p = cfg['powerstick']
     em = graphite_emissivity(cfg).emitter
@@ -53,7 +53,7 @@ def _design_point(cfg, case_name, flux):
 
 
 def _fit_point(cfg, flux):
-    """The quadratic fit at one target flux: liner inner-face T [C] at which the YAML cells absorb that flux,
+    """The quadratic fit at one target flux: liner inner-face T [C] at which the example-case cells absorb that flux,
     and the efficiency there (per all absorbed power)."""
     from scipy.optimize import brentq
     from . import cells as CL
@@ -88,8 +88,10 @@ def sec_cell_models(doc, ctx, m):
                  "spectrum; w_n: integration weights; R_n: the radiation resistance between the liner and the stick "
                  "at wavelength lambda_n (two long surfaces facing each other). The stick's own emission is "
                  f"neglected because it is water-cooled. {ref('cells.py', 'def stick_exchange')}.")
-    doc.eq(r'q_{cell,k} = \frac{Q_{cell,k}}{10^4\,A_{step}\,f_{cell}}\;\;[\mathrm{W/cm^2\ of\ cell}]',
-           where="the cell flux: what the shades control to the target (section 4.3).")
+    doc.eq(r'q_{cell,k} = \frac{Q_{cell,k}}{10^4\,A_{step}\,f_{cell}}\;\;[\mathrm{W_t/cm^2\ of\ cell}]',
+           where="the cell flux: absorbed heat (W_t, watts thermal) per cm2 of active cell, what the shades control "
+                 "to the target (section 4.3). It is not the electric output: that is the cell flux x the cell "
+                 "efficiency.")
     doc.p("The cell efficiency is the fraction of that absorbed power that comes out as DC electricity. The "
           "model has four ways to set it. The cost scenario picks one (section 9.6):")
     who = {}
@@ -121,23 +123,23 @@ def sec_cell_models(doc, ctx, m):
     Tpk = -b_ / (2 * a_)
     doc.h3('Option 1: fitted panel efficiency (Pilot)')
     doc.p("A quadratic fit of efficiency against the emitter temperature, for cells with a bandgap wavelength "
-          f"lambda_g of 1.24, 1.38 or 1.55 um (section 7.5). The YAML cells have lambda_g = {bg} um, taken from the "
+          f"lambda_g of 1.24, 1.38 or 1.55 um (section 7.5). The example-case cells have lambda_g = {bg} um, taken from the "
           f"first band edge of the emissivity table ({ref('axial.py', 'self.band_gap = tab[0][0][1]')}). The emitter "
           "temperature is the liner inner face, ring by ring, and a factor reduces the efficiency slightly as the "
-          "cell flux q rises (W/cm2):")
+          "cell flux q rises (W_t/cm2):")
     doc.eq(r'\eta_0 = a\,T_{Li}^2 + b\,T_{Li} + c,\qquad \eta = \eta_0\;0.998^{\,2\,q_{cell}\,(1-\eta_0)},\qquad '
            r'P_{el,k} = (1 - D_c)\,\eta\,Q_{cell,k}')
     doc.p(f"For lambda_g = {bg} um, eta_0 peaks at {panel_efficiency(bg, Tpk):.3f} at T = {Tpk:.0f} K "
-          f"({Tpk - C2K:.0f} C). At the target flux of {qset:g} W/cm2 the flux factor is "
+          f"({Tpk - C2K:.0f} C). At the target flux of {qset:g} W_t/cm2 the flux factor is "
           f"{0.998 ** (2 * qset * (1 - panel_efficiency(bg, Tpk))):.3f}. The efficiency multiplies everything the "
           "active cells absorb, including the long-wavelength light below the bandgap that they can't convert "
-          f"(the YAML cells absorb {tab[-1][1]:g} of it). The fit is "
+          f"(the example-case cells absorb {tab[-1][1]:g} of it). The fit is "
           "read as electricity per total absorbed power, and that is intended (checked 2026-12-04).")
     doc.review(f"panel_efficiency: the docstrings ({ref('properties.py', 'η = η_0(T) · 0.998^(2 · flux · η_0)')}, "
                f"{ref('components.py', 'η = η_0 · 0.998^(2 · flux · η_0)')}) write the flux exponent as "
                f"2 flux eta_0, but the code uses 2 flux (1 - eta_0) ({ref('properties.py', 'return eta_0 * (0.998')}). "
                f"Which one is meant? The difference is {_dfac(bg, m.T_min, qset):.2f} % at T_min and "
-               f"{_dfac(bg, m.T_max, qset):.2f} % at T_max for q = {qset:g} W/cm2: small today, but it grows with "
+               f"{_dfac(bg, m.T_max, qset):.2f} % at T_max for q = {qset:g} W_t/cm2: small today, but it grows with "
                "flux and as eta_0 falls.")
     doc.review("Where the fit comes from isn't recorded: which cell and emitter it describes, what cell temperature, "
                "and whether it was efficiency per absorbed power or per above-bandgap power. It ignores the cell "
@@ -148,7 +150,7 @@ def sec_cell_models(doc, ctx, m):
 
     # ---- option 2
     doc.h3('Option 2: flat efficiency')
-    doc.p("Setting the optimizer input cells.efficiency (or the YAML powerstick.cell_efficiency) to a number uses "
+    doc.p("Setting the optimizer input cells.efficiency (or the input file powerstick.cell_efficiency) to a number uses "
           "that efficiency everywhere, with no dependence on temperature or flux. It overrides options 1 and 3. No "
           "cost scenario uses it now. NOAK used a flat 55 % until 2026-12-04.")
 
@@ -179,14 +181,14 @@ def sec_cell_models(doc, ctx, m):
           "So the flux they absorb at a given liner temperature depends on the bandgap, and the bandgap depends on "
           "T_design. The model solves the two together. It guesses T_design, sets the bandgap from it, finds the "
           "liner temperature that gives the target flux with that bandgap, and repeats until the two temperatures "
-          f"agree (a root solve, {ref('cells.py', 'def design_temperature')}). The YAML key "
+          f"agree (a root solve, {ref('cells.py', 'def design_temperature')}). The input-file key "
           "powerstick.cell_design_T [K] (optimizer: cells.design_T_C [C]) sets T_design directly instead.")
     doc.p("The bottom (lowest) bandgap, which sets lambda_g, is a fit in T_design:")
     doc.eq(r'E_{g,bottom} = g_0 + g_1 t + g_2 t^2,\quad t = T_{design}[\mathrm{K}]/1000,\qquad '
            r'\lambda_g = 1.2398 / E_{g,bottom}')
     doc.p("The stick's emissivity table is replaced for these cells by two bands split at lambda_g: the cells absorb "
           "0.95 above the gap and 0.02 below it (98 % of the long-wavelength light reflected). The bare and inactive "
-          "areas keep the YAML table's values: those of its first band above the gap, those of its last band below "
+          "areas keep the input file table's values: those of its first band above the gap, those of its last band below "
           f"({ref('cells.py', 'def opt_table')}).")
     doc.p(("Efficiency. ", {'bold': True}),
           "The efficiency of these cells is defined per watt absorbed ABOVE the bandgap, eta_inband. It is a fit in "
@@ -221,7 +223,7 @@ def sec_cell_models(doc, ctx, m):
         'each junction 70 mV below the open-circuit voltage it would have with only radiative losses (record '
         'cells today are about 85 mV below);',
         'series resistance 15 mOhm cm2, junctions in series;',
-        'cells at the 25 C cooling water + 0.5 K per W/cm2 (26-37 C), so no separate cell-temperature or flux '
+        'cells at the 25 C cooling water + 0.5 K per W_t/cm2 (26-37 C), so no separate cell-temperature or flux '
         'derate is applied;',
         'bandgaps chosen for the highest efficiency per total absorbed heat at T_design;',
         'efficiency defined as electricity / (incident - reflected) light, as in LaPotin et al. (Nature 2022) '
@@ -250,13 +252,13 @@ def sec_cell_models(doc, ctx, m):
             row += ([f"{d['T_dC']:.0f}", f"{d['Eg']:.3f} / {d['lam_g']:.2f}", f"{d['eta_in'] * 100:.1f}",
                      f"{d['share'] * 100:.0f}", f"{d['eta_tot'] * 100:.1f}"] if d else ['-'] * 5)
         rows.append(row)
-    doc.p(f"The table shows each option on the YAML stick and liner ({cfg['powerstick']['side_len'] * 1e3:.0f} mm "
+    doc.p(f"The table shows each option on the example-case stick and liner ({cfg['powerstick']['side_len'] * 1e3:.0f} mm "
           f"stick in a {cfg['powerstick']['liner_side_len'] * 1e3:.0f} mm liner, f_bare = "
           f"{cfg['powerstick']['f_bare']:g}, f_active = {cfg['powerstick']['f_active']:g}, the selected liner "
           "emissivity) across the optimizer's range of target flux, at the design point (clean cells, emitter at "
           "the temperature that gives the target flux). Efficiencies are per total absorbed power unless marked "
           "'above gap'.")
-    hdr = ['target flux [W/cm2]', 'fit: T_Li [C]', 'fit: eta [%]']
+    hdr = ['target flux [W_t/cm2]', 'fit: T_Li [C]', 'fit: eta [%]']
     for name in CL.OPT_CASES:
         hdr += [f"{name}: T_design [C]", 'E_g [eV] / lambda_g [um]', 'eta above gap [%]', 'above-gap share [%]',
                 'eta [%]']
@@ -266,15 +268,15 @@ def sec_cell_models(doc, ctx, m):
                 'the optimized cells. Solid: a cell designed for the emitter temperature it runs at. Dashed: cells '
                 'designed for 1200, 1500 and 1800 C, run 300 C either side of that (the range the off-design '
                 'correction was fitted over). Right: efficiency per total absorbed power at the design point versus '
-                'target flux for the three options on the YAML stick.', name='Figure 4.5.2')
+                'target flux for the three options on the example-case stick.', name='Figure 4.5.2')
     except Exception as e:                                      # noqa: BLE001
         print(f"[docs_secF] cell figure: {type(e).__name__}: {e}")
     cooler = [q for q in FLUXES if q in fit_pts and all(q in pts[n] and pts[n][q]['T_dC'] < fit_pts[q]['T_C']
                                                          for n in pts)]
     if cooler:
-        doc.p("At the same target flux the optimized cells can run with a cooler liner than the YAML cells "
-              f"(here at {', '.join(f'{q:g}' for q in cooler)} W/cm2). Their bandgap wavelength is longer than the "
-              "YAML cells' "
+        doc.p("At the same target flux the optimized cells can run with a cooler liner than the example-case cells "
+              f"(here at {', '.join(f'{q:g}' for q in cooler)} W_t/cm2). Their bandgap wavelength is longer than the "
+              "example-case cells' "
               f"{bg} um, so they absorb a wider band of the spectrum at 0.95 and reach the flux at a lower emitter "
               "temperature. As the target flux rises, T_design rises and the bandgap wavelength shortens.")
     doc.review("The off-design correction was fitted only within 300 C of T_design. At the end of a discharge, "
@@ -313,7 +315,7 @@ def _sec_ss(doc, cfg):
         f"the light below the gap and {case.abs_above:g} above it); parasitic loss {p.f_parasitic:g} of the above-gap "
         "power;",
         f"open-circuit voltage = bandgap - {p.W_oc:g} V per junction, {p.dVoc_dT * 1e3:g} mV/K, ideality "
-        f"{p.n_ideal:g}, no series resistance; cells at {p.T_sink_C:g} C + {p.R_th:g} K per W/cm2;",
+        f"{p.n_ideal:g}, no series resistance; cells at {p.T_sink_C:g} C + {p.R_th:g} K per W_t/cm2;",
         "bottom gap E_b chosen for the highest efficiency per total absorbed heat at T_design; the top gap E_t "
         "then chosen for the most power; a bottom-gap offset dEg (optimizer cells.dEg or the optional design "
         "variable cell_dEg, -0.40 to 0 eV) moves the bottom gap down for more power per area at some efficiency.",
@@ -333,13 +335,13 @@ def _sec_ss(doc, cfg):
         except CL.CellDesignOutOfRange as e:
             rows.append([f"{q:g}", 'off the table', '-', '-', '-', '-', '-'])
             print(f"[docs_secF] 2J_SS at {q}: {e}")
-    doc.table(['target flux [W/cm2]', 'T_design [C]', 'E_b / E_t [eV]', 'lambda_g [um]', 'eta above gap [%]',
+    doc.table(['target flux [W_t/cm2]', 'T_design [C]', 'E_b / E_t [eV]', 'lambda_g [um]', 'eta above gap [%]',
                'above-gap share [%]', 'eta [%]'], rows, widths=[0.9, 0.9, 1.1, 0.8, 0.9, 0.9, 0.7], size=8)
     doc.p("Same stick and liner as the table above, dEg = 0, clean cells at the design point.")
     doc.review(f"A target flux that needs cells designed below {case.T_design_range_C[0]:.0f} C or above "
                f"{case.T_design_range_C[1]:.0f} C is off the contractor's table. The design is then infeasible "
-               "(optimizer violation cell_design) instead of extrapolated. On the YAML stick the low end is about "
-               "4.6 W/cm2.")
+               "(optimizer violation cell_design) instead of extrapolated. On the example-case stick the low end is about "
+               "4.6 W_t/cm2.")
     doc.review(f"Off design, the emitter is clamped to within {case.off_design_max_C:.0f} C of T_design (the "
                "table's range), with a warning once per run.")
 
@@ -369,7 +371,7 @@ def _fig_cells(cfg, pts, fit_pts):
         qq = [x for x in FLUXES if x in pts[name]]
         ax.plot(qq, [pts[name][x]['eta_tot'] * 100 for x in qq], 'o-', color=CASE_COLORS.get(name, GRAY), lw=1.6,
                 ms=4, label=name)
-    ax.set_xlabel('target cell flux [W/cm2]')
+    ax.set_xlabel('target cell flux [W_t/cm2]')
     ax.set_ylabel('efficiency, all absorbed power [%]')
     ax.set_title('at the design point', fontsize=9)
     ax.legend(fontsize=6.5)
@@ -423,8 +425,8 @@ def sec_graphite_emissivity(doc, ctx, T_lo, T_hi):
         ['IG210 gray (in use)'] + [f"{float(P.gr_emis_IG210(t + C2K)):.3f}" for t in Tc],
         ['old linear 0.679 + 6e-5 T[K]'] + [f"{float(P.gr_emis(t + C2K)):.3f}" for t in Tc],
     ], widths=[2.1] + [0.9] * len(Tc), size=8.5)
-    doc.p("The models are picked in the YAML, so either can be switched back with one line:")
-    doc.table(['YAML key', 'options', 'this build', 'applies to'], [
+    doc.p("The models are picked in the input file, so either can be switched back with one line:")
+    doc.table(['input-file key', 'options', 'this build', 'applies to'], [
         ['graphite_emissivity.emitter', 'IG210_spectral, IG210_gray, linear', sel['emitter'],
          'liner inner face, liner-bottom plate inner face'],
         ['graphite_emissivity.gray', 'IG210_gray, linear', sel['gray'],
@@ -437,7 +439,7 @@ def sec_graphite_emissivity(doc, ctx, T_lo, T_hi):
         doc.fig(_fig_graphite(T_lo, T_hi), 'Graphite emissivity. Left: the IG210 spectral data, with the blackbody '
                 'spectrum at 1500 C and 2400 C (scaled to a peak of 1) to show which wavelengths carry the heat. '
                 'Right: the gray (Planck-mean) value versus temperature, against the old linear model. Shaded: block '
-                'operating range of the YAML case.', name='Figure 7.2')
+                'operating range of the example case.', name='Figure 7.2')
     except Exception as e:                                      # noqa: BLE001
         print(f"[docs_secF] graphite figure: {type(e).__name__}: {e}")
     doc.review("The data are near-normal (measured close to perpendicular to the surface) and are used as "

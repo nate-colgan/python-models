@@ -53,7 +53,7 @@ The spreadsheet's three later cost columns map to the scenarios here:
 | `costs.charge_electrics_per_kW` | 75 | **0** | **0** | **0** | $/kW (included in interconnect) |
 | `costs.inverter_per_kW` | 100 | **0** | **0** | **0** | $/kW (included in interconnect) |
 | `costs.heat_rejection_per_kWth` | 125 | **780** | **567** | **496** | $/kWth peak stick heat rejection |
-| `parasitics.heat_rejection_kWe_per_kWth` | 0.03 | **0.05** | **0.05** | **0.05** | kWe/kWth |
+| `parasitics.heat_rejection_kWe_per_kWth` | 0.03 | **1/30** | **1/50** | **1/50** | kWe/kWth |
 
 Unchanged in all scenarios (no spreadsheet equivalent; keep the current values):
 
@@ -110,7 +110,7 @@ On-site assembly is 10 / 8 / 5 h at $150/h.
 - Without the margin it would be 600 / 540 / 486.
 - The spreadsheet's own risk log notes that dry coolers may cost more than this.
 
-**`heat_rejection_kWe_per_kWth`** = 1/20, the spreadsheet's dry-cooling ratio (BAC Trillium, 95 °F dry bulb).
+**`heat_rejection_kWe_per_kWth`** = 1/30 (Pilot) and 1/50 (FOAK, NOAK), Nate 2026-12-10. It was 1/20, the spreadsheet's dry-cooling ratio (BAC Trillium, 95 °F dry bulb). A flat ratio for now; it may later depend on the coolant temperature and become an optimizer variable.
 
 ## 2. YAML tank and graphite rates (central values)
 

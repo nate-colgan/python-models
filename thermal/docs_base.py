@@ -1,6 +1,6 @@
 """Building blocks for the model documentation (thermal/docs.py): a Word document wrapper
-with equations (rendered with matplotlib mathtext), flowcharts, review call-outs, and a
-YAML reader that keeps the inline comments."""
+with equations (rendered with matplotlib mathtext), flowcharts, review call-outs, and an
+input-file (YAML) reader that keeps the inline comments."""
 import io
 import re
 
@@ -215,11 +215,11 @@ def flowchart(boxes, arrows, size=(7.0, 6.0), groups=(), fontsize=8.0, title=Non
 
 
 # --------------------------------------------------------------------------
-# YAML with comments
+# input file with comments
 # --------------------------------------------------------------------------
 def yaml_with_comments(path):
     """[(dotted key, raw value text, comment)] for every scalar / list leaf of a block-style
-    YAML file; comment-only lines indented under a key are appended to its comment."""
+    input file; comment-only lines indented under a key are appended to its comment."""
     out, stack = [], []
     last = None
     try:

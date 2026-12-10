@@ -1,7 +1,7 @@
 """Model documentation: section 4.6 (heater and the charge cell), 4.7 (deposition and
 degradation), 6 (transient simulation) and the matching appendix-A alternatives.
 
-Numbers are read from the YAML (ctx['base_cfg']), the optimizer settings (ctx['opt']) and
+Numbers are read from the input file (ctx['base_cfg']), the optimizer settings (ctx['opt']) and
 the code (function defaults, constants) when the document is built. file:line references
 are found by searching the source, so they follow the code.
 """
@@ -62,7 +62,7 @@ def _ring_means(T, r):
 
 
 def _geom_model(ctx):
-    """Stick model geometry from the YAML (cheap: no radiation model). None on failure."""
+    """Stick model geometry from the input file (cheap: no radiation model). None on failure."""
     try:
         from .build import build_tinless
         return build_tinless(ctx['base_cfg'], geometry_only=True)
@@ -150,7 +150,7 @@ def _sec_heater(doc, cfg, opt, cy):
         f"Starting state: every node at T_min ({_ref('build.py', 'np.full((nA, nR), float(m.T_min))')}). This is "
         "a simplification: it is not the temperature field a discharge actually leaves behind.",
     ])
-    doc.table(['YAML heater input', 'value', 'use'], [
+    doc.table(['heater input', 'value', 'use'], [
         ['element', 'graphite tube', f"element sized at the power cap: {describe(el)}; r_h = {r_h:.4f} m "
                                                     f"({_ref('heater.py', 'def element')}). Tube diameter D = sqrt(rho_e legs^2 H P "
                                                     "/ (V^2 pi w (1 - w))), with P the heater power, V the supply voltage, "
@@ -219,7 +219,7 @@ def _sec_heater(doc, cfg, opt, cy):
     if fig is not None:
         dP = getattr(_fig_heater_curve, 'dP', np.nan)
         doc.fig(fig, "Heater power per meter and heater temperature against cavity-wall temperature (the same at all "
-                     "heights), from the equations above, for the YAML heater. Left of the knee the heater is at its "
+                     "heights), from the equations above, for the example-case heater. Left of the knee the heater is at its "
                      "power cap (phase 1); right of it, at its temperature limit (phase 2). Charging slows sharply as "
                      "the wall gets close to the heater limit. The cavity area ratio barely changes the radiation "
                      f"exchange: between area ratios 3 and 7 the power differs by at most {dP * 100:.1f}%. The cavity "
@@ -252,7 +252,7 @@ def _sec_heater(doc, cfg, opt, cy):
         ['heater', 'heater temperature solve', 'Brent, xtol 1 K, maxiter 50', _ref('tinless.py', 'lambda Th: _total_q')],
         ['heater', 'heater solve bracket', '[max T_w + 0.1 K, T_h,max]', _ref('tinless.py', 'T_lo = T_inner_max + 0.1')],
         ['heater', 'heater fallback', 'T_h = T_h,max (power may exceed cap)', _ref('tinless.py', 'T_h = heater.max_temperature')],
-        ['heater', 'heater power cap', f"max_power_per_m x H ({P_cap / 1e6:.2f} MW in the YAML)",
+        ['heater', 'heater power cap', f"max_power_per_m x H ({P_cap / 1e6:.2f} MW in the input file)",
          _ref('heater.py', 'def heater_max_power')],
         ['heater', 'heater-cell initial state', 'uniform T_min', _ref('build.py', 'np.full((nA, nR), float(m.T_min))')],
     ]
@@ -292,14 +292,14 @@ def _fig_heater_curve(h, H, cfg):
                 P.append(q(T_hmax)); Th.append(T_hmax)
         curves[ar] = (np.array(P), np.array(Th))
     P, Th = curves[float(h['area_ratio'])]
-    ax[0].plot(_C(Tw), P / 1e3, c='C3', label=f"YAML heater, area ratio {h['area_ratio']}")
-    ax[1].plot(_C(Tw), _C(Th), c='C3', label=f"YAML heater, area ratio {h['area_ratio']}")
+    ax[0].plot(_C(Tw), P / 1e3, c='C3', label=f"example-case heater, area ratio {h['area_ratio']}")
+    ax[1].plot(_C(Tw), _C(Th), c='C3', label=f"example-case heater, area ratio {h['area_ratio']}")
     # sensitivity to the cavity size (used in the caption)
     P3, P7 = curves[3.0][0], curves[7.0][0]
     _fig_heater_curve.dP = float(np.max(np.abs(P3 - P7) / P7))
     for a in ax:
         a.axvline(T_max - C2K, c='0.5', lw=0.8, ls=':')
-        a.text(T_max - C2K, 0.04, ' YAML T_max ', fontsize=7, color='0.4', ha='right',
+        a.text(T_max - C2K, 0.04, ' example-case T_max ', fontsize=7, color='0.4', ha='right',
                transform=a.get_xaxis_transform())
         a.set_xlabel('cavity wall temperature [C]')
         a.grid(alpha=0.3)
@@ -441,17 +441,17 @@ def _sec_deposition(doc, ctx, cfg, opt, cy):
            r"\varepsilon_{inact}' = \varepsilon_{inact} + D_c\,(e_{end} - \varepsilon_{inact}),\qquad "
            r"\varepsilon_{active}' = \varepsilon_{active},\qquad \eta' = (1 - D_c)\,\eta",
            where=f"D_b, D_c: bare-area and cell degradation (0 to 1); e_end: emissivity of a fully coated surface, "
-                 f"default {0.8}; eta: cell efficiency, multiplied by sim.cell_eff_factor = 1 - D_c in every "
+                 f"default {0.7} (carbon near room temperature, constant); eta: cell efficiency, multiplied by sim.cell_eff_factor = 1 - D_c in every "
                  f"radiation step ({_ref('build.py', 'sim.cell_eff_factor = 1.0 - D_deg')}, "
                  f"{_ref('axial.py', 'cell_eff_factor', 2)}).")
     em = cfg['emissivity_tables'][0]['value']
     ex_D = float(opt.get('deposition', {}).get('cell_replace_D', 0.1))
-    e_end = float(opt.get('deposition', {}).get('emis_end', 0.8))
+    e_end = float(opt.get('deposition', {}).get('emis_end', 0.7))
     trows = []
     for (b, a, eb, ei) in em:
         trows.append([f"{b[0]}-{b[1]} um", f"{a}", f"{eb} -> {eb + ex_D * (e_end - eb):.3f}",
                       f"{ei} -> {ei + ex_D * (e_end - ei):.3f}"])
-    doc.p(f"The YAML emissivity table, clean and at D_c = D_b = {ex_D} (the point where the cells are replaced), "
+    doc.p(f"The input-file emissivity table, clean and at D_c = D_b = {ex_D} (the point where the cells are replaced), "
           f"with e_end = {e_end}:")
     doc.table(['band', 'eps_active (unchanged)', 'eps_bare', 'eps_inactive'], trows, widths=[1.4, 1.7, 2.0, 2.0])
     doc.p("The block is always sized with the clean table, so a degraded model has exactly the same geometry as a "
@@ -501,7 +501,7 @@ def _sec_deposition(doc, ctx, cfg, opt, cy):
         ['deposition', 'deposit integration', 'trapezoid over recorded times / 3.154e7 s/yr',
          _ref('tinless.py', 'dep_C_nm     = np.trapz')],
         ['deposition', 'gas diffusivity enhancement', 'x3.5 (C and metal)', _ref('deposition.py', 'conv_factor = 3.5')],
-        ['deposition', 'degradation e_end (default)', '0.8', _ref('build.py', "e_end = float(deg.get('emis_end', 0.8))")],
+        ['deposition', 'degradation e_end (default)', '0.7', _ref('build.py', "e_end = float(deg.get('emis_end', 0.7))")],
     ]
     return rows
 
@@ -561,7 +561,7 @@ def sec_transient(doc, ctx):
           "have no heat capacity at all (review item in 6.2). Around the discharge, a sizing loop (6.7) sets T_min and the block volume. This section covers "
           "what is repeated and in what order, the step sizes, the stopping rules, and what is recorded.")
     fig = flowchart({
-        'y': (3.7, 7.0, 'Inputs: YAML (dt_*, sub_steps, end_time, T_min, swing, flux target,\n'
+        'y': (3.7, 7.0, 'Inputs: input file (dt_*, sub_steps, end_time, T_min, swing, flux target,\n'
                         'heater, tank) + optimizer fidelity (dt_scale, tolerances)', 'io'),
         'b': (3.7, 5.9, 'build_tinless: stick cell, mesh, vanes (ray-traced anchors),\nblock at uniform T_max', 'proc'),
         'd': (2.4, 4.6, 'Discharge transient (6.2)\nstick in until T_avg = T_min', 'loop'),
@@ -579,10 +579,10 @@ def sec_transient(doc, ctx):
     doc.h2('6.1 Inputs and settings')
     rk = dict(end_time=cfg['end_time'], dt_short=cfg['dt_short'], dt_medium=cfg['dt_medium'], dt_long=cfg['dt_long'],
               dt_short_duration=cfg.get('dt_short_duration', 3600), sub_steps=cfg['sub_steps'])
-    doc.p("The time-step and run settings come from the YAML. The optimizer evaluates many designs, so it "
+    doc.p("The time-step and run settings come from the input file. The optimizer evaluates many designs, so it "
           "runs them with coarser settings to save time; we call this screening. The last column shows what "
           f"screening changes (dt_scale = {dts:g} multiplies the time steps).")
-    doc.table(['setting', 'YAML', 'meaning in the code', 'optimizer screening'], [
+    doc.table(['setting', 'input file', 'meaning in the code', 'optimizer screening'], [
         ['end_time', f"{rk['end_time']:,} s ({rk['end_time'] / 3600:.1f} h)",
          'longest discharge simulated; the optimizer uses max(end_time, 4 x duration)', 'same rule'],
         ['dt_short', f"{rk['dt_short']} s", 'time step for the first dt_short_duration seconds, while the vanes are '
@@ -601,13 +601,13 @@ def sec_transient(doc, ctx):
         ['storage.T_min', f"{cfg['storage']['T_min']} K", 'block-average temperature at which the stick is removed '
                                                          '(T_ps_cutoff); starting guess for the sizing loop',
          'T_max - swing_guess'],
-        ['storage.avg_flux', f"{cfg['storage']['avg_flux']} W/cm2", 'target cell flux the vanes hold', 'design variable'],
+        ['storage.avg_flux', f"{cfg['storage']['avg_flux']} W_t/cm2", 'target cell flux the vanes hold', 'design variable'],
         ['tank.block_axial_losses', f"{cfg.get('tank', {}).get('block_axial_losses', True)}",
          'take roof and floor losses out of the top and bottom rings in both runs', 'True'],
     ], widths=[1.35, 1.1, 3.3, 1.35], size=8)
     doc.p("Screening values come from optimize._run_kw "
           f"({_ref('optimize.py', 'return dict(dt_scale=dts, dt_at_shade_limit')}). The notebook, cycle.py and the "
-          "example in section 8 use the YAML values: dt_scale = 1, dt_at_shade_limit = None, and the "
+          "example in section 8 use the input-file values: dt_scale = 1, dt_at_shade_limit = None, and the "
           "conduction-only tail is kept.")
 
     # ---------------------------------------------------------------- 6.2 discharge
@@ -703,7 +703,7 @@ def sec_transient(doc, ctx):
                f"for fixed vanes ({_ref('axial.py', 'dQ_dTw=self._pw(')}), not the controller. So the heat actually "
                "removed (storage.last_Q_wall) differs from the recorded start-of-step Q_rad, and the sum of "
                "Q_rad x dt (used for E_rad, eta_block and heat rejection) isn't exactly the block's energy loss. "
-               "We estimate the difference is below 1% at the YAML steps, growing with dt_scale. "
+               "We estimate the difference is below 1% at the input-file steps, growing with dt_scale. "
                "Neither last_Q_wall nor the update's energy error is recorded; recording them would give an "
                "energy-balance check.")
 
@@ -714,7 +714,7 @@ def sec_transient(doc, ctx):
           "radiation solve, from the vane state just computed "
           f"({_ref('tinless.py', 'if t < dt_short_duration')}). The first rule that matches is used:")
     dsl = 'dt_at_shade_limit if given, else dt_short'
-    doc.table(['#', 'condition', 'dt', 'YAML / screening value'], [
+    doc.table(['#', 'condition', 'dt', 'input file / screening value'], [
         ['1', 't < dt_short_duration', 'dt_short', f"{rk['dt_short']} s / {rk['dt_short'] * dts:g} s"],
         ['2', 'vanes fully closed (f_shade == f_shade_max, s = 0)', dsl,
          f"{rk['dt_short']} s / {rk['dt_long'] * dts:g} s"],
@@ -728,25 +728,25 @@ def sec_transient(doc, ctx):
           "vane state, not on an estimate of how accurate the step was. Inside each step the conduction solver "
           "uses n_sub = max(sub_steps, ceil(dt / (0.9 dt_crit))) sub-steps, where dt_crit is the longest stable "
           f"explicit conduction step (section 4.1) ({_ref('components.py', 'n_sub = max(n_sub, int(np.ceil(time_step / (safety * dt_crit))))')}).")
-    doc.review(f"The YAML comments don't match the code. tinless_model_input.yaml says dt_medium is 'used when shade "
+    doc.review(f"The input-file comments don't match the code. tinless_model_input.yaml says dt_medium is 'used when shade "
                f"is active and not clamped' and dt_long is 'used when shade is clamped at f_shade_max'. In the code "
                f"({_ref('tinless.py', 'f_shade == self.f_shade_max')}), vanes clamped closed get dt_short (or "
                "dt_at_shade_limit), and dt_long is used when the vanes are fully OPEN and after the stick is "
                "removed. The comment only matches the optimizer screening call. Also, dt_short_duration isn't "
-               "scaled by dt_scale, and the YAML end_time comment says '50 hr' but 240000 s is 66.7 h.")
+               "scaled by dt_scale, and the input file end_time comment says '50 hr' but 240000 s is 66.7 h.")
     doc.review("There is no time-step error control. We haven't documented a time-step convergence check (for "
                "example, halving all dt_* and comparing t_open, T_open, stick energy and deposit). The optimizer "
                f"screens at dt_scale = {dts:g}.")
     rows += [
         ['transient', 'dt_short / dt_medium / dt_long', f"{rk['dt_short']} / {rk['dt_medium']} / {rk['dt_long']} s "
-                                                         f"(screening x{dts:g})", 'YAML; ' + _ref('tinless.py', 'if t < dt_short_duration')],
-        ['transient', 'dt_short_duration', f"{rk['dt_short_duration']} s (not scaled)", 'YAML'],
+                                                         f"(screening x{dts:g})", 'input file; ' + _ref('tinless.py', 'if t < dt_short_duration')],
+        ['transient', 'dt_short_duration', f"{rk['dt_short_duration']} s (not scaled)", 'input file'],
         ['transient', 'dt at vanes-closed limit', f"dt_short (screening {rk['dt_long'] * dts:g} s)",
          _ref('tinless.py', 'f_shade == self.f_shade_max')],
         ['transient', 'conduction sub-steps', f"max({rk['sub_steps']}, ceil(dt / (0.9 dt_crit)))",
          _ref('components.py', 'n_sub = max(n_sub, int(np.ceil(time_step / (safety * dt_crit))))')],
         ['transient', 'snapshot interval', '600 s (every step once dt > 600 s)', _ref('sizing.py', 'snap_every=600')],
-        ['transient', 'discharge end_time', f"{rk['end_time']:,} s (optimizer: max(that, 4 x duration))", 'YAML; '
+        ['transient', 'discharge end_time', f"{rk['end_time']:,} s (optimizer: max(that, 4 x duration))", 'input file; '
          + _ref('optimize.py', "cfg['end_time'] = max(")],
     ]
     if cy is not None:
@@ -769,7 +769,8 @@ def sec_transient(doc, ctx):
     doc.eq(r'Q_{tgt} = q_{tgt}\,A_{cell},\quad A_{cell} = 4\,w\,L\,(1-f_{bare})\,f_{active},\qquad '
            r's = \left\{0\ \mathrm{if}\ Q_{lo} \geq Q_{tgt};\ \ 2\ \mathrm{if}\ Q_{hi} \leq Q_{tgt};\ \ '
            r'\mathrm{root\ of}\ \sum Q_{cell}(s) = Q_{tgt}\ \mathrm{otherwise}\right\}',
-           where='Q_tgt [W]: target heat into the cells; q_tgt [W/cm2]: target cell flux (storage.avg_flux); A_cell '
+           where='Q_tgt [W]: target heat into the cells; q_tgt [W_t/cm2]: target cell flux (storage.avg_flux; heat '
+                 'absorbed by the active cells, not electric output); A_cell '
                  '[cm2]: active cell area of the stick (w: stick face width, L: stick height, f_bare: bare fraction, '
                  'f_active: active fraction of the rest); Q_lo, Q_hi [W]: total cell heat with the vanes closed / '
                  'open; s: vane position from 0 (closed) to 2 (open). Values between the closed (s = 0), 10 deg '
@@ -816,7 +817,7 @@ def sec_transient(doc, ctx):
                f"({_ref('tank.py', 't_end = float(r[')}) and optimize.discharge_metrics count energy only from "
                "steps with ps_active True, but use t_end = t_ps_removed, which includes that last step's duration. "
                "So the stick power P_stick = E_e / t_end reads low by about dt_last / t_end: roughly 0.5-1% at "
-               "YAML steps and up to about 2% at screening steps. That's the same size as the sizing tolerance. "
+               "input-file steps and up to about 2% at screening steps. That's the same size as the sizing tolerance. "
                "The step's deposition is also 0. The axial diagnostics, on the other hand, keep the step "
                "(_on = ... or t_ps_removed == t), which is inconsistent. We're sure of the behavior; the size of "
                "the effect is estimated.")
@@ -828,7 +829,7 @@ def sec_transient(doc, ctx):
           "cycle._charge and by optimize._charge / heater_search, both with the roof/floor loss on "
           f"({_ref('cycle.py', 'for_storage(hm.storage)')}). It is simpler than the discharge:")
     doc.bl([
-        f"The time step is fixed at the YAML dt_short ({rk['dt_short']} s; times dt_scale in optimizer screening), "
+        f"The time step is fixed at the input-file dt_short ({rk['dt_short']} s; times dt_scale in optimizer screening), "
         "for n_steps = int(end_time / dt) steps at most. The dt_short / medium / long rules of 6.3 don't apply.",
         'Each step: solve T_h and the heat into each ring at the start-of-step wall temperatures (4.6), compute the '
         'roof/floor loss, then update_temps(T, +Q, dt, sub_steps, Q_out = sink). Unlike the discharge, the heater '
@@ -985,7 +986,7 @@ def sec_transient(doc, ctx):
     doc.review("Off-by-one-step pairing in shade_open_point: f_shade[i] and Q_cell[i] describe the state at "
                f"time[i-1] (6.9) but are paired with time[i] and T_avg[i] ({_ref('sizing.py', 'is_open = on &')}). "
                "So the opening is detected about one step late, and T_open comes out about one step's temperature "
-               "drop too low: about 2.5-5 K at YAML steps, against a tol_T of 2-3 K. The loop converges on this "
+               "drop too low: about 2.5-5 K at input-file steps, against a tol_T of 2-3 K. The loop converges on this "
                "biased definition, so in the final design the vanes probably open slightly before T_min, with a "
                "brief power sag at the end. We're sure of the indexing; the size of the effect is estimated.")
     doc.review("Sizing loop robustness. The volume update assumes t_open is proportional to V (true while the "
@@ -1155,7 +1156,7 @@ def _fig_dt_shade(cy):
     a.plot(th, qmax, c='C0', lw=0.8, ls=':', label='vanes open')
     a.plot(th, np.asarray(r['Q_cell'], float)[k] / A, c='k', lw=1.3, label='delivered')
     a.axhline(m.avg_flux, c='C3', lw=0.9, label='target')
-    a.set_ylabel('cell flux [W/cm2]')
+    a.set_ylabel('cell flux [W_t/cm2]')
     a.set_ylim(0, min(np.nanmax(qmax) * 1.05, m.avg_flux * 4) if np.isfinite(np.nanmax(qmax)) else None)
     a.legend(fontsize=7, ncol=3)
     a = ax[1]

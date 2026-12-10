@@ -57,6 +57,10 @@ TANK_DEFAULTS = {
                 'f_foot': 1.21},
     'floor': {'plate_t': 0.020, 'k_steel': 45.0, 'fin_h': 0.14, 'fin_t': 0.010, 'fin_pitch': 0.14,
               'channel_clearance': 0.05, 'v_air': 6.0, 'K_minor': 3.0, 'eta_fan': 0.6,
+              # v_air_auto: size the air speed per design, the lowest in [v_air_min, v_air_max] that keeps the
+              # floor max and the column spot at T_limit_design on the design day (T_air_design); fan power goes
+              # ~ v^3. False -> the fixed v_air. (Nate 2026-12-10)
+              'v_air_auto': True, 'v_air_min': 1.0, 'v_air_max': 20.0,
               'T_limit_normal': 93.0, 'T_limit_annexM': 200.0,
               # design limit on the floor max / column spot (warning + optimizer constraint); None ->
               # T_limit_annexM. Below Annex M to keep headroom for a cooling-fan failure.
@@ -774,11 +778,50 @@ def _design_bottom(geo, c, T_max):
     return cd, b, fl, it
 
 
+def _floor_T(fl):
+    return max(fl['T_floor_max'], fl['T_floor_col'])
+
+
+def size_floor_air(geo, c, T_max, rtol=0.005):
+    """Floor air speed (floor.v_air_auto): the lowest v_air in [v_air_min, v_air_max] whose design-day floor
+    (columns re-designed at each speed, _design_bottom) keeps max(floor max, column spot) <= floor_limit(c).
+    Bisection on log(v) to rtol (0.5% in speed, ~1.5% in fan power), feasible side kept. Returns
+    (c with floor.v_air set, _design_bottom output). If even v_air_max is too hot it is used and the
+    floor warning / optimizer constraint flags the design; if v_air_min already meets the limit it is used.
+    v_air_auto false -> c unchanged (fixed v_air)."""
+    f = c['floor']
+
+    def run(v):
+        cv = dict(c, floor=dict(f, v_air=float(v)))
+        out = _design_bottom(geo, cv, T_max)
+        return cv, out, _floor_T(out[2])
+
+    if not f.get('v_air_auto', False):
+        return c, _design_bottom(geo, c, T_max)
+    T_lim = floor_limit(c)
+    lo, hi = float(f['v_air_min']), float(f['v_air_max'])
+    best = run(hi)
+    if best[2] > T_lim:
+        return best[0], best[1]
+    r_lo = run(lo)
+    if r_lo[2] <= T_lim:
+        return r_lo[0], r_lo[1]
+    while hi / lo > 1.0 + rtol:
+        mid = math.sqrt(lo * hi)
+        r = run(mid)
+        if r[2] <= T_lim:
+            hi, best = mid, r
+        else:
+            lo = mid
+    return best[0], best[1]
+
+
 def _system(hz, c, T_max, hist=None, stick=None):
     """Shared core. hist = (t, T_side, T_top, T_bot) in C for the cycle average."""
     geo = tank_geometry(hz, c)
     warn = list(geo.warnings)
-    cd, b, fl, it = _design_bottom(geo, c, T_max)
+    c, (cd, b, fl, it) = size_floor_air(geo, c, T_max)        # c['floor']['v_air'] = the sized speed
+    fl = dict(fl, v_air=c['floor']['v_air'])
     warn += cd.warnings
     design = losses(T_max, T_max, T_max, geo, hz, cd, c, T_air=c['T_air_design'])
     if not it['converged']:
@@ -937,7 +980,7 @@ def cell_loss_sink(m, cfg_tank=None, eta_e=0.45):
                      T_max=g['T_hi'] - C2K, rho_g=g['rho'], t_discharge=c['duration_hr'] * 3600.0)
     hz = size_hot_zone(st, c['P_rated'], c['duration_hr'], g['A_h'], layout=c.get('layout', 'checkerboard'))
     geo = tank_geometry(hz, c)
-    cd = _design_bottom(geo, c, st.T_max)[0]
+    c, (cd, *_) = size_floor_air(geo, c, st.T_max)
     sink = CellLossSink.from_system(hz, geo, cd, c, st.T_min, st.T_max)
     sink.info['provisional'] = True
     return sink

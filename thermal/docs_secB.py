@@ -1,7 +1,7 @@
 """Model documentation, sections 4.2-4.4: radiation in the stick cavity, the rotating-vane
 shades, and the liner / liner-bottom models (plus their alternatives for Appendix A).
 
-Numbers are pulled live: the in-use model is built from the YAML (view factors from the
+Numbers are pulled live: the in-use model is built from the input file (view factors from the
 on-disk cache when present) and solved at a few wall temperatures; code line references
 are located by searching the source, so they follow edits."""
 import copy
@@ -319,7 +319,7 @@ def sec_radiation(doc, ctx):
     rows = []                                                       # numerical-settings summary
     if not R['ok']:
         doc.h2('4.2 Radiation in the stick cavity')
-        doc.p('The YAML does not select the axial vane model (radiation.axial: true, shade.model: vanes); '
+        doc.p('The input file does not select the axial vane model (radiation.axial: true, shade.model: vanes); '
               'sections 4.2-4.4 describe that configuration. See Appendix A for the alternatives.')
         return rows
     m, ax, a = R['m'], R['ax'], R['a']
@@ -386,7 +386,7 @@ def sec_radiation(doc, ctx):
     # ---------------------------------------------------------------- surfaces
     doc.h3('Enclosure surfaces')
     doc.p(f"For each anchor the cavity is split into N = {a.N} surfaces (", (_ref(CO, 'names = [f\'B{k}', ), {'mono': True}),
-          '). The table lists them, with areas for the current YAML. The cavity is ', f"{S:.4f} m",
+          '). The table lists them, with areas for the current input file. The cavity is ', f"{S:.4f} m",
           ' square (side S; A = S/2 is the half-side). The block conduction model (section 4.1) is axisymmetric, '
           'so it uses a round bore of radius r_in = 2S/π = ', f"{m.r_in:.4f} m",
           '. That circle has the same perimeter as the square, so a block ring has the same wall area in both '
@@ -434,7 +434,7 @@ def sec_radiation(doc, ctx):
         'set of turned vanes isn\'t mirror-symmetric.',
         'Vane faces are split at every block-ring edge (lower zone included) and into 2 bins along the vane '
         'length, so the vane temperature can vary with height and along the vane. The bin count is fixed in '
-        'the code, not set in the YAML.',
+        'the code, not set in the input file.',
         'The closed-octagon footprint (|x|, |y| ≤ 1.5 l and |x| + |y| ≤ 2 l, the area the closed vanes enclose; '
         'l is the vane layout length, section 4.3) is only used to split the floor and ceiling into "in" and '
         '"out" surfaces. It doesn\'t move when the vanes turn.',
@@ -449,7 +449,7 @@ def sec_radiation(doc, ctx):
     rows += [['radiation', 'cavity surfaces per vane anchor', f"{a.N} ({n} block, {na} liner, "
               f"{len(face_f) + len(face_d)} vane faces, {len(ends)} vane ends, E, R, 4 floor/ceiling)",
               _ref(CO, 'def _vane_enclosure')],
-             ['radiation', 'vane face bins along length', '2 (not in YAML)', _ref(AX, 'n_bins=2')]]
+             ['radiation', 'vane face bins along length', '2 (not in the input file)', _ref(AX, 'n_bins=2')]]
 
     # ---------------------------------------------------------------- view factors
     doc.h3('View factors: ray tracing in the square geometry')
@@ -504,7 +504,7 @@ def sec_radiation(doc, ctx):
           '. A fresh trace of one anchor takes a few seconds.')
     doc.p('How many rays are enough? The vane study (', (_ref(CO, 'def vane_ray_convergence'), {'mono': True}),
           ') found the heat fraction at 2^15 rays within 0.014% of the value at 2^18 rays. It used the S = 1.2 m '
-          'study layout, H = 6 m, at 5° and 30°. The YAML comment quotes ~0.02% for 2^14 rays.')
+          'study layout, H = 6 m, at 5° and 30°. The input-file comment quotes ~0.02% for 2^14 rays.')
     doc.review('The square/vane ray tracer has no analytic validation test. The cylinder tracer is tested '
                'against Howell C-93 (a standard view-factor catalog; tests/test_viewfactors.py), but the square '
                'tracer isn\'t. A simple test would be a square duct with no vanes against the rectangular-duct '
@@ -513,7 +513,7 @@ def sec_radiation(doc, ctx):
                'rescales them. Confidence in the totals: high. In individual small-surface rows: moderate. '
                f"{_ref(CO, 'def _vane_enclosure')}.")
     rows += [['radiation', 'rays per surface (vane anchors)',
-              f"{n_rays} (YAML radiation.vane_rays); {opt_rays or '2^12'} in optimizer screening",
+              f"{n_rays} (input file radiation.vane_rays); {opt_rays or '2^12'} in optimizer screening",
               _ref(BU, "vane_rays")],
              ['radiation', 'ray sampler', 'scrambled Sobol 4-D, seed 2024 + surface index (fixed)',
               _ref(CO, 'qmc.Sobol(4')],
@@ -682,7 +682,7 @@ def sec_radiation(doc, ctx):
         'The floor and ceiling (in and out) are adiabatic and reradiating, so no heat is lost by radiation '
         'through the cavity ends. Heat lost through the roof and floor insulation is taken from the block '
         'rings by the tank model instead (section 5).',
-        'The ~1 cm gap between the ceiling and the liner is treated as closed. The YAML keys '
+        'The ~1 cm gap between the ceiling and the liner is treated as closed. The input-file keys '
         'cavity_ends.emissivity and cavity_ends.ceiling_gap are read but not used.',
         b0_txt,
     ])
@@ -802,7 +802,7 @@ def sec_radiation(doc, ctx):
         "side of it, so two Newton solves per step are enough; the third anchor isn't solved "
         f"({_ref(AX, 'ALL_ANCHORS = False')}). For this document's figures and tables all three are solved. "
         "There is no control inside an anchor solve.",
-        f"Target: Q_tgt = q_nom · A_cells = {m.sim.nominal_cell_flux:g} W/cm² × {A_cell:,.0f} cm² = "
+        f"Target: Q_tgt = q_nom · A_cells = {m.sim.nominal_cell_flux:g} W_t/cm² × {A_cell:,.0f} cm² = "
         f"{Q_tgt / 1e3:.2f} kW, summed over all rings. There is no limit on individual rings. A_cells is the "
         "active cell area, n_act · A_step · (1 − f_bare) · f_active (n_act: number of liner rings beside the "
         "stick; A_step: stick area per ring).",
@@ -1049,12 +1049,12 @@ def sec_radiation(doc, ctx):
              ['liner bottom', 'pad sensitivity', 'central difference ±0.05 K', _ref(AX, 'def Q_and_dQ')]]
     doc.h3('Fixed internal values (sections 4.2-4.4)')
     doc.p('The numerical settings used in sections 4.2-4.4, and where each is set. Most are fixed in the code; '
-          'the "value" column says when one comes from the YAML.')
+          'the "value" column says when one comes from the input file.')
     doc.table(['area', 'setting', 'value', 'where'], [list(r) for r in rows], widths=[0.85, 1.9, 2.95, 1.4], size=7.5)
 
     # ---------------------------------------------------------------- remaining review items
     doc.review('Stale code and comments that may confuse readers. In correlations.py, the ψ code '
-               '(VANE_PSI_GRID = None) says it is "used by the vane hybrid" but isn\'t. The YAML comment '
+               '(VANE_PSI_GRID = None) says it is "used by the vane hybrid" but isn\'t. The input-file comment '
                '"f_shade is found by bisection" and the dt_long note don\'t apply to the vane model. '
                'Q_through_openings means nothing for the vane surface names. '
                f"{_ref(CO, 'VANE_PSI_GRID = None')}.")
