@@ -39,7 +39,8 @@ The plant is a 25 MW AC, 50 h thermal battery:
 | `thermal/axial.py` | Axial radiation model in use: ring-resolved cavity radiation with vane shades and the liner / liner bottom; supplies `dQ/dT_wall` for the implicit wall coupling. |
 | `thermal/viewfactors.py` | Cavity view factors (Sobol Monte Carlo), vane ray trace, axial mesh. Disk cache in `radiation.vf_cache_dir`, which the optimizer turns off. |
 | `thermal/components.py` | `StorageModule` / `GraphiteBlock` (radial–axial conduction), heater, etc. Block temperature: `storage.block.temp_dist[i_ax, i_rad]`, where `[:, 0]` is the inner-wall node. |
-| `thermal/properties.py` | Material properties, `panel_efficiency` (TPV fit), `LINER_GRAY` (grafoil). |
+| `thermal/properties.py` | Material properties, `panel_efficiency` (TPV fit), `LINER_GRAY` (grafoil), `storage_material` (graphite block / petcoke beds). |
+| `thermal/bed.py` | Petcoke particulate storage: bed conductivity (ZBS + radiation), Janssen wall pressure, iso-graphite cavity-wall plate sizing and its thermal resistance / heat capacity. |
 | `thermal/deposition.py` | Carbon / tungsten vapour deposition on the cells and bare areas. |
 | `thermal/sizing.py` | `run_discharge`, `shade_open_point`, `shade_open_resize` (block sizing). |
 | `thermal/tank.py` | Plant around the per-stick results: hot-zone layout, tank, insulation, columns, floor cooling, foundation, losses, capex. Closed-form, milliseconds. **Temperatures in °C here.** |
@@ -72,7 +73,7 @@ are °C. Energies in the optimizer records are MWh per cycle (`*_MWh`) or kWh pe
 4. **Graphite wall check.** The minimum web between neighboring cavities must be at least 0.30 m.
 5. **Tank.** `tank_system` sized on the clean stick's discharge-average AC power: N_ps = ceil(P_rated / P_stick_AC).
 6. **Lifetime-average wear.** A second discharge at twice the lifetime-mean degradation (`lifetime_mean_D`). Performance is the average of the clean and worn runs, which is the exact average over every cycle of the life for performance that is linear in wear.
-7. **Energy per cycle, RTE and capex.** Objective = lifetime capex + electricity price × energy lost over the life (default mode `lifetime_cost`), or lifetime capex alone at an RTE target (mode `min_capex`, §11). Every record carries `obj_cost`, the cost it is ranked by.
+7. **Energy per cycle, RTE, capex and opex.** Objective = capex + opex (default mode `lifetime_cost`), or capex + O&M opex at an RTE target (mode `min_capex`, §11). Definitions since 2026-12-09 in §4 'Capex, opex and RTE'. Every record carries `obj_cost`, the cost it is ranked by.
 
 `OPT_DEFAULTS` holds everything that is not physics (economics, costs, limits, fidelity). The
 notebook's `OPT_INPUTS` overrides it. Physics inputs come from the YAML.
@@ -114,9 +115,17 @@ popsize 10 (100 designs per generation), 25 generations. A full run is about 330
   - Runs have used $75/MWh and $150/MWh; the run folder suffix `_p75` / `_p150` records which.
   - Capex is reported separately, without the electricity term.
   - Don't reintroduce separate buy/sell prices or revenue.
-- Net RTE = (AC out − floor-cooling fans − heat-rejection fans and pumps) / AC in. Hold losses are included.
-  - "Before parasitic loads" (`RTE_gross`) excludes the fans.
-  - The floor fans run all cycle. Heat rejection uses 0.03 kW_e per kW_th.
+- **Capex, opex and RTE (Nate, 2026-12-09; MODEL_REV '2026-12-09 RTE without hold, capex installed, discounted opex'):**
+  - Capex (`capex0`) = installed cost incl. soft costs, nothing else.
+  - O&M opex (`opex_om`) = cell replacements + bare-area cleanings (cleanings at a replacement not counted twice), present value at `economics.discount_rate` (default 0.07 real, Nate: "devalue opex based on standard interest rates"), each event at its year. `opex_om_nominal` = undiscounted.
+  - Electricity opex (`loss_cost`) = elec_price × (AC in − net AC out) per cycle × cycles/yr × annuity factor (1 − (1+r)^−Y)/r (10.3 at 7%, 30 yr). It is the net bill (energy lost), not the gross purchase. `opex_elec_nominal` = undiscounted.
+  - `capex_total` = capex + O&M opex (the min_capex / max_rte tie-break objective); `lifetime_cost` = capex + all opex (price mode).
+  - Net RTE = net AC / AC in over charge + discharge only: no hold (hold time in practice unknown). Floor fans counted during t_charge + t_dis; leads idle during the discharge only.
+  - Hold loss reported separately: `P_standby` = (insulation loss at T_max + lead idle drain) / eta_in + floor fans + heat rejection of idle leads; `E_standby_hold` over the hold; `RTE_hold` = the old RTE incl. hold (checked equal to the old code: 38.44%). Weekly NOAK: RTE without hold ~1.6 pt higher.
+  - The heater-lead table (`docs_secE`) still prices lead energy undiscounted.
+- **Deposition switch (Nate, 2026-12-09):** `opt['deposition']['surfaces']` = 'all' (default) | 'bare' (cells stay clean: no replacements, bare areas still deposit and get cleaned) | 'none' (no deposition anywhere, no cleanings). Batch setup key `deposition` (labels 'clean cells' / 'no deposition', folder tags `_cleancells` / `_nodep`); the batch summary puts the (storage, deposition) variants side by side, reference ('graphite', 'all'). Same design (NOAK $25 weekly, before discounting): 'all' 40.05%, 'bare' 40.75%, 'none' 40.82%. [opt_batch] `DEPOSITION_COMPARE`.
+- Net RTE numerator = AC out − floor-cooling fans − heat-rejection fans and pumps.
+  - "Before parasitic loads" (`RTE_gross`) excludes the fans. Heat rejection uses 0.03 kW_e per kW_th.
 - P_stick is the discharge-average power, not the setpoint power.
 - Inverter efficiency is 98% each way. Life is 30 years with 52.1 cycles/yr. Soft costs are +30% on all capex, including replacements.
 - Wear: D = deposit / 10 nm, linear.
@@ -183,7 +192,15 @@ popsize 10 (100 designs per generation), 25 generations. A full run is about 330
     - Typical eta_total (DC / all absorbed) at 10 W/cm2: 2J ~52%, 3J ~54% (eta_inband 58-59%).
     - **`2J_SS` (2026-12-07):** the contractor's (Sylvia Spruytte) 2-junction tandem model, spec `docs/tpv_ss_tandem_cell_spec.md`, about 2-3 points below 2J_opt. Physics in `thermal/ss_tandem.py` (blackbody, VF 1, R_sub 0.98, a_above 1, f_parasitic 0.10, Voc = Eg - 0.2 V, -2 mV/K, R_th 0.5 K cm2/W, 25 C sink); parameters `data/ss_tandem_params.json`; table `data/ss_tandem_2J.npz` (+ `_design.csv`) built by `tools/generate_ss_tandem_table.py` (~20 s, self-check 300 points, `--plot-maps`). Axes T_design 1300-2200 C, dEg -0.40..0 eV, emitter - design -400..+400 C; linear interpolation, bottom gap a cubic spline in T_design. `cells.SSCase`: basis above-gap, bin edge hc/E_b, absorptance 1.0 above / 0.02 below. T_design from the same self-consistent `design_temperature`; off the table -> `CellDesignOutOfRange` -> optimizer violation `cell_design` (no extrapolation; YAML stick: flux below ~4.6 W/cm2). Off-design emitter clamped to +-400 C. Bottom-gap offset dEg: optimizer `cells.dEg`, YAML `powerstick.cell_dEg`, optional design variable `cell_dEg` (OPTIONAL_VARS, -0.40..0, off by default). Typical at the YAML stick, dEg 0: 10 W/cm2 -> T_design 1599 C, E_b 0.988 / E_t 1.140 eV, eta_inband 55.8%, eta_total 49.1%. Tests `tests/test_ss_tandem.py` (spec 8.1-8.6).
 - **Graphite emissivity (Nate, 2026-12-04):** YAML `graphite_emissivity` (`properties.graphite_emissivity`): `emitter` = the liner (shield) inner face the cells see, default `IG210_spectral` (measured IG210, Hi-TRACE / Zenodo 6033315, T-independent, 0.948 -> 0.526 over 1-20 um); `gray` = every other graphite surface (stick-cavity block wall, liner outer face, heater cavity wall, heater element when `heater.emissivity: null`, the 2-D plant models), default `IG210_gray` (its Planck mean, 0.845-0.917 over 1000-2600 C, a quadratic in 1000/T). `linear` = the old 0.679 + 6e-5 T on either key. Code defaults are the IG210 models; both YAML cells set them explicitly, and `heater.emissivity: null` (was 0.85). Old gray: 0.755-0.851, so the new walls run more emissive. Shade vanes stay 0.9.
-- **Run reuse and physics changes:** `optimize.MODEL_REV` is written to each batch run's `inputs.json`; `batch.find_reusable` reuses only runs with the same value. Bump it whenever a code change moves results for the same inputs. Runs before 2026-12-04 (IG210 / cells change) have none and are never reused. 2026-12-07: '2026-12-07 2J_SS cells for FOAK / NOAK'.
+- **Storage medium: petcoke bed (Nate, 2026-12-08):** optimizer `opt['storage'] = {'material': 'graphite' (default, the solid block) | 'petcoke_25mm' | 'petcoke_mix'}` (read with .get, not in OPT_DEFAULTS; YAML `storage.material`; batch setup key `storage`, run-folder tail `_pc25` / `_pcmix`). Code: `thermal/bed.py`, `properties.storage_material` (StorageMaterial: rho, cp, k, bulk), `StorageModule.mat` / `.wall`; the graphite path is numerically unchanged (MODEL_REV not bumped). Tests `tests/test_bed.py`.
+  - Particle density and cp = the block graphite; bulk density = fill x particle: 25 mm spheres fill 0.62 (899 kg/m3); 25 + 2 mm mix 0.80 (1160 kg/m3; 2 mm bed fills the 25 mm voids at 0.474).
+  - Bed k: VDI Heat Atlas D6.3 (Zehner-Bauer-Schlunder unit cell, Breitbach-Barthels radiation 4 sigma T^3 d / (2/eps - 1), phi 0.0077, C_f 1.25, Smoluchowski gas gap, argon 1 atm), particle k = block graphite, eps = IG210 gray. Mix: the 25 mm skeleton with the 2 mm bed as its void "fluid". k at 300 / 1200 / 2400 C: 25 mm 1.3 / 10.8 / 26.3; mix 3.2 / 7.6 / 14.4 W/m K (radiation grows with void size and T^3).
+  - Cavity walls: iso-graphite plate boxes around each stick and heater cavity, sized per design (1/4 in minimum fails: ~75-80 mm stick, ~40 mm heater at 25 MW NOAK). Janssen pressure (mu 0.3, K 0.4, R_h = bed annulus area / cavity perimeter), plate stress p a^2 / (2 t^2) + F / t = tank.sigma_allow(T_max) (column creep, ~3 MPa). Thermal model: plate resistance t / k + wall film (1.3 + 5 d / D) k_bed / d added to the wall half resistance, plate heat capacity on ring 0 (estimate with stick walls only); plant: exact perimeter, plate mass costed at the iso graphite (column) price, in footprint, load, foundation and webs.
+  - Price `costs.petcoke_per_kg` (default $0.25/kg, every scenario) on the 'storage petcoke' line; 'cavity walls (iso graphite)' its own line.
+  - Same design, NOAK 25 MW: graphite 40.04% / $145.2M; 25 mm 39.42% / $170.9M; mix 39.55% / $163.7M (lower bulk density -> bigger tank; plates). Batch comparison: [opt_batch] `STORAGE_COMPARE`.
+  - `iso_graphite` (2026-12-09): solid block with the iso graphite properties (gr_rho 1860, gr_cp Entegris ~2050-2180 J/kg K at 1700-2500 C, gr_tcx ~34-42 W/m K) at `costs.iso_graphite_per_kg` (NOAK $2 vs $0.50 storage graphite); batch tag `_iso`. Same-design check (graphite optima of batch_20261208_171852, screening): $25/MWh design +$10.6M lifetime capex (storage +$13.4M, tank -$5.4M), RTE +0.73 pt (swing 659 -> 772 C from the higher k, mass -18%); max-RTE design +$9.7M, +0.25 pt. Break-even iso price ~$1.0-1.2/kg at NOAK.
+  - Not modeled: bed support floor, wall effect on packing near the plates, settling / ratcheting over cycles, gas other than argon at 1 atm.
+- **Run reuse and physics changes:** `optimize.MODEL_REV` is written to each batch run's `inputs.json`; `batch.find_reusable` reuses only runs with the same value. Bump it whenever a code change moves results for the same inputs. Runs before 2026-12-04 (IG210 / cells change) have none and are never reused. 2026-12-07: '2026-12-07 2J_SS cells for FOAK / NOAK'. 2026-12-09: '2026-12-09 RTE without hold, capex installed, discounted opex'. Price runs count as finished when the folder has a report_*.docx (they write no optimum.json).
 - **Heater cost** (per heater): `costs.heater_fixed` + element graphite mass × `heater_graphite_per_kg` (None = `iso_graphite_per_kg`) + `charge_electrics_per_kW` × heater power.
   - Without a scenario, `heater_fixed` is 0.
   - Scenario `heater_fixed` (Nate's values, 2026-11-24): Pilot $7,500, FOAK $6,000, NOAK $4,500, not scaled with heater power. The spreadsheet's 1 MW_th heater without its graphite body is $7,681 / $6,031 / $4,331, for reference.
@@ -430,7 +447,7 @@ this mode.
 
 - **Inputs.**
   - `objective: {mode: 'min_capex', rte_target: 0.30, rte_tol: 0.001}`.
-  - Objective = `capex_total` (initial + cell replacements + cleanings, with soft costs).
+  - Objective = `capex_total` (capex + O&M opex, present value since 2026-12-09; with soft costs).
   - Net RTE < `rte_target` is a constraint violation ('rte').
   - `rte_tol` 0.001 = 0.1 percentage point (Nate: "don't want it off by >0.1%").
 - **Heater leads without a price.**

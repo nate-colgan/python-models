@@ -424,6 +424,64 @@ def storage_tcx(temp):
     return 20
     #return np.interp(temp_C_interp, temp_C, conductivity)
 
+def _vprop_any(fn, T):
+    """fn(T) as an array shaped like T (property functions here may return a constant)."""
+    T = np.asarray(T, float)
+    return np.asarray(fn(T), float) * np.ones_like(T)
+
+
+# Storage media (cfg storage.material; optimizer opt['storage']['material']). 'graphite' = the baseline solid
+# block (storage_rho / storage_cp / storage_tcx above). Petcoke particulate beds (thermal/bed.py, Nate 2026-12-08):
+# particles with the baseline block's density, cp and conductivity; bulk density = solid fraction x particle
+# density; effective conductivity from particle size and temperature (bed.bed_k); each stick and heater cavity
+# lined with an iso-graphite plate box sized per design (bed.wall_design). 'iso_graphite' (Nate 2026-12-09): a solid
+# block of isostatic graphite, with the iso graphite properties used elsewhere in the model (gr_rho 1860 kg/m3, gr_cp
+# Entegris temperature-dependent, gr_tcx 115 -> 34 W/mK) at the iso graphite price (optimizer costs.iso_graphite_per_kg).
+STORAGE_MATERIALS = ('graphite', 'petcoke_25mm', 'petcoke_mix', 'iso_graphite')
+
+
+class StorageMaterial:
+    """A storage medium: rho(T) [kg/m3, bulk], cp(T) [J/kgK], k(T) [W/mK, effective]; bulk True for a
+    particulate bed (needs cavity-wall plates); fill = solid fraction (1 for the solid block)."""
+
+    def __init__(self, name, rho, cp, k, bulk=False, fill=1.0, label=None):
+        self.name, self.rho, self.cp, self.k = name, rho, cp, k
+        self.bulk, self.fill = bool(bulk), float(fill)
+        self.label = label or name
+
+    def __repr__(self):
+        return f"StorageMaterial({self.name!r})"
+
+
+_STORAGE_CACHE = {}
+
+
+def storage_material(spec=None):
+    """The StorageMaterial for spec: None / 'graphite', a material name (STORAGE_MATERIALS), a model cfg
+    dict (its storage.material) or a StorageMaterial."""
+    if isinstance(spec, StorageMaterial):
+        return spec
+    if isinstance(spec, dict):
+        spec = (spec.get('storage') or {}).get('material')
+    name = str(spec or 'graphite').lower()
+    if name not in STORAGE_MATERIALS:
+        raise ValueError(f"storage.material must be one of {STORAGE_MATERIALS}, not {spec!r}")
+    if name not in _STORAGE_CACHE:
+        if name == 'graphite':
+            mat = StorageMaterial('graphite', storage_rho, storage_cp, storage_tcx, label='graphite block')
+        elif name == 'iso_graphite':
+            mat = StorageMaterial('iso_graphite', lambda T: _vprop_any(gr_rho, T)[()], gr_cp, gr_tcx,
+                                  label='iso graphite block')
+        else:
+            from . import bed
+            m = bed.MATERIALS[name]
+            fill = m['fill']
+            mat = StorageMaterial(name, lambda T, f=fill: f * _vprop_any(storage_rho, T)[()], storage_cp,
+                                  bed.bed_k_fn(name), bulk=True, fill=fill, label=m['label'])
+        _STORAGE_CACHE[name] = mat
+    return _STORAGE_CACHE[name]
+
+
 # Thermax (640 kg/m3), measured: k = K0 * exp(B * T[C])  [W/m-K]
 THERMAX_K0 = 0.04916
 THERMAX_B = 0.0011

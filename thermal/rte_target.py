@@ -133,7 +133,7 @@ def trim(rows, best_row, base_cfg, opt, log_dir=None, fidelity=None, workers=8, 
                    x_names=[v[0] for v in O.design_vars(opt)], trim_status=status, trim_target=target, trim_tol=tol,
                    fidelity='detailed')
         out.update(status=status, row=row, n_evals=len(evaluated), wall_min=(time.perf_counter() - t0) / 60)
-        say(f"RTE trim: {status}: RTE {row['RTE'] * 100:.2f}%, lifetime capex ${row['capex_total'] / 1e6:,.2f}M "
+        say(f"RTE trim: {status}: RTE {row['RTE'] * 100:.2f}%, capex + O&M opex ${row['capex_total'] / 1e6:,.2f}M "
             f"({len(evaluated)} detailed evaluations, {out['wall_min']:.1f} min)")
         return out
 

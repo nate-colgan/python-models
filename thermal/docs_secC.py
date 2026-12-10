@@ -459,6 +459,13 @@ def _sec_deposition(doc, ctx, cfg, opt, cy):
           f"{opt.get('deposition', {}).get('d_dead_nm')} nm is the thickness taken as fully degraded. How this is "
           "averaged over the plant life is in section 9.4: D rises and resets with each replacement and cleaning "
           "(a saw-tooth), and it is represented by one run at 2x the mean D.")
+    doc.p(("Switching deposition off. ", {'bold': True}),
+          "The optimizer input deposition.surfaces (batch case key deposition) sets where the deposit lands: 'all' "
+          "(the default), 'bare' (the cells stay clean: D_c = 0, no efficiency loss, no darkening of the inactive "
+          "area and no cell replacements; the bare area still darkens and is cleaned) or 'none' (no deposit on the "
+          "stick: D_c = D_b = 0, no replacements or cleanings). The rate model above still runs; its result is "
+          "just not applied. Use it to see what deposition costs, or for a stick design that keeps the cells "
+          f"clean. This build: '{opt.get('deposition', {}).get('surfaces', 'all')}'.")
     doc.review("The rate is evaluated at the plain average liner temperature over the active rings "
                f"({_ref('tinless.py', '_T_e = self._dep_T_emitter')}). The rate rises exponentially with temperature "
                f"(about x2 per {np.log10(2) * 2100 ** 2 / B_C:.0f} K near 2100 K). So if the liner is hotter at one "

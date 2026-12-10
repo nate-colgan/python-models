@@ -307,12 +307,13 @@ def square_side(r_eq):
     return math.pi * float(r_eq) / 2.0
 
 
-def spacing(name, r_out, r_in, A_hcav):
+def spacing(name, r_out, r_in, A_hcav, t_wall=0.0):
     """Stick-heater center spacing d [m]: plan area per stick = the stick cell's graphite
-    pi (r_out^2 - r_in^2) + its square cavity (pi r_in / 2)^2 + rho x the heater cavity's plan area A_hcav
-    = k d^2 (r_in: the stick cavity's perimeter-equivalent radius)."""
+    pi (r_out^2 - r_in^2) + its square cavity (pi r_in / 2 + 2 t_wall)^2 + rho x the heater cavity's plan area
+    A_hcav = k d^2 (r_in: the stick cavity's perimeter-equivalent radius; t_wall: a particulate bed's cavity-wall
+    plate, 0 for the graphite block; A_hcav then includes the heater cavity's plate)."""
     p = PATTERNS[pattern(name)]
-    A_s = math.pi * (r_out ** 2 - r_in ** 2) + square_side(r_in) ** 2 + p['rho'] * float(A_hcav)
+    A_s = math.pi * (r_out ** 2 - r_in ** 2) + (square_side(r_in) + 2 * t_wall) ** 2 + p['rho'] * float(A_hcav)
     return math.sqrt(A_s / p['k'])
 
 

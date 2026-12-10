@@ -331,7 +331,8 @@ def sec_heater_leads(doc, ctx):
                  'plus, for a cooled last zone, its Joule heat (Q_J,cool) and the heat it absorbs (Q_abs,cool); '
                  'Q_J: Joule heat in the lead. The last equation is the energy balance, checked in the tests.')
     doc.p("The lifetime cost of one lead adds its purchase cost to the cost of the energy it wastes over the "
-          "plant life. Energy is priced the same way the system optimizer prices it: no discounting, "
+          "plant life. Energy is priced without discounting (the system optimizer discounts its opex since "
+          "2026-12-09, so in a price run the table slightly overvalues lead losses against lead capex), "
           "cycles_per_year x lifetime_yr cycles at elec_price:")
     doc.eq(r'C_{lead} = (1+f_{soft})\left[\sum_i V_i c_i + C_{joints} + C_{cool} + c_{rej}\,\max(Q_{rej}) + c_{sup}\,Q_{J,ch}\right]'
            r' + p_e N_{cyc}\left[E_J + \frac{E_{drain}}{\eta_{in}} + k_{rej}\,E_{rej}\right]',
@@ -442,9 +443,12 @@ def sec_heater_leads(doc, ctx):
           "E_J add to the AC electricity bought for charging, E_AC,in (both pass through the charging efficiency "
           "eta_in). The leads' rejected heat, E_rej,lead, adds to the fan and pump power taken off the AC output, "
           "E_AC,net:")
-    doc.eq(r'E_{AC,in} = \frac{N(E_{rel} + E_{sink,ch}) + (Q_{side}+Q_{edge})\,t_{ch} + Q_{loss}(T_{max})\,t_{hold}'
-           r' + E_{drain} + E_J}{\eta_{in}},\qquad E_{AC,net} = E_{AC,out} - P_{fan}\,t_{cyc} - c_{rej}\,(N\,\overline{E_{rej}}'
-           r' + E_{rej,lead})')
+    doc.eq(r'E_{AC,in} = \frac{N(E_{rel} + E_{sink,ch}) + (Q_{side}+Q_{edge})\,t_{ch}'
+           r' + E_{drain} + E_J}{\eta_{in}},\qquad E_{AC,net} = E_{AC,out} - P_{fan}\,(t_{ch} + t_{dis}) - c_{rej}\,'
+           r'(N\,\overline{E_{rej}} + E_{rej,lead})')
+    doc.p("Here the leads' idle drain and rejected heat count over the discharge only (t_off = t_dis). Over the "
+          "hold they are part of the standby loss, P_drain,idle and P_rej,idle in section 9.4, not of the RTE. The "
+          "lead table itself is still built weighting the idle state by cycle - charge_hr hours.")
     doc.p("The other places the leads show up:")
     doc.bl([
         "Capex: a 'heater leads' line = n x (lead material + joints), times (1 + soft costs) like the other lines. "

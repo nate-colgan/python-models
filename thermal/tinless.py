@@ -432,7 +432,6 @@ class TinlessSimulation:
                     (dict split: outer gap / inner space / through the shade, porous model)
         Q_vert_cond net upward block conduction across that plane [W]
         T_wall_spread  block inner-wall max - min [K]"""
-        from .properties import storage_tcx
         st = self.storage
         out = dict(T_wall_spread=float(T[:, 0].max() - T[:, 0].min()), Q_rad_low=np.nan,
                    Q_vert_rad=np.nan, Q_vert_cond=np.nan, Q_vert_rad_outer=np.nan,
@@ -448,7 +447,7 @@ class TinlessSimulation:
         r_lo = st.block.rad_in + np.arange(nR) * (st.block.rad_out - st.block.rad_in) / nR
         r_hi = r_lo + (st.block.rad_out - st.block.rad_in) / nR
         Tl, Tu = T[n_low - 1], T[n_low]
-        k = np.asarray(storage_tcx(0.5 * (Tl + Tu)), float) * np.ones(nR)
+        k = np.asarray(st.mat.k(0.5 * (Tl + Tu)), float) * np.ones(nR)
         out['Q_vert_cond'] = float(np.sum(k * np.pi * (r_hi ** 2 - r_lo ** 2) * (Tl - Tu) / dz_c))
         if active and getattr(ax, 'last', None) is not None and hasattr(ax, 'vertical_transport'):
             vt = ax.vertical_transport()

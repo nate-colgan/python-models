@@ -205,6 +205,12 @@ class StickInputs:
     A_hcav_default: float = None  # m2 heater cavity plan area (square, side pi r_hcav / 2), from the element + area_ratio
     E_sink: float = 0.0           # J removed by Q_sink_fn during the discharge (roof + floor losses)
     cell_losses_in_run: bool = False  # roof + floor losses already in the stick run (CellLossSink)
+    # particulate bed (thermal/bed.py): iso-graphite cavity-wall plates. wall_t: the stick cavity's plate [m]
+    # (outside the cavity side pi r_in / 2); A_hcav_default then includes the heater cavity's plate, whose own
+    # plan area is wall_A_h [m2]; wall_rho the plate density. 0: the graphite block (no plates)
+    wall_t: float = 0.0
+    wall_A_h: float = 0.0
+    wall_rho: float = 1850.0
 
 
 def _ring_weights(storage):
@@ -221,15 +227,18 @@ def ring_means(T_dist, storage):
 
 
 def _stick_geometry(m):
-    """Per-stick geometry and stored heat from a built (not necessarily run) model."""
-    from .properties import storage_rho, storage_cp
+    """Per-stick geometry and stored heat from a built (not necessarily run) model (storage medium
+    m.storage.mat; a particulate bed's cavity-wall plate stores heat too)."""
     st = m.storage
+    mat = st.mat
     rin, rout = st.block.rad_in, st.block.rad_out
     H = float(m.H_block)
     V = math.pi * (rout ** 2 - rin ** 2) * H
     T_lo, T_hi = float(m.T_min), float(m.T_max)
-    rho = float(storage_rho(0.5 * (T_lo + T_hi)))
-    E_th = rho * V * quad(lambda T: float(storage_cp(T)), T_lo, T_hi)[0]
+    rho = float(mat.rho(0.5 * (T_lo + T_hi)))
+    E_th = rho * V * quad(lambda T: float(mat.cp(T)), T_lo, T_hi)[0]
+    if st.wall is not None:                     # plate: C(T) per m2 x wall area 2 pi r_in H
+        E_th += 2 * math.pi * rin * H * quad(lambda T: float(st.wall.C(T)), T_lo, T_hi)[0]
     hc = m.cfg.get('heater', {}) if isinstance(m.cfg, dict) else {}
     A_h = None
     if hc.get('area_ratio'):
@@ -299,22 +308,24 @@ class HotZone:
     layout: str = 'checkerboard'          # stick / heater pattern (thermal/layout.py)
     cluster: dict = None                  # layout.plan(): tier, group, unit-spacing stick / heater xy
     m_graphite_swing: float = np.nan      # kg graphite of the stick cells (the part that swings)
+    m_walls: float = 0.0                  # kg iso-graphite cavity-wall plates (particulate bed; 0 for the block)
 
     @property
     def A_hot(self):
         return math.pi * self.D_hot ** 2 / 4
 
 
-def cavity_webs(r_in, r_out, r_hcav, rot=None, layout='checkerboard'):
+def cavity_webs(r_in, r_out, r_hcav, rot=None, layout='checkerboard', t_s=0.0, t_h=0.0):
     """Graphite wall ('web') thickness between neighboring cavities of the layout (thermal/layout.py):
     stick-heater spacing d from the plan area per stick (layout.spacing). Stick and heater cavities are
     squares of side pi r / 2 (r_in, r_hcav: their perimeter-equivalent radii in the 1-D models), both
-    turned `rot` deg (None: 0 or 45 deg, whichever has the thicker thinnest wall).
+    turned `rot` deg (None: 0 or 45 deg, whichever has the thicker thinnest wall). A particulate bed: t_s, t_h
+    the stick / heater cavity-wall plates; the webs are then the bed between the plates' outer faces.
     -> (d, {'stick-heater', 'stick-stick', 'heater-heater'} [m])"""
     from . import layout as LY
-    S_h = LY.square_side(r_hcav)
-    d = LY.spacing(layout, r_out, r_in, S_h ** 2)
-    return d, LY.webs(layout, LY.square_side(r_in), S_h, d, rot=rot)[1]
+    S_h = LY.square_side(r_hcav) + 2 * t_h
+    d = LY.spacing(layout, r_out, r_in, S_h ** 2, t_wall=t_s)
+    return d, LY.webs(layout, LY.square_side(r_in) + 2 * t_s, S_h, d, rot=rot)[1]
 
 
 def size_hot_zone(st, P_rated, duration_hr, A_hcav, layout='checkerboard'):
@@ -332,19 +343,22 @@ def size_hot_zone(st, P_rated, duration_hr, A_hcav, layout='checkerboard'):
     lay = LY.plan(layout, int(math.ceil(P_rated / st.P_stick)))
     N, N_h = lay['N'], lay['N_h']
     E_req = P_rated * duration_hr * 3600.0
-    d = LY.spacing(layout, st.r_out, st.r_in, A_hcav)        # A_hcav: the heater cavity's plan area (square)
+    t_w = float(st.wall_t or 0.0)
+    d = LY.spacing(layout, st.r_out, st.r_in, A_hcav, t_wall=t_w)   # A_hcav: the heater cavity's plan area (square)
     D = LY.footprint(lay, d)
     A_hot = math.pi * D ** 2 / 4
-    S = math.pi * st.r_in / 2.0
+    S = math.pi * st.r_in / 2.0 + 2 * t_w                     # stick cavity footprint (+ its wall plate)
     p = LY.PATTERNS[lay['pattern']]
     A_out = LY.outline_area(lay) * d * d                       # graphite outline (convex hull of the lattice cells)
     V_all = max(A_out - N * S ** 2 - N_h * A_hcav, 0.0) * st.H_block
     V_swing = N * st.V_block
+    S0 = math.pi * st.r_in / 2.0
+    m_walls = (N * (S ** 2 - S0 ** 2) + N_h * float(st.wall_A_h or 0.0)) * st.H_block * st.wall_rho
     return HotZone(N_ps=N, N_h=N_h, D_hot=D, H_block=st.H_block, m_graphite=max(V_all, V_swing) * st.rho_g,
                    E_th=N * st.E_stick_th, A_c=A_hot / N, pitch=d, fill=V_swing / (A_hot * st.H_block),
                    E_e=N * st.E_stick_e, E_required=E_req, energy_mismatch=N * st.E_stick_e / E_req - 1.0,
                    A_hcav=A_hcav, L_ps=st.L_ps, layout=lay['pattern'], cluster=lay,
-                   m_graphite_swing=V_swing * st.rho_g)
+                   m_graphite_swing=V_swing * st.rho_g, m_walls=m_walls)
 
 
 # --------------------------------------------------------------------------
@@ -371,7 +385,7 @@ def tank_geometry(hz, c):
     A_hot = math.pi * r_i ** 2
     # storage graphite + top Thermax, carried by the columns (sticks, liners and
     # heaters hang from the deck; shade vanes, ~1% of block mass, are neglected)
-    p = G * (hz.m_graphite / A_hot + c['thermax']['rho'] * c['t_top'])
+    p = G * ((hz.m_graphite + hz.m_walls) / A_hot + c['thermax']['rho'] * c['t_top'])
     w = []
     if not 10 <= H_t <= 30:
         w.append(f"H_tank {H_t:.1f} m outside the usual API 650 range 10-30 m")
@@ -802,7 +816,7 @@ def _system(hz, c, T_max, hist=None, stick=None):
                   + RHO_STEEL * (max(fl_c['plate_t'] - c['costs']['t_bottom'], 0.0)
                                  + fl_c['fin_h'] * fl_c['fin_t'] / fl_c['fin_pitch']))
     m_hung = fd['hung_kg_per_pair'] * 0.5 * (hz.N_ps + hz.N_h)
-    W = (hz.m_graphite + m_hung + m_floor_m2 * geo.A_tank
+    W = (hz.m_graphite + hz.m_walls + m_hung + m_floor_m2 * geo.A_tank
          + 1e3 * (w['thermax_t'] + w['column_graphite_t'] + w['oxide_t'] + w['steel_t'] + w['deck_t'])) * G
     p_found = W / geo.A_tank
     if p_found > c['soil_allowable']:

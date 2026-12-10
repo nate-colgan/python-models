@@ -22,8 +22,9 @@ import numpy as np
 # categorical slots, fixed order (dataviz reference palette, light mode)
 COLORS = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#6250d6', '#e34948']
 TEXT, TEXT2, GRID = '#0b0b0b', '#52514e', '#e4e3df'
-YLABELS = {'capex_total': 'lifetime capex [$M]', 'capex0': 'initial capex [$M]',
-           'capex_per_kW': 'lifetime capex per kW rated [$/kW]', 'capex_per_kWh': 'lifetime capex per kWh stored [$/kWh]'}
+YLABELS = {'capex_total': 'capex + O&M opex [$M]', 'capex0': 'capex, installed [$M]',
+           'capex_per_kW': 'capex + O&M opex per kW rated [$/kW]',
+           'capex_per_kWh': 'capex + O&M opex per kWh stored [$/kWh]'}
 
 
 def find_runs(pattern='opt_runs/*_rte*'):
@@ -59,7 +60,8 @@ def _case_of(run, inp, names):
 
 
 def _setup_label(case):
-    return re.sub(r'\s*RTE (?:[\d.]+%|max)', '', case or '').strip()
+    """A case name without its target (RTE target, 'RTE max' or an electricity price)."""
+    return re.sub(r'\s*(?:RTE (?:[\d.]+%|max)|\$[\d.]+/MWh)', '', case or '').strip()
 
 
 def load_optimum(run):
@@ -114,10 +116,11 @@ def collect(runs, names=None):
     return out
 
 
-def fronts(runs, names=None):
-    """The minimum-capex edge of every logged design per setup: the Pareto front (O.pareto: lowest lifetime capex
-    for at least that RTE) of all designs of the setup's RTE-target and maximum-RTE runs that met every constraint
-    except the RTE target, screening settings. -> {setup: dict(RTE=[...], capex_total=[...], n=designs)}"""
+def fronts(runs, names=None, all_objectives=False):
+    """The minimum-capex edge of every logged design per setup: the Pareto front (O.pareto: lowest capex + O&M opex
+    for at least that RTE) of all designs of the setup's RTE-target and maximum-RTE runs (all_objectives: its
+    electricity-price runs too) that met every constraint except the RTE target, screening settings.
+    -> {setup: dict(RTE=[...], capex_total=[...], n=designs)}"""
     from . import optimize as O
     pool = {}
     for run in runs:
@@ -126,7 +129,7 @@ def fronts(runs, names=None):
             continue
         with open(p) as fh:
             inp = json.load(fh)
-        if not O.capex_modes(inp.get('opt') or {}):
+        if not all_objectives and not O.capex_modes(inp.get('opt') or {}):
             continue
         s = _setup_label(_case_of(run, inp, names))
         pool.setdefault(s, []).extend(r for r in O.load_log(run) if 'capex_total' in r and r.get('RTE') is not None
@@ -147,6 +150,11 @@ def save_csv(tab, path):
         w.writeheader()
         w.writerows(tab)
     return path
+
+
+def limiting(status):
+    """An RTE-target point trimmed into its band (filled circle): not 'not limiting', screening or maximum RTE."""
+    return status not in ('not limiting', 'screening') and not status.startswith('max RTE')
 
 
 def plot(tab, y='capex_total', title=None, ax=None, fronts=None):
@@ -199,8 +207,13 @@ def plot(tab, y='capex_total', title=None, ax=None, fronts=None):
     ax.set_title(title or 'Minimum capex vs round-trip efficiency', color=TEXT, loc='left')
     from matplotlib.lines import Line2D
     h, lab = ax.get_legend_handles_labels()
-    kinds = [Line2D([], [], ls='none', marker='o', mfc=TEXT2, mec='#fcfcfb', ms=8, label='target limiting (trimmed)'),
-             Line2D([], [], ls='none', marker='o', mfc='#fcfcfb', mec=TEXT2, mew=2, ms=8, label='target not limiting')]
+    kinds = []
+    if any(limiting(r['status']) for r in tab):
+        kinds.append(Line2D([], [], ls='none', marker='o', mfc=TEXT2, mec='#fcfcfb', ms=8,
+                            label='target limiting (trimmed)'))
+    if any(r['status'] == 'not limiting' for r in tab):
+        kinds.append(Line2D([], [], ls='none', marker='o', mfc='#fcfcfb', mec=TEXT2, mew=2, ms=8,
+                            label='target not limiting'))
     if any(r['status'].startswith('max RTE') for r in tab):
         kinds.append(Line2D([], [], ls='none', marker='D', mfc=TEXT2, mec='#fcfcfb', ms=8,
                             label='highest RTE of the setup'))

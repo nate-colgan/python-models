@@ -263,7 +263,8 @@ def run_plant2d(res, dx=0.05, dt=600.0, n_cycles=3, rot=None, cp_ins=None, refac
     T0 = float(np.asarray(rd['T_avg'])[0])                     # K, discharge start (uniform T_max)
     T_target = res.T_max_C + C2K                               # charge end: the 1-D heater cell's
     T_ref = 0.5 * ((res.T_max_C + C2K) + (res.T_min_C + C2K))
-    rho, cp, kg = float(storage_rho(T_ref)), float(storage_cp(T_ref)), float(storage_tcx(T_ref))
+    mat = m.storage.mat                                        # storage medium (constant at T_ref)
+    rho, cp, kg = float(mat.rho(T_ref)), float(mat.cp(T_ref)), float(mat.k(T_ref))
     rho_ins = float(c['thermax']['rho'])
     cp_ins = float(cp_ins or c['thermax'].get('cp') or 2000.0)          # J/kgK (Nate: 2000, as graphite)
     t_dis = res.t_discharge_hr * 3600

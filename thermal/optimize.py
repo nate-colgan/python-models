@@ -4,7 +4,7 @@ One design = one call of `evaluate(x, base_cfg, opt)`:
 
   1. heater cavity   smallest heater.area_ratio that charges the heater cell within the
                      design charge time (build_heater, roof + floor losses on)
-  2. discharge       stick run with clean cells (roof + floor losses on, deposition on),
+  2. discharge       stick run with clean cells (roof + floor losses on, deposition rate recorded),
                      block sized by shade-open sizing (thermal/sizing.py): T_min = the
                      block average at which the shades are fully open, block volume so that
                      happens at the target duration (T_max is the design variable).
@@ -17,11 +17,18 @@ One design = one call of `evaluate(x, base_cfg, opt)`:
                      at D_bare = bare_clean_D (and at replacements). Performance = average
                      over every cycle of the life: the clean run averaged with a run at twice
                      the lifetime-mean D's (exact for performance linear in D, incl. a
-                     partial last interval and designs never replaced).
-  5. metrics         lifetime capex (initial + cell replacements + bare cleanings, all
-                     x (1 + soft costs)), net round-trip efficiency = (AC out - floor and
-                     heat-rejection fans) / AC in (incl. hold losses), and the lifetime cost
-                     of the energy lost = price x (AC in - net AC out) x cycles
+                     partial last interval and designs never replaced). deposition.surfaces
+                     switches the deposit off on the cells ('bare') or on the whole stick ('none').
+  5. metrics         capex = the installed cost (x (1 + soft costs)); opex = cell replacements +
+                     bare-area cleanings (O&M, x (1 + soft costs)) + the electricity bought to cover
+                     the energy lost (price x (AC in - net AC out) x cycles), discounted to the start
+                     of operation at economics.discount_rate (each replacement / cleaning at its year,
+                     the electricity as an equal yearly cost; *_nominal = undiscounted); net round-trip
+                     efficiency = (AC out - floor and heat-rejection fans) / AC in over the charge and
+                     the discharge only. The hold (standby: the losses at T_max while the stick is out,
+                     the floor fans and the heater leads' idle drain) is left out of RTE and opex,
+                     because hold times in service are unknown: it is reported on its own as a standby
+                     power (MWh per day of hold), with RTE_hold = the RTE including the design cycle's hold
 
 Optimized variables (DESIGN_VARS, or opt['design_vars'] from the notebook inputs cell) are reparameterized so every point in the box is a
 valid geometry: powerstick side as a fraction of what fits in the liner, block height as
@@ -29,10 +36,11 @@ a fraction between L + min_lower_zone and H_max. T_min and the swing are outputs
 T_min_floor_C and swing_min <= swing <= swing_max are constraints.
 
 Objective (objective.mode):
-  'lifetime_cost' (default): minimize lifetime cost = lifetime capex + lifetime cost of the energy lost,
+  'lifetime_cost' (default): minimize lifetime cost = capex + opex (O&M + the lifetime cost of the energy lost),
       with one electricity price for charge and discharge (so efficiency is weighted in $). Optional
       floor RTE >= objective.rte_min.
-  'min_capex': minimize lifetime capex subject to net RTE >= objective.rte_target (no electricity price
+  'min_capex': minimize capex + O&M opex (cell replacements, cleanings; field capex_total) subject to net
+      RTE >= objective.rte_target (no electricity price
       anywhere in the design: the heater leads are picked along the lead table's capex vs loss range by
       the design variable lead_w, see LEAD_W_VAR). The batch then trims the optimum at detailed settings
       to RTE within [rte_target, rte_target + rte_tol] (thermal/rte_target.py).
@@ -40,7 +48,8 @@ Objective (objective.mode):
       'min_capex'), with a very weak capex weight (MAX_RTE_CAPEX_W: $1000M per point of RTE) so that a design
       only a hair below the top but far cheaper wins over the very top. The batch runs it for a setup whose
       RTE target no design reaches: the right end of its capex vs RTE curve.
-Every result carries obj_cost (lifetime_cost, or capex_total in the 'min_capex' and 'max_rte' modes).
+Every result carries obj_cost (lifetime_cost, or capex_total = capex + O&M opex in the 'min_capex' and 'max_rte'
+modes).
 `differential_evolution` minimizes f = obj_rank(result) (obj_cost / 1e6; 'max_rte': 100 x (1 - RTE) +
 MAX_RTE_CAPEX_W x capex_total) for feasible designs and f = INFEASIBLE + 1e3 x (sum of normalized
 constraint violations) otherwise; best designs are ranked by obj_rank too.
@@ -70,7 +79,9 @@ C2K = 273.15
 # matches (batch.find_reusable). Change it whenever a code change moves results for the same inputs.
 #   2026-12-04: IG210 graphite emissivity (graphite_emissivity), optimized-bandgap cells (cells.case)
 #   2026-12-07: FOAK and NOAK cells 2J_SS (Sylvia Spruytte's tandem model; thermal/ss_tandem.py)
-MODEL_REV = '2026-12-07 2J_SS cells for FOAK / NOAK'
+#   2026-12-09: RTE and opex without the hold (standby reported on its own); capex = installed cost, opex =
+#               O&M + electricity, discounted (economics.discount_rate); deposition.surfaces switch
+MODEL_REV = '2026-12-09 RTE without hold, capex installed, discounted opex'
 INFEASIBLE = 1e4
 FAILED = 1e5
 OBJECTIVE_MODES = ('lifetime_cost', 'min_capex', 'max_rte')
@@ -88,21 +99,29 @@ OPT_DEFAULTS = {
     'economics': {
         'eta_out': 0.98,          # DC -> AC inverter
         'eta_in': 0.98,           # AC -> heater supply
-        'cycles_per_year': 8760.0 / 168.0,   # 1-week cycle: charge + hold + discharge (hold losses charged)
+        'cycles_per_year': 8760.0 / 168.0,   # 1-week cycle: charge + hold + discharge (the hold is reported, not in RTE)
         'lifetime_yr': 30.0,
-        'soft_cost_frac': 0.30,   # tax, freight, soft costs on all capex (incl. replacements)
-        'elec_price': 75.0,       # $/MWh, same for charge and discharge: prices the energy lost
+        'soft_cost_frac': 0.30,   # tax, freight, soft costs on capex and on O&M (cell replacements, cleanings)
+        'elec_price': 75.0,       # $/MWh, same for charge and discharge: the electricity opex (energy lost)
+        # real discount rate for the opex: each cell replacement / cleaning at its year, the electricity as an
+        # equal yearly cost (end of year), discounted to the start of operation; 0 = undiscounted sums
+        'discount_rate': 0.07,
         # 'Pilot' | 'FOAK' | 'NOAK' (thermal/cost_scenarios.py) overrides the cost inputs it lists, on top
         # of these and the notebook inputs; None = the inputs as written
         'cost_scenario': None,
     },
     # mode 'lifetime_cost': capex + energy lost at elec_price, optional floor rte_min (0 = none).
-    # mode 'min_capex': lifetime capex only, net RTE >= rte_target; the batch trims the optimum to RTE in
+    # mode 'min_capex': capex + O&M opex only, net RTE >= rte_target; the batch trims the optimum to RTE in
     # [rte_target, rte_target + rte_tol] at detailed settings (rte_tol 0.001 = 0.1 percentage point).
     # mode 'max_rte': the highest net RTE (a very weak capex weight, MAX_RTE_CAPEX_W); no RTE floor
     'objective': {'mode': 'lifetime_cost', 'rte_min': 0.0, 'rte_target': None, 'rte_tol': 0.001},
     # case overrides: applied after the cost scenario (so they win over it), e.g. {'costs': {'cell_per_cm2': 0.5}}
     'overrides': {},
+    # Storage medium (not in the defaults, read with .get, so earlier runs' inputs stay the same):
+    #   opt['storage'] = {'material': 'graphite' (default, the solid block) | 'petcoke_25mm' | 'petcoke_mix'}
+    #   (thermal/bed.py; usually a batch case's overrides). A petcoke bed is priced at opt['costs']
+    #   ['petcoke_per_kg'] (default bed.PRICE_PER_KG, $0.25/kg, every scenario) and gets iso-graphite cavity-wall
+    #   plates sized per design (bed.wall_design; costed at the iso graphite price, as the columns and heaters).
     # TPV cells (thermal/cells.py). efficiency: a number = that flat efficiency (no temperature or flux
     # dependence; wins over case). case: None / 'fit' = the quadratic fit in the emitter (liner) temperature with
     # the flux derate (properties.panel_efficiency), on the YAML cell table; '2J_opt' / '3J_opt' = bandgap-
@@ -157,6 +176,10 @@ OPT_DEFAULTS = {
         'heat_rejection_kWe_per_kWth': 0.03,
     },
     'deposition': {
+        # where carbon deposits on the stick: 'all' (cells and bare area, default) | 'bare' (none on the cells:
+        # no cell wear, no replacements; the bare area still darkens and is cleaned) | 'none' (no deposit on
+        # the stick at all: no wear, replacements or cleanings)
+        'surfaces': 'all',
         'd_dead_nm': 10.0,        # linear: D = deposit / d_dead (cells dead at 10 nm)
         'emis_end': 0.8,          # bare / inactive emissivity at D = 1
         'cell_replace_D': 0.1,    # replace cells at this D
@@ -332,7 +355,7 @@ def apply_scenario(opt, given=None):
 
 
 def objective_mode(opt):
-    """'lifetime_cost' (capex + energy lost), 'min_capex' (lifetime capex at an RTE target) or 'max_rte'
+    """'lifetime_cost' (capex + opex), 'min_capex' (capex + O&M opex at an RTE target) or 'max_rte'
     (the highest net RTE, capex as a tie-breaker)."""
     m = str(((opt or {}).get('objective') or {}).get('mode') or 'lifetime_cost').lower()
     if m not in OBJECTIVE_MODES:
@@ -358,15 +381,15 @@ def rte_floor(opt):
 
 
 def obj_cost(r):
-    """The cost of a design by its run's mode: obj_cost (lifetime cost, or lifetime capex in the min_capex
-    and max_rte modes), lifetime_cost for older records."""
+    """The cost of a design by its run's mode: obj_cost (lifetime cost = capex + opex, or capex + O&M opex in
+    the min_capex and max_rte modes), lifetime_cost for older records."""
     v = r.get('obj_cost')
     return r.get('lifetime_cost') if v is None else v
 
 
 def obj_rank(r):
     """What designs are ranked by (lower = better) in their run's mode: obj_cost; 'max_rte' records:
-    100 x (1 - RTE) + MAX_RTE_CAPEX_W x lifetime capex (RTE points; $1000M = 1 point), scaled by 1e6 so it
+    100 x (1 - RTE) + MAX_RTE_CAPEX_W x (capex + O&M opex) (RTE points; $1000M = 1 point), scaled by 1e6 so it
     sorts like a cost."""
     if r.get('objective_mode') == 'max_rte' and r.get('RTE') is not None:
         return 1e6 * (100.0 * (1.0 - r['RTE']) + MAX_RTE_CAPEX_W * float(r.get('capex_total') or 0.0))
@@ -427,6 +450,11 @@ def apply_tank_costs(cfg_tank, opt):
     iso = (opt.get('costs') or {}).get('iso_graphite_per_kg')
     if iso is not None:
         over['column_graphite_per_kg'] = iso
+    if storage_name(opt) == 'iso_graphite':          # iso graphite block: the iso graphite (column) price
+        over['storage_graphite_per_kg'] = over.get('column_graphite_per_kg') or _central(
+            c.get('column_graphite_per_kg', tk.TANK_DEFAULTS['costs']['column_graphite_per_kg']))
+    elif storage_name(opt) != 'graphite':            # petcoke bed: its price on the storage-medium line
+        over['storage_graphite_per_kg'] = petcoke_price(opt)
     for k, v in over.items():
         if v is None:
             continue
@@ -437,6 +465,41 @@ def apply_tank_costs(cfg_tank, opt):
     cfg_tank['economics'] = dict(cfg_tank.get('economics') or {}, elec_price=eco.get('elec_price', 87.0),
                                  heater_eff=eco.get('eta_in', 0.9))
     return cfg_tank
+
+
+def storage_name(opt):
+    """The run's storage medium: opt['storage']['material'] (default 'graphite', the solid block)."""
+    from .properties import STORAGE_MATERIALS
+    name = str(((opt or {}).get('storage') or {}).get('material') or 'graphite').lower()
+    if name not in STORAGE_MATERIALS:
+        raise ValueError(f"storage.material must be one of {STORAGE_MATERIALS}, not {name!r}")
+    return name
+
+
+def petcoke_price(opt):
+    """Petcoke $/kg: opt['costs']['petcoke_per_kg'], default bed.PRICE_PER_KG."""
+    from .bed import PRICE_PER_KG
+    v = ((opt or {}).get('costs') or {}).get('petcoke_per_kg')
+    return float(PRICE_PER_KG if v is None else v)
+
+
+def with_walls(st, m, r_cav, counts, cfg):
+    """A particulate bed's cavity-wall plates for the plant (thermal/bed.py wall_design): Janssen pressure with
+    the real wall perimeter (stick cavities + N_h / N_ps heater cavities per stick), plate thicknesses for the
+    stick and heater cavity sides, then the stick inputs with the plates' plan areas (layout spacing, bed
+    volume, plate mass). -> (StickInputs, wall dict or None for the graphite block)."""
+    mat = m.storage.mat
+    if not mat.bulk:
+        return st, None
+    from . import bed as BED
+    col = dict(tk.TANK_DEFAULTS['columns'], **((cfg.get('tank') or {}).get('columns') or {}))
+    S, S_h = math.pi * m.r_in / 2, math.pi * r_cav / 2
+    w = BED.wall_design(float(mat.rho(m.T_max)), float(m.H_block), st.T_max, S, S_h, m.r_in, m.r_out,
+                        counts[1] / counts[0], col, wall=(cfg.get('storage') or {}).get('wall'))
+    A_h_out = (S_h + 2 * w['t_h']) ** 2
+    st = dataclasses.replace(st, A_hcav_default=A_h_out, wall_t=w['t_s'], wall_A_h=A_h_out - S_h ** 2,
+                             wall_rho=w['rho'])
+    return st, w
 
 
 # --------------------------------------------------------------------------
@@ -560,6 +623,8 @@ def design_cfg(base_cfg, d, opt):
         raise KeyError("YAML heater.max_power_per_m is missing: run the YAML cell of tinless system model.ipynb")
     cfg['heater'].pop('max_power', None)
     s['avg_flux'], s['duration_hr'] = d['avg_flux'], opt['duration_hr']
+    if storage_name(opt) != 'graphite':                  # storage medium (default: the YAML's, the graphite block)
+        s['material'] = storage_name(opt)
     g = opt['geometry']
     T_lo = d.get('T_min_guess_C', d['T_max_C'] - opt['sizing']['swing_guess'])   # sizing start
     T_lo = min(max(T_lo, d['T_max_C'] - g['swing_max']), d['T_max_C'] - g['swing_min'])
@@ -588,15 +653,27 @@ def design_cfg(base_cfg, d, opt):
     return cfg
 
 
+DEPOSITION_SURFACES = ('all', 'bare', 'none')
+
+
+def deposition_surfaces(opt):
+    """Where carbon deposits on the stick (opt['deposition']['surfaces']): 'all' (cells and bare area),
+    'bare' (none on the cells) or 'none' (none on the stick)."""
+    v = str(((opt or {}).get('deposition') or {}).get('surfaces') or 'all').lower()
+    if v not in DEPOSITION_SURFACES:
+        raise ValueError(f"deposition.surfaces must be one of {DEPOSITION_SURFACES}, not {v!r}")
+    return v
+
+
 def lifetime_mean_D(dep_life, d_rep, d_cln, n=200001):
     """Cycle-averaged deposit [nm] on the cells and on the bare area over the life.
     dep_life: deposit over the life with no resets; cells reset every d_rep, bare area every
-    d_cln and at each cell replacement. Deposit is linear in cycles, so a uniform grid in
-    deposit is a uniform grid in cycles."""
+    d_cln and at each cell replacement (d_rep = inf: never replaced). Deposit is linear in cycles,
+    so a uniform grid in deposit is a uniform grid in cycles."""
     if dep_life <= 0:
         return 0.0, 0.0
     x = np.linspace(0.0, dep_life, n)
-    dc = np.mod(x, d_rep) if d_rep > 0 else x
+    dc = np.mod(x, d_rep) if 0 < d_rep < np.inf else x
     db = np.mod(dc, d_cln) if d_cln > 0 else dc
     return float(dc.mean()), float(db.mean())
 
@@ -713,7 +790,7 @@ def heater_search(m, cfg, opt):
     st = m.storage
     V = (math.pi * (st.block.rad_out ** 2 - st.block.rad_in ** 2) * m.H_block
          * float(h.get('cell_graphite_ratio') or 1.0))       # graphite per heater (N_ps / N_h of a stick cell)
-    E_blk = storage_rho(m.T_max) * storage_cp(m.T_max) * V * (m.T_max - m.T_min)
+    E_blk = st.mat.rho(m.T_max) * st.mat.cp(m.T_max) * V * (m.T_max - m.T_min)
     P_cap = heater_max_power(h, m.H_block)
     t_floor = E_blk / P_cap / 3600
     if t_floor > target:
@@ -984,20 +1061,25 @@ def evaluate_design(d, base_cfg, opt):
     m, r_f = so.m, so.r
     st_f, mf = tk.stick_from_run(m, r_f), discharge_metrics(m, r_f, opt)
     cfg0, st_f0 = cfg, st_f
-    dep_nm = float(r_f.get('dep_total_nm', 0.0))
+    # deposition.surfaces: 'bare' = no deposit on the cells (never replaced), 'none' = no deposit on the stick
+    surf = deposition_surfaces(opt)
+    dep_nm = float(r_f.get('dep_total_nm', 0.0)) if surf != 'none' else 0.0
     cyc_life = eco['cycles_per_year'] * eco['lifetime_yr']
     dep_life = dep_nm * cyc_life                               # nm on one stick slot over the life
-    d_rep = dep['cell_replace_D'] * dep['d_dead_nm']
+    d_rep = dep['cell_replace_D'] * dep['d_dead_nm'] if surf == 'all' else np.inf
     d_cln = dep['bare_clean_D'] * dep['d_dead_nm']
     n_rep = _n_events(dep_life, d_rep)
     n_reset = _n_events(dep_life, d_cln)                       # bare resets, incl. at replacements
-    n_clean = sum(1 for k in range(1, n_reset + 1)
-                  if abs(k * d_cln / d_rep - round(k * d_cln / d_rep)) > 1e-6)   # cleanings alone
+    clean_ks = [k for k in range(1, n_reset + 1)                 # cleanings alone (not at a replacement)
+                if not np.isfinite(d_rep) or abs(k * d_cln / d_rep - round(k * d_cln / d_rep)) > 1e-6]
+    n_clean = len(clean_ks)
     # Performance over the life = the average over every cycle. Deposition grows linearly with
     # cycles; cell D saw-tooths (reset at replacements), bare D too (reset at cleanings and at
     # replacements), with a partial last interval. Performance ~linear in D, so the clean run
     # averaged with one run at TWICE the lifetime-mean D's gives the lifetime average exactly.
     Dc_mean, Db_mean = lifetime_mean_D(dep_life, d_rep, d_cln)
+    if surf != 'all':                                          # clean cells
+        Dc_mean = 0.0
     D_c = 2 * Dc_mean / dep['d_dead_nm']
     D_b = 2 * Db_mean / dep['d_dead_nm']
 
@@ -1037,12 +1119,13 @@ def evaluate_design(d, base_cfg, opt):
         opt_h = opt if t_win >= opt['charge_hr'] else merge(opt, {'charge_hr': t_win})
         out['charge_window_hr'] = t_win
         counts = plant_counts(st_f, m0, cfg, opt_h)
-        tank = pf = None
+        tank = pf = wall = None
         if pinned(opt).get('heater'):               # pinned heater: its power and cavity, one charge run
             cfg['heater']['cell_graphite_ratio'] = counts[0] / counts[1]
             hs = pinned_heater(m0, cfg, opt)
             if hs['ok']:
                 st_f = dataclasses.replace(st_f, A_hcav_default=(math.pi * hs['r_cav'] / 2) ** 2)
+                st_f, wall = with_walls(st_f, m, hs['r_cav'], counts, cfg)
                 _, tank, pf = _plant(st_f, cfg, eo)
         for _ in range(0 if pinned(opt).get('heater') else 2):
             cfg['heater']['cell_graphite_ratio'] = counts[0] / counts[1]
@@ -1050,6 +1133,7 @@ def evaluate_design(d, base_cfg, opt):
             if not hs['ok']:
                 break
             st_f = dataclasses.replace(st_f, A_hcav_default=(math.pi * hs['r_cav'] / 2) ** 2)   # searched (square)
+            st_f, wall = with_walls(st_f, m, hs['r_cav'], counts, cfg)        # petcoke bed: cavity-wall plates
             _, tank, pf = _plant(st_f, cfg, eo)
             if (tank.hz.N_ps, tank.hz.N_h) == counts:
                 break
@@ -1065,7 +1149,8 @@ def evaluate_design(d, base_cfg, opt):
         hz, geo, c = tank.hz, tank.geo, tank.cfg
         N, N_h = hz.N_ps, hz.N_h
         # graphite walls between neighboring cavities of the layout
-        pitch, webs = tk.cavity_webs(m.r_in, m.r_out, hs['r_cav'], layout=hz.layout)
+        pitch, webs = tk.cavity_webs(m.r_in, m.r_out, hs['r_cav'], layout=hz.layout,
+                                     t_s=wall['t_s'] if wall else 0.0, t_h=wall['t_h'] if wall else 0.0)
         out.update(pitch=pitch, webs=webs, min_wall=min(webs.values()), layout_tier=hz.cluster['tier'],
                    layout_group=hz.cluster['group'])
         if out['min_wall'] < g['min_wall']:
@@ -1107,27 +1192,41 @@ def evaluate_design(d, base_cfg, opt):
         E_released = 0.5 * (mf['E_released'] + md['E_released'])
         E_charge_heat = (N * E_released + N_h * hs['E_sink']                # heater cells: N_h of them
                          + (L_mid['Q_side'] + L_mid['Q_edge']) * hs['t_charge'] * 3600)
-        E_hold_heat = tank.loss_fn(T_max_C) * max(t_hold, 0.0) * 3600       # stick out, door closed
+        # RTE and opex count the charge and the discharge only (charge, then discharge right away); the hold
+        # (standby) is kept apart, because hold times in service are unknown
+        t_hold_s = max(t_hold, 0.0) * 3600
+        P_hold_heat = tank.loss_fn(T_max_C)                                 # W at T_max, stick out, door closed
         # heater leads (lead table): per lead at this design's current, t_top and block T_max. Joule heat
         # while charging is electricity bought; the heat they drain from the storage (charging: net, < 0
-        # when Joule heat flows down into the block; idle = hold + discharge, graphite joint open) is put
-        # back by the heaters; the heat they reject (terminal clamp, or a water-cooled last zone) loads the
-        # heat rejection
+        # when Joule heat flows down into the block; idle = the discharge here, the hold in the standby;
+        # graphite joint open) is put back by the heaters; the heat they reject (terminal clamp, or a
+        # water-cooled last zone) loads the heat rejection
         ld = None
         E_lead_joule = E_lead_drain = E_lead_rej = 0.0
+        P_lead_drain_idle = P_lead_rej_idle = 0.0                           # W, plant, leads idle
         if lt:
             le = lead_energies(lt, opt, hs['P_heater'], heater_voltage(hs['element'], cfg), c['t_top'], T_max_C,
-                               hs['t_charge'] * 3600, max(cycle_hr - hs['t_charge'], 0.0) * 3600, N_h,
-                               w=d.get('lead_w'))
+                               hs['t_charge'] * 3600, t_dis * 3600, N_h, w=d.get('lead_w'))
             ld, E_lead_joule, E_lead_drain, E_lead_rej = le['ld'], le['E_joule'], le['E_drain'], le['E_rej']
             E_charge_heat += E_lead_drain
-        E_in = (E_charge_heat + E_hold_heat + E_lead_joule) / eco['eta_in']
+            P_lead_drain_idle = le['n'] * ld['drain_idle']
+            P_lead_rej_idle = le['n'] * max(ld['Q_rej_idle'], 0.0)
+        E_in = (E_charge_heat + E_lead_joule) / eco['eta_in']
         E_out = N * 0.5 * (E_f_ac + E_d_ac)
         P_floor_fan = tank.loss_peak['P_fan']
-        E_floor_fan = P_floor_fan * cycle_hr * 3600                          # runs all cycle
+        E_floor_fan = P_floor_fan * (hs['t_charge'] + t_dis) * 3600         # while charging and discharging
         E_rej_fan = par['heat_rejection_kWe_per_kWth'] * (N * 0.5 * (mf['E_rej'] + md['E_rej']) + E_lead_rej)
         E_net = E_out - E_floor_fan - E_rej_fan
         RTE, RTE_gross = E_net / E_in, E_out / E_in
+        # standby (hold): the heat lost at T_max and the leads' idle drain, put back by the heaters (bought
+        # through eta_in), plus the floor fans and the heat rejection of the idle leads. P_standby = grid
+        # electricity per hour of hold [W]; RTE_hold = the RTE with the design cycle's hold (the definition
+        # used before 2026-12-09)
+        E_hold_heat = (P_hold_heat + P_lead_drain_idle) * t_hold_s
+        E_hold_par = (P_floor_fan + par['heat_rejection_kWe_per_kWth'] * P_lead_rej_idle) * t_hold_s
+        P_standby = ((P_hold_heat + P_lead_drain_idle) / eco['eta_in'] + P_floor_fan
+                     + par['heat_rejection_kWe_per_kWth'] * P_lead_rej_idle)
+        RTE_hold = (E_net - E_hold_par) / (E_in + E_hold_heat / eco['eta_in'])
         # average cell efficiency = DC / heat absorbed by the active cells, life average; the
         # absorbed heat is scaled to the plant like the output (side + edge share)
         E_abs = mf['E_cell'] + md['E_cell']
@@ -1166,7 +1265,7 @@ def evaluate_design(d, base_cfg, opt):
         ic_kW = max(P_chg_ac, P_ac_peak) / 1e3                  # grid connection: the larger of charge and output
         lines = {
             'tank (containment, insulation, supports, foundation)': tank.cost['total'][1],
-            'storage graphite': tank.cost['storage_graphite'][1],
+            ('storage petcoke' if wall else 'storage graphite'): tank.cost['storage_graphite'][1],
             'powersticks': N * stick_cost,
             'liners (grafoil walls, CFC floor)': N * ls['liner'],
             'shades (RGF vanes, axles, drives)': N * ls['shade'],
@@ -1175,31 +1274,52 @@ def evaluate_design(d, base_cfg, opt):
             'grid interconnect': cost['interconnect_per_kW'] * ic_kW,
             'heat rejection': cost['heat_rejection_per_kWth'] * Q_rej_plant / 1e3,
         }
+        if wall:                                                 # petcoke bed: iso-graphite plate boxes
+            lines['cavity walls (iso graphite)'] = hz.m_walls * _central(c['costs']['column_graphite_per_kg'])
         if ld:
             # material + joints (per ampere, interpolated) + a water-cooled last zone's fixed cost per lead
             lines['heater leads'] = (N_h * int(opt['leads'].get('n_per_heater', 2))
                                      * (ld['material'] + ld['joints'] + float(lt.data.get('cooling_per_lead') or 0.0)))
+        # capex = the installed cost; opex = O&M (cell replacements, bare-area cleanings) + the electricity
+        # bought to cover the energy lost (one price for charge and discharge: the net electricity bill),
+        # present value at economics.discount_rate.
+        # capex_total = capex + O&M opex: the capex modes' objective (the field name is kept for older logs)
         soft = 1 + eco['soft_cost_frac']
         capex0 = soft * sum(lines.values())
         rep_cost = soft * N * cell_cost
         clean_cost = soft * N * cost['bare_clean_per_stick']
-        capex_total = capex0 + n_rep * rep_cost + n_clean * clean_cost
-        loss_cost = eco['elec_price'] * (E_in - E_net) / 3.6e9 * cyc_life        # $ over the life
-
         def per_yr(step):
             return step / dep_nm / eco['cycles_per_year'] if dep_nm > 0 else np.inf
+
+        # opex discounted to the start of operation at economics.discount_rate (real): replacement k at year
+        # k x its interval, cleaning k likewise, the electricity an equal yearly cost at each year's end
+        r_disc = float(eco.get('discount_rate', 0.0) or 0.0)
+        pv = (lambda t: (1.0 + r_disc) ** -t) if r_disc else (lambda t: 1.0)
+        Y = float(eco['lifetime_yr'])
+        annuity = (1.0 - (1.0 + r_disc) ** -Y) / r_disc if r_disc else Y
+        opex_om_nom = n_rep * rep_cost + n_clean * clean_cost
+        opex_om = (rep_cost * sum(pv(k * per_yr(d_rep)) for k in range(1, n_rep + 1))
+                   + clean_cost * sum(pv(k * per_yr(d_cln)) for k in clean_ks))
+        capex_total = capex0 + opex_om
+        loss_yr = eco['elec_price'] * (E_in - E_net) / 3.6e9 * eco['cycles_per_year']   # $ per year
+        loss_cost, loss_cost_nom = loss_yr * annuity, loss_yr * Y
 
         MWh = 1 / 3.6e9
         out.update(
             feasible=not viol, violations=viol, lifetime_cost=capex_total + loss_cost, loss_cost=loss_cost,
             obj_cost=capex_total if capex_modes(opt) else capex_total + loss_cost,
+            capex=capex0, opex=opex_om + loss_cost, opex_om=opex_om, opex_elec=loss_cost,
+            opex_om_nominal=opex_om_nom, opex_elec_nominal=loss_cost_nom, discount_rate=r_disc,
+            deposition_surfaces=surf,
             E_lost_life_MWh=(E_in - E_net) * MWh * cyc_life, rte_floor=rte_min, objective_mode=objective_mode(opt),
             capex_total=capex_total, capex0=capex0, capex_lines=lines,
             rep_cost=rep_cost, n_rep=n_rep, rep_interval_yr=per_yr(d_rep), n_clean=n_clean,
             clean_interval_yr=per_yr(d_cln), clean_cost=clean_cost, D_cell_end=D_c, D_bare_end=D_b,
-            RTE=RTE, RTE_gross=RTE_gross, eta_cell=eta_cell, RTE_frac_cell=RTE / eta_cell,
+            RTE=RTE, RTE_gross=RTE_gross, eta_cell=eta_cell, RTE_frac_cell=RTE / eta_cell, RTE_hold=RTE_hold,
+            P_standby_kW=P_standby / 1e3, E_standby_MWh_day=P_standby * 86400 / 3.6e9,
+            standby_pct_day=P_standby * 86400 / E_net * 100 if E_net > 0 else np.nan,
             E_cell_abs_MWh=E_cell_abs * MWh, E_dc_MWh=E_out / eo * MWh, E_out_MWh=E_out * MWh, E_net_MWh=E_net * MWh, E_in_MWh=E_in * MWh,
-            E_hold_MWh=E_hold_heat * MWh / eco['eta_in'], E_floor_fan_MWh=E_floor_fan * MWh,
+            E_hold_MWh=(E_hold_heat / eco['eta_in'] + E_hold_par) * MWh, E_floor_fan_MWh=E_floor_fan * MWh,
             E_rej_fan_MWh=E_rej_fan * MWh, P_floor_fan_kW=P_floor_fan / 1e3,
             N_ps=N, N_h=N_h, D_hot=hz.D_hot, D_tank=geo.D_tank, H_tank=geo.H_tank,
             energy_mismatch=hz.energy_mismatch, dep_nm_per_cycle=dep_nm,
@@ -1217,7 +1337,11 @@ def evaluate_design(d, base_cfg, opt):
             flux_fresh=mf, flux_deg=md, tank_warnings=tank.warnings,
             leads=ld, E_lead_joule_MWh=E_lead_joule * MWh, E_lead_drain_MWh=E_lead_drain * MWh,
             E_lead_lost_MWh=(E_lead_joule + E_lead_drain) * MWh,
+            storage_material=m.storage.mat.name, m_storage_t=hz.m_graphite / 1e3,
         )
+        if wall:
+            out.update(wall=dict(wall, t_thermal=(m.wall or {}).get('t_s'), m_t=hz.m_walls / 1e3,
+                                 cost=lines['cavity walls (iso graphite)']))
         return out
 
     res = {p: one(p) for p in pats}
@@ -1416,7 +1540,7 @@ def load_log(log_dir):
 def seed_ranked(rows, opt):
     """Seed candidates from earlier runs' log records, best first by THIS run's objective: lifetime_cost
     mode: their feasible designs by lifetime cost; min_capex mode: designs feasible apart from their own
-    RTE floor, those reaching this run's rte_target first (by lifetime capex), then the near misses (by
+    RTE floor, those reaching this run's rte_target first (by capex + O&M opex), then the near misses (by
     RTE shortfall), so a neighboring RTE target's run seeds this one; max_rte mode: designs feasible apart
     from their own RTE floor, highest RTE first."""
     m = objective_mode(opt)
@@ -1622,6 +1746,11 @@ def run_de(base_cfg, opt, log_dir, maxiter=30, popsize=10, workers=20, seed=0, x
 DETAILED = {'dz': 1 / 3, 'nrad': 5, 'dt_scale': 1.0, 'vane_rays': 2 ** 14, 'heater_ar_tol': 0.01, 'newton_tol': 1e-9}
 
 
+def _every(yr):
+    """'every 15.1 yr', or 'never' for no deposit there (an infinite interval)."""
+    return f"every {yr:.1f} yr" if yr is not None and np.isfinite(yr) else 'never'
+
+
 def summary(res):
     """Printable one-design report (multi-line str)."""
     d = res['design']
@@ -1648,28 +1777,37 @@ def summary(res):
           if 'T_floor_col_C' in res else []),
         f"Cycle: charge {res['t_charge_hr']:.1f} h, hold {res['t_hold_hr']:.1f} h, discharge {res['t_discharge_hr']:.1f} h clean / "
         f"{res['t_discharge_deg_hr']:.1f} h at 2x life-mean wear; energy vs target {res['energy_mismatch']*100:+.1f}% (clean); "
-        f"losses {res['loss_pct_day']:.2f} %/day",
+        f"heat loss at T_max {res['loss_pct_day']:.2f} %/day of the stored heat"
+        + (f"; standby {res['E_standby_MWh_day']:,.1f} MWh/day of grid electricity ({res['standby_pct_day']:.2f}% of "
+           f"the net output per day of hold)" if 'E_standby_MWh_day' in res else ''),
         f"Per stick: {res['E_stick_fresh_kWh']:,.0f} kWh clean, {0.5*(res['E_stick_fresh_kWh']+res['E_stick_deg_kWh']):,.0f} kWh "
         f"life average ({res['E_stick_deg_kWh']:,.0f} kWh at D_cell {res['D_cell_end']:.3f} / D_bare "
-        f"{res['D_bare_end']:.3f} = 2x life-mean wear); deposition {res['dep_nm_per_cycle']*1e3:.2f} pm/cycle",
-        f"Maintenance: {res['n_rep']} cell replacements (every {res['rep_interval_yr']:.1f} yr), "
-        f"{res['n_clean']} bare-area cleanings besides (every {res['clean_interval_yr']:.1f} yr)",
+        f"{res['D_bare_end']:.3f} = 2x life-mean wear); deposition {res['dep_nm_per_cycle']*1e3:.2f} pm/cycle"
+        + {'bare': ' (bare area only: cells clean)', 'none': ' (switched off)'}.get(res.get('deposition_surfaces'), ''),
+        f"Maintenance: {res['n_rep']} cell replacements ({_every(res['rep_interval_yr'])}), "
+        f"{res['n_clean']} bare-area cleanings besides ({_every(res['clean_interval_yr'])})",
         f"Flux (clean): {ff.get('frac_above', 0)*100:.0f}% of stick-in time above target, {ff.get('frac_band', 0)*100:.0f}% at "
         f"target, {ff.get('frac_below', 0)*100:.0f}% below; std {ff.get('flux_std', 0):.2f} W/cm2, rms about target "
         f"{ff.get('flux_rms_dev', 0):.2f}, max {ff.get('flux_max', 0):.1f}, end {ff.get('flux_end', 0):.1f}",
-        f"Per cycle: out {res['E_out_MWh']:,.0f} MWh AC - fans {res['E_floor_fan_MWh']:,.1f} floor / "
-        f"{res['E_rej_fan_MWh']:,.1f} heat rejection = {res['E_net_MWh']:,.0f} MWh net; in {res['E_in_MWh']:,.0f} MWh "
-        f"(hold {res['E_hold_MWh']:,.0f})",
-        f"Round trip: {res['RTE']*100:.2f}% net ({res['RTE_gross']*100:.1f}% before parasitic loads)"
-        + ('' if res.get('objective_mode') in ('min_capex', 'max_rte') else f"; energy lost over the life ${res['loss_cost']/1e6:,.1f}M"),
+        f"Per cycle (charge + discharge, no hold): out {res['E_out_MWh']:,.0f} MWh AC - fans {res['E_floor_fan_MWh']:,.1f} "
+        f"floor / {res['E_rej_fan_MWh']:,.1f} heat rejection = {res['E_net_MWh']:,.0f} MWh net; in {res['E_in_MWh']:,.0f} MWh; "
+        f"the design cycle's hold adds {res['E_hold_MWh']:,.0f} MWh",
+        f"Round trip (charge + discharge): {res['RTE']*100:.2f}% net ({res['RTE_gross']*100:.1f}% before parasitic loads)"
+        + (f"; {res['RTE_hold']*100:.2f}% with the design cycle's {res['t_hold_hr']:.0f} h hold" if 'RTE_hold' in res else ''),
         f"Capex ${res['capex0']/1e6:.1f}M initial (incl. soft costs): " + ', '.join(
             f"{k.split(' (')[0]} ${v/1e6:.1f}M" for k, v in res['capex_lines'].items())
         + f"; inverters {res['inverter_kW']/1e3:.1f} MW, interconnect {res['interconnect_kW']/1e3:.1f} MW "
         f"(charge {res['P_charge_ac_kW']/1e3:.1f} MW); cell replacement ${res['rep_cost']/1e6:.1f}M each"
         + (f"; heater element ${res['heater_cost_each']:,.0f} each" if 'heater_cost_each' in res else '')
         + (f"; cost scenario {res['cost_scenario'].upper()}" if res.get('cost_scenario') else ''),
-        f"LIFETIME CAPEX ${res['capex_total']/1e6:,.1f}M"
-        + ('' if res.get('objective_mode') in ('min_capex', 'max_rte') else f"; objective (capex + energy lost) ${res['lifetime_cost']/1e6:,.1f}M")
+        f"CAPEX ${res['capex0']/1e6:,.1f}M installed; OPEX over the life"
+        + (f" (present value at {res['discount_rate']*100:g}%)" if res.get('discount_rate') else '')
+        + f": O&M ${(res['capex_total'] - res['capex0'])/1e6:,.1f}M (cell replacements, cleanings)"
+        + ('' if res.get('objective_mode') in ('min_capex', 'max_rte') else
+           f" + electricity ${res['loss_cost']/1e6:,.1f}M (energy lost at the price); objective (capex + opex) "
+           f"${res['lifetime_cost']/1e6:,.1f}M")
+        + ('; objective (capex + O&M opex) ' + f"${res['capex_total']/1e6:,.1f}M"
+           if res.get('objective_mode') in ('min_capex', 'max_rte') else '')
         + f"; energy lost over the life {res.get('E_lost_life_MWh', float('nan')):,.0f} MWh"
         + (f"; RTE floor {res['rte_floor']*100:.2f}%" if res.get('rte_floor') else '')
         + ('' if res['feasible'] else f"  INFEASIBLE {res['violations']}"),

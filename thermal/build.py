@@ -23,7 +23,8 @@ from types import SimpleNamespace
 import numpy as np
 
 from .components import GraphiteBlock, Pipe, StorageModule, PowerStick
-from .properties import storage_rho, storage_cp, graphite_emissivity
+from .properties import storage_rho, storage_cp, graphite_emissivity, storage_material
+from . import bed as BED
 from . import cells as CELLS
 from .heater import heater_max_power, element as heater_element  # noqa: F401 (heater_max_power re-exported)
 from .tinless import TinlessSimulation, HeatingElement
@@ -75,6 +76,12 @@ def build_heater(m, area_ratio=None):
                             Block=block, num_ax_segments=nA, num_rad_segments=nR, bypass_range=[0, 1])
     if getattr(st, 'axial_edges', None) is not None:
         storage.set_axial_mesh(st.axial_edges)
+    storage.mat = st.mat
+    wall_t = 0.0
+    w = getattr(m, 'wall', None)
+    if st.mat.bulk and w:        # the heater cavity's plate: same bed pressure, its own span (square, pi r / 2)
+        wall_t = BED.wall_thickness(np.pi * r_in / 2, w['p'], w['F'], w['sigma_a'], w['t_min'])[0]
+        storage.wall = BED.wall_thermal(st.mat.name, wall_t, r_in, rho=w['rho'])
     # TinlessSimulation needs a powerstick; unused in the charge (no liner -> no liner solve)
     ps = PowerStick(axial_steps=nA, width=m.powerstick.width, height=H, cooling_temp=m.powerstick.cooling_temp,
                     f_bare=m.powerstick.f_bare, f_active=m.powerstick.f_active, liner_bool=False,
@@ -88,7 +95,19 @@ def build_heater(m, area_ratio=None):
     kw = dict(T_block_max=float(m.T_max), dt=cfg['dt_short'], sub_steps=cfg['sub_steps'])
     return SimpleNamespace(sim=sim, storage=storage, block=block, heater=heater, r_in=r_in, r_out=r_out,
                            r_heater=r_h, element=el, area_ratio=ar, T_min=float(m.T_min), T_max=float(m.T_max), V=V,
-                           H=H, run_kwargs=kw)
+                           H=H, run_kwargs=kw, wall_t=wall_t)
+
+
+def cavity_wall_design(cfg, mat, r_in, r_out, H_block, T_max_K):
+    """Cavity-wall plate of a particulate-bed stick cell for the thermal model (thermal/bed.py wall_design):
+    Janssen pressure with the stick walls only (the heater cavities are not known yet: a conservative, higher
+    pressure; the optimizer re-sizes the plates with the plant's real wall perimeter for the cost, footprint and
+    load). cfg storage.wall: optional mu, K, t_min overrides."""
+    from .tank import TANK_DEFAULTS
+    col = dict(TANK_DEFAULTS['columns'], **((cfg.get('tank') or {}).get('columns') or {}))
+    S = np.pi * r_in / 2
+    return BED.wall_design(float(mat.rho(T_max_K)), H_block, T_max_K - 273.15, S, 0.0, r_in, r_out, 0.0, col,
+                           wall=(cfg.get('storage') or {}).get('wall'))
 
 
 def _apply_overrides(cfg, overrides):
@@ -203,7 +222,8 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
     f_Q = sum(inc_bins[r[0]] / inc_tot * f_cell * r[1] / (f_bare * r[2] + f_cell * r[1] + f_inact * r[3])
               for r in emissivity_table)
     E_req = avg_flux * 1e4 * A_ps * f_cell / f_Q * duration_hr * 3600
-    e_dens = storage_rho(T_avg_) * storage_cp(T_avg_) * block_temp_range
+    mat = storage_material(cfg)                     # storage medium (storage.material; default the graphite block)
+    e_dens = mat.rho(T_avg_) * mat.cp(T_avg_) * block_temp_range
     V_block = E_req / e_dens * float(s.get('volume_factor', 1.0) or 1.0)   # optimizer: clean-run correction
     r_out = np.sqrt(V_block / (np.pi * H_block) + r_in ** 2)
     say(f"Block: r_in={r_in:.3f} m  r_out={r_out:.3f} m  L={L} m  V={V_block:.2f} m^3")
@@ -294,6 +314,14 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
                             bypass_range=[0, 1])
     if has_low:
         storage.set_axial_mesh(edges)
+    storage.mat = mat
+    wall = None
+    if mat.bulk:                 # particulate bed: iso-graphite plate box around the cavity (thermal/bed.py)
+        wall = cavity_wall_design(cfg, mat, r_in, r_out, H_block, T_max)
+        storage.wall = BED.wall_thermal(mat.name, wall['t_s'], r_in, rho=wall['rho'])
+        say(f"[storage] {mat.label}: bulk {float(mat.rho(T_max)):.0f} kg/m3, k {float(mat.k(T_min)):.1f}-"
+            f"{float(mat.k(T_max)):.1f} W/mK; cavity wall {wall['t_s'] * 1e3:.0f} mm iso graphite "
+            f"(bed pressure {wall['p'] / 1e3:.1f} kPa, stick walls only)")
     powerstick = PowerStick(axial_steps=n_act, width=side_len, height=L, cooling_temp=T_ps,
                             f_bare=f_bare, f_active=f_active, liner_bool=liner_bool,
                             liner_width=liner_side_len, emissivity_table=emis_run)
@@ -378,5 +406,5 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
         f_shade_min=f_shade_min, f_shade_max=f_shade_max,
         T_min=T_min, T_max=T_max, E_req=E_req, V_block=V_block, f_Q=f_Q, A_ps=A_ps,
         avg_flux=avg_flux, degradation=dict(cell=D_c, bare=D_b),
-        cells=cells, graphite_emissivity=gr_models.names,
+        cells=cells, graphite_emissivity=gr_models.names, storage_material=mat.name, wall=wall,
     )

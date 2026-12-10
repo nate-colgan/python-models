@@ -669,7 +669,7 @@ def sec_radiation(doc, ctx):
     doc.p(f"At a uniform wall of {0.5 * (R['T_min'] + R['T_max']):.0f} K the lower zone supplies "
           f"{lowsh[0] * 100:.0f}% of the block heat with the vanes closed, {lowsh[1] * 100:.0f}% at "
           f"{ax.THETA_MID:g}° and {lowsh[2] * 100:.0f}% open.")
-    if R.get('comp'):
+    if R.get('comp') and min(9, nl) > 2:          # rings 2.. exist in the lower zone
         q = R['comp'][0]['Qt'] / 1e3
         b0_txt = (f"With a hotter bottom and a reradiating floor, the bottom ring B0 radiates far more than its "
                   f"neighbors. In the {R['comp'][0]['theta']:g}° comparison case of section 4.3, B0 gives "

@@ -551,6 +551,16 @@ class StorageModule:
         self.segment_length = self.pipe.length / num_ax_segments
         self.num_rad_segments = num_rad_segments
         self.bypass_range = bypass_range
+        # storage medium (properties.storage_material: rho / cp / k of the rings) and an optional cavity-wall
+        # plate (bed.wall_thermal: series resistance R(T) [m2K/W] and heat capacity C(T) [J/m2K] per m2 of
+        # cavity wall, at the wall ring). The baseline graphite block has no wall plate.
+        from .properties import storage_material
+        self.mat = storage_material('graphite')
+        self.wall = None
+
+    def _wall_area(self):
+        """Cavity wall area per ring [m2]: 2 pi r_in dz (the square cavity's perimeter x ring height)."""
+        return 2 * np.pi * self.block.rad_in * self.axial_dz()
 
     def heat_transfer_rate(self, fluid: Fluid, T_block_surface: float) -> float:
         """
@@ -637,11 +647,16 @@ class StorageModule:
         """Conduction resistance [K/W] per ring from the cavity surface (r_in) to the center
         of the first radial node (r_in + dr/2): ln((r_in + dr/2) / r_in) / (2 pi k dz), k at
         the node temperature. The surface temperature is T_s = T_node + R Q_in (Q_in = heat
-        into the block at the wall, W)."""
+        into the block at the wall, W). With a cavity-wall plate (self.wall): + its series resistance
+        (plate conduction + plate-bed contact) R_wall(T) / (wall area of the ring)."""
         r_in = self.block.rad_in
         dr = (self.block.rad_out - r_in) / self.num_rad_segments
-        k = _vprop(storage_tcx, np.asarray(T_wall_node, float))
-        return np.log((r_in + 0.5 * dr) / r_in) / (2 * np.pi * k * self.axial_dz())
+        T_w = np.asarray(T_wall_node, float)
+        k = _vprop(self.mat.k, T_w)
+        R = np.log((r_in + 0.5 * dr) / r_in) / (2 * np.pi * k * self.axial_dz())
+        if self.wall is not None:
+            R = R + np.asarray(self.wall.R(T_w), float) / self._wall_area()
+        return R
 
     def update_temps(self, init_temp_dist: np.ndarray, Q_rad: np.ndarray, time_step: float,
                      sub_steps: int, T_sur: float, block_heat_loss: bool,
@@ -698,10 +713,20 @@ class StorageModule:
                 R_ins = RprimeCondCyl(2 * r_c_last, D_ins_out, _vprop(ins_tcx, (T_sur + Tw) / 2)) / dz
                 return (Tw - T_sur) / (R_ins + R_conv)
 
+        mat, wall = self.mat, self.wall
+        A_wall = self._wall_area() if wall is not None else None
+
+        def _cap(T):
+            """Node heat capacities [J/K]: rho cp x ring volume, + the cavity-wall plate on the wall ring."""
+            C = _vprop(mat.cp, T) * _vprop(mat.rho, T) * ring[None, :] * dz[:, None]
+            if wall is not None:
+                C[:, 0] = C[:, 0] + np.asarray(wall.C(T[:, 0]), float) * A_wall
+            return C
+
         n_sub = int(sub_steps)
         if auto_substep:
-            k0 = _vprop(storage_tcx, T)
-            C0 = _vprop(storage_cp, T) * _vprop(storage_rho, T) * ring[None, :] * dz[:, None]
+            k0 = _vprop(mat.k, T)
+            C0 = _cap(T)
             G = np.zeros_like(T)
             G[:, :-1] += k0[:, :-1] * 2 * np.pi * dz[:, None] / ln_out[None, :-1]
             G[:, 1:] += k0[:, 1:] * 2 * np.pi * dz[:, None] / ln_in[None, 1:]
@@ -733,7 +758,7 @@ class StorageModule:
             Tw0 = T[:, 0].copy()
             Q_wall_sum = np.zeros(nA)
         for _ in range(n_sub):
-            k = _vprop(storage_tcx, T)
+            k = _vprop(mat.k, T)
             hin_r = np.zeros_like(T); hout_r = np.zeros_like(T)
             hin_a = np.zeros_like(T); hout_a = np.zeros_like(T)
             hin_r[:, 0] = 0.0 if implicit else Q_rad
@@ -750,7 +775,7 @@ class StorageModule:
             if Q_node is not None:          # prescribed sink [W per node]
                 net -= Q_node
                 surf_heat_loss += Q_node_sum * sub_dt
-            C = _vprop(storage_cp, T) * _vprop(storage_rho, T) * np.pi * (r_hi ** 2 - r_lo ** 2)[None, :] * dz[:, None]
+            C = _cap(T)
             if implicit:
                 # wall column: (C/dt - D) Tw_new = C/dt Tw + net_cond + Q_rad - D Tw0
                 Cw = C[:, 0] / sub_dt

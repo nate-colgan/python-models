@@ -352,7 +352,8 @@ def run_plan2d(res, rotations=None, dx=None, dt=300.0, n_cycles=3, cavity_radiat
     rd, rc = res.r_dis, res.r_chg
     T0 = float(np.asarray(rd['T_avg'])[0])                           # K, uniform start of the discharge
     T_ref = 0.5 * ((res.T_max_C + C2K) + (res.T_min_C + C2K))
-    rho, cp, k = float(storage_rho(T_ref)), float(storage_cp(T_ref)), float(storage_tcx(T_ref))
+    mat = m.storage.mat                                              # storage medium (constant at T_ref)
+    rho, cp, k = float(mat.rho(T_ref)), float(mat.cp(T_ref)), float(mat.k(T_ref))
     rc_v = rho * cp                                                  # J/m3K
     t_dis, t_ch, t_hold = res.t_discharge_hr * 3600, res.t_charge_hr * 3600, res.t_hold_hr * 3600
 

@@ -90,7 +90,38 @@ SETTINGS_DEFAULTS = dict(
 )
 
 
-SETUP_KEYS = ('cycle_hr', 'charge_hr', 'duration_hr', 'charge_ratio', 'overrides', 'fix', 'tag')
+SETUP_KEYS = ('cycle_hr', 'charge_hr', 'duration_hr', 'charge_ratio', 'overrides', 'fix', 'storage', 'deposition',
+              'tag')
+# storage medium of a case (setup key 'storage', thermal/bed.py): case-name label and run-folder tag; 'graphite'
+# (the solid block) is the default and gets neither
+STORAGE_LABEL = {'petcoke_25mm': ('petcoke 25 mm', 'pc25'), 'petcoke_mix': ('petcoke 25+2 mm', 'pcmix'),
+                 'iso_graphite': ('iso graphite', 'iso')}
+
+
+def storage_text(name):
+    """' petcoke 25 mm' for a case's storage medium (empty for the graphite block / none)."""
+    n = str(name or 'graphite').lower()
+    if n == 'graphite':
+        return ''
+    if n not in STORAGE_LABEL:
+        raise ValueError(f"storage must be 'graphite' or one of {sorted(STORAGE_LABEL)}, not {name!r}")
+    return ' ' + STORAGE_LABEL[n][0]
+# where carbon deposits on the stick (setup key 'deposition' -> optimizer deposition.surfaces): case-name label and
+# run-folder tag; 'all' (cells and bare area) is the default and gets neither
+DEPOSITION_LABEL = {'bare': ('clean cells', 'cleancells'), 'none': ('no deposition', 'nodep')}
+
+
+def deposition_text(v):
+    """' clean cells' / ' no deposition' for a case's deposition setting (empty for 'all' / none)."""
+    n = str(v or 'all').lower()
+    if n == 'all':
+        return ''
+    if n not in DEPOSITION_LABEL:
+        raise ValueError(f"deposition must be 'all', 'bare' (no deposit on the cells) or 'none' (none on the "
+                         f"stick), not {v!r}")
+    return ' ' + DEPOSITION_LABEL[n][0]
+
+
 FIX_LABEL = {'avg_flux': ('flux', 'W/cm2')}        # case-name label and unit of a fixed design variable
 
 
@@ -140,6 +171,8 @@ def _setup_text(setup):
     if setup.get('charge_ratio'):
         out += f" charge:discharge {float(setup['charge_ratio']):g}:1"
     out += fix_text(setup.get('fix'))
+    out += storage_text(setup.get('storage'))
+    out += deposition_text(setup.get('deposition'))
     if setup.get('tag'):
         out += f" [{setup['tag']}]"
     elif setup.get('overrides'):
@@ -170,9 +203,9 @@ def as_case(c):
     still searched, default matched.FREE_VARS), heater_voltage (matched case: 'source' = the source's
     supply voltage, same heater element, default; 'case' = the case's scenario voltage), compare (run folder whose optimum the matched case's
     report compares against, e.g. the Pilot optimization).
-    RTE-target cases (objective.mode 'min_capex': minimum lifetime capex at net RTE >= rte_target; no price):
+    RTE-target cases (objective.mode 'min_capex': minimum capex + O&M opex at net RTE >= rte_target; no price):
       rte_target   net RTE target, a fraction (0.30 = 30%); 0 = the cheapest design, no target; 'max' = the
-                   highest RTE the setup reaches (objective.mode 'max_rte'; lifetime capex reported). The batch
+                   highest RTE the setup reaches (objective.mode 'max_rte'; capex reported). The batch
                    adds it by itself after the first target of a setup that no design reaches (run_max_rte)
     Setup keys (any case; on top of the cost scenario, so they win over it):
       cycle_hr     cycle length [h] (cycles_per_year = 8760 / cycle_hr, and the full-cycle check)
@@ -189,6 +222,9 @@ def as_case(c):
                    and run folder ('_flux10'). Cases that differ only in fix still seed each other (the seeds'
                    fixed variables moved onto this case's values), but each is its own setup for the RTE-target
                    skips and the maximum-RTE case. A sweep over a variable: one case per value
+      storage      storage medium: 'graphite' (default) | 'petcoke_25mm' | 'petcoke_mix' | 'iso_graphite'
+      deposition   where carbon deposits on the stick: 'all' (default) | 'bare' (none on the cells: no cell wear or
+                   replacements, 'clean cells' in the case name) | 'none' (none on the stick, 'no deposition')
       tag          short label for the case name and run folder, e.g. 'cell0.5' (recommended with overrides)"""
     if isinstance(c, dict):
         c = dict(c)
@@ -199,8 +235,11 @@ def as_case(c):
 
 
 def case_setup(c):
-    """The setup keys of a case (dict)."""
-    return {k: c[k] for k in SETUP_KEYS if c.get(k) not in (None, '', {})}
+    """The setup keys of a case (dict); storage 'graphite' (the default medium) is left out, so such a case
+    matches one without the key (seeding, reuse of earlier runs)."""
+    return {k: c[k] for k in SETUP_KEYS if c.get(k) not in (None, '', {})
+            and not (k == 'storage' and str(c[k]).lower() == 'graphite')
+            and not (k == 'deposition' and str(c[k]).lower() == 'all')}
 
 
 def cycle_hours(c, opt_inputs):
@@ -238,6 +277,8 @@ def check_cases(cases, opt_inputs):
         c = as_case(c)
         if c.get('fix'):
             fix_vars(opt_inputs, c['fix'])
+        storage_text(c.get('storage'))
+        deposition_text(c.get('deposition'))
 
 
 # ---- reuse of earlier runs with the same inputs (settings['reuse_runs']) --------------------------------------
@@ -289,8 +330,8 @@ def inputs_key(opt):
 
 
 def _reuse_pool(st):
-    """Run folders that may stand in for a case: [(run, inputs.json dict)] of RTE-target / maximum-RTE runs
-    (not matched cases), newest first. reuse_runs: True = every opt_runs/* folder; a list of folders / glob
+    """Run folders that may stand in for a case: [(run, inputs.json dict)] of RTE-target / maximum-RTE /
+    electricity-price runs (not matched cases), newest first. reuse_runs: True = every opt_runs/* folder; a list of folders / glob
     patterns; False = none."""
     from . import optimize as O
     spec = st.get('reuse_runs')
@@ -304,7 +345,7 @@ def _reuse_pool(st):
         try:
             with open(os.path.join(d, 'inputs.json')) as fh:
                 inp = json.load(fh)
-            if O.capex_modes(inp.get('opt') or {}) and not os.path.exists(os.path.join(d, 'matched.json')):
+            if inp.get('opt') and not os.path.exists(os.path.join(d, 'matched.json')):
                 pool.append((d, inp))
         except (OSError, ValueError):
             continue
@@ -312,21 +353,22 @@ def _reuse_pool(st):
 
 
 def find_reusable(c, base_cfg, opt_inputs, lead_inputs, lead_table, st, pool):
-    """An earlier finished run of an RTE-target / maximum-RTE case with the same inputs (inputs_key; and the
+    """An earlier finished run of an RTE-target / maximum-RTE / electricity-price case with the same inputs (inputs_key; and the
     same YAML and lead table inputs when the run recorded them, runs from 2026-12-04 on) and the same model
     physics (optimize.MODEL_REV recorded in inputs.json; older runs have none and are never reused) ->
-    (run, 'optimum' | 'no_feasible', note) or None. Finished = optimum.json, or (RTE-target run) its optimizer
-    finished without a feasible design; a run still going or stopped part way is not used."""
+    (run, 'optimum' | 'no_feasible', note) or None. Finished = optimum.json, or (electricity-price run, which
+    saves no optimum.json) its report was written, or (RTE-target run) its optimizer finished without a feasible
+    design; a run still going or stopped part way is not used."""
     from . import optimize as O
     c = as_case(c)
-    if not pool or c.get('match') or c.get('rte_target') is None:
+    if not pool or c.get('match'):
         return None
     P = float(c['P_rated_MW']) * 1e6 if c.get('P_rated_MW') else case_P_rated(c['scenario'], opt_inputs, st)
-    opt = O.build_opt(case_inputs(opt_inputs, c['scenario'], c.get('price'), P, c['rte_target'], case_setup(c)))
+    opt = O.build_opt(case_inputs(opt_inputs, c['scenario'], c.get('price'), P, c.get('rte_target'), case_setup(c)))
     opt = O.merge(opt, {'leads': {'table': 'lead_table.json' if st['use_lead_table'] else None}})   # as run_case
     key = inputs_key(opt)
     cfg_h = _hash(base_cfg)
-    lead_h = _lead_hash(st, lead_inputs, lead_table, True)
+    lead_h = _lead_hash(st, lead_inputs, lead_table, O.capex_modes(opt))
     for run, inp in pool:
         if inp.get('_key') is None:
             try:
@@ -344,6 +386,8 @@ def find_reusable(c, base_cfg, opt_inputs, lead_inputs, lead_table, st, pool):
         note = ('' if inp.get('cfg_hash') else
                 ' (an older run: its YAML and lead inputs were not recorded, so they were not compared)')
         if os.path.exists(os.path.join(run, 'optimum.json')):
+            return run, 'optimum', note
+        if not O.capex_modes(inp['opt']) and glob.glob(os.path.join(run, 'report_*.docx')):
             return run, 'optimum', note
         if O.objective_mode(inp['opt']) == 'min_capex' and not any(r.get('feasible') for r in O.load_log(run)):
             return run, 'no_feasible', note
@@ -368,15 +412,16 @@ def _reused_result(run, kind, note, name, log):
         _say(log, f"[{name}] no design reaches RTE {O.rte_floor(opt) * 100:.2f}%"
              + (f" (highest {top['RTE'] * 100:.2f}% among designs that meet every other constraint)" if top else ''))
         return out
-    with open(os.path.join(run, 'optimum.json'), encoding='utf-8-sig') as fh:
-        b = json.load(fh)
+    from . import rte_curve as RC
+    b = RC.load_optimum(run)[2]                      # optimum.json, or (price run) the best feasible logged design
     reps = sorted(glob.glob(os.path.join(run, 'report_*.docx')))
     out['report'] = reps[-1] if reps else None
     out['best'] = dict(lifetime_cost=b.get('lifetime_cost'), obj_cost=O.obj_cost(b), capex_total=b['capex_total'],
                        capex0=b['capex0'], RTE=b['RTE'], N_ps=b.get('N_ps'), N_h=b.get('N_h'), layout=b.get('layout'),
                        RTE_cycle=None, rte_target=O.rte_floor(opt) if O.objective_mode(opt) == 'min_capex' else None,
                        trim_status=b.get('trim_status'), mode=O.objective_mode(opt))
-    _say(log, f"[{name}] case done (reused): best ${O.obj_cost(b) / 1e6:,.2f}M (lifetime capex), "
+    _say(log, f"[{name}] case done (reused): best ${O.obj_cost(b) / 1e6:,.2f}M "
+              f"({'capex + O&M opex' if O.capex_modes(opt) else 'capex + opex'}), "
               f"RTE {b['RTE'] * 100:.2f}%" + (f" ({b['trim_status']})" if b.get('trim_status') else '')
               + f"; report {out['report']}")
     return out
@@ -427,6 +472,10 @@ def case_inputs(opt_inputs, scenario, price, P_rated, rte_target=None, setup=Non
             raise ValueError("give charge_hr or charge_ratio, not both")
         dis = float(setup.get('duration_hr') or O.merge(O.merge(O.OPT_DEFAULTS, inputs), inputs.get('overrides') or {})['duration_hr'])
         ov['charge_hr'] = float(setup['charge_ratio']) * dis
+    if str(setup.get('storage') or 'graphite').lower() != 'graphite':   # storage medium (thermal/bed.py)
+        ov = O.merge(ov, {'storage': {'material': str(setup['storage']).lower()}})
+    if str(setup.get('deposition') or 'all').lower() != 'all':      # deposition.surfaces
+        ov = O.merge(ov, {'deposition': {'surfaces': str(setup['deposition']).lower()}})
     if ov:
         inputs = O.merge(inputs, {'overrides': ov})
     if setup.get('fix'):                             # fixed design variables: pinned (lower = upper bound)
@@ -463,6 +512,10 @@ def _run_dir(opt, setup=None):
         tail += f"_cd{float(setup['charge_ratio']):g}"
     for k, v in (setup.get('fix') or {}).items():
         tail += f"_{FIX_LABEL.get(k, (k,))[0]}{float(v):g}"
+    if storage_text(setup.get('storage')):
+        tail += '_' + STORAGE_LABEL[str(setup['storage']).lower()][1]
+    if deposition_text(setup.get('deposition')):
+        tail += '_' + DEPOSITION_LABEL[str(setup['deposition']).lower()][1]
     tag = str(setup.get('tag') or '').strip()
     if tag:
         tail += '_' + ''.join(ch if ch.isalnum() or ch in '.-' else '-' for ch in tag)
@@ -491,7 +544,7 @@ def _figures(figs, opt, rows, best, base_cfg, say):
         if O.rte_floor(opt) > 0 or O.objective_mode(opt) != 'max_rte':
             ax[0].axvline(O.rte_floor(opt) * 100, c='k', ls=':', lw=.8,
                           label='this run RTE target' if O.objective_mode(opt) == 'min_capex' else 'this run RTE floor')
-    ax[0].set_xlabel('net round-trip efficiency [%]'); ax[0].set_ylabel('lifetime capex [$M]')
+    ax[0].set_xlabel('net round-trip efficiency [%]'); ax[0].set_ylabel('capex + O&M opex [$M]')
     ax[0].grid(alpha=.3); ax[0].legend(fontsize=8); ax[0].set_title('Capex vs efficiency')
     if best:
         b = best[0]
@@ -500,19 +553,21 @@ def _figures(figs, opt, rows, best, base_cfg, say):
         parts['bare cleanings'] = b['n_clean'] * b['clean_cost']
         ax[1].barh(list(parts), np.array(list(parts.values())) / 1e6)
         ax[1].set_xlabel('$M incl. soft costs'); ax[1].invert_yaxis(); ax[1].grid(alpha=.3, axis='x')
-        ax[1].set_title(f"Best: capex \\${b['capex_total']/1e6:,.1f}M, RTE {b['RTE']*100:.1f}% "
+        ax[1].set_title(f"Best: capex \\${b['capex0']/1e6:,.1f}M + O&M \\${(b['capex_total'] - b['capex0'])/1e6:,.1f}M, "
+                        f"RTE {b['RTE']*100:.1f}% "
                         + (f"(energy lost {b.get('E_lost_life_MWh', float('nan')):,.0f} MWh over the life)"
-                           if O.capex_modes(opt) else f"(+ energy lost \\${b['loss_cost']/1e6:,.1f}M)"))
+                           if O.capex_modes(opt) else f"(+ electricity \\${b['loss_cost']/1e6:,.1f}M)"))
     plt.tight_layout()
-    figs.keep('pareto_and_capex', 'Left: lifetime capex vs net round-trip efficiency of every feasible design, with '
-                                  'the Pareto front. Right: capex breakdown of the optimum (incl. soft costs).', fig=fig)
+    figs.keep('pareto_and_capex', 'Left: capex + O&M opex (cell replacements, cleanings) vs net round-trip efficiency '
+                                  '(charge + discharge) of every feasible design, with the Pareto front. Right: capex '
+                                  'breakdown of the optimum and its O&M opex (incl. soft costs).', fig=fig)
     plt.close(fig)
     if ok:
         keys = ['liner_side', 'ps_side', 'L', 'H_block', 'avg_flux', 'shade_thickness', 't_side', 't_top',
                 'L_bot', 'T_max_C', 'T_min_C', 'swing'] + (['lead_w'] if any('lead_w' in r['design'] for r in ok) else [])
         fig, axs = plt.subplots(3, 5, figsize=(19, 10))
         v = np.array([O.obj_cost(r) for r in ok]) / 1e6
-        ylab = 'lifetime capex [$M]' if O.capex_modes(opt) else 'capex + energy lost [$M]'
+        ylab = 'capex + O&M opex [$M]' if O.capex_modes(opt) else 'capex + opex [$M]'
         e = np.array([r['RTE'] for r in ok]) * 100
         sc = None
         for a, k in zip(axs.flat, keys):
@@ -617,7 +672,7 @@ def near_max_pick(rows, verified, base_cfg, opt, window=0.002, n_cand=6, fidelit
     top = max(det, key=lambda r: r['RTE'])
     pick = min(det, key=O.obj_rank)
     say(f"maximum-RTE pick (detailed settings, {len(det)} candidates within {window * 100:.1f} point of the top "
-        f"{hi * 100:.2f}% at screening): RTE {pick['RTE'] * 100:.2f}%, lifetime capex ${pick['capex_total'] / 1e6:,.2f}M; "
+        f"{hi * 100:.2f}% at screening): RTE {pick['RTE'] * 100:.2f}%, capex + O&M opex ${pick['capex_total'] / 1e6:,.2f}M; "
         f"highest RTE {top['RTE'] * 100:.2f}% at ${top['capex_total'] / 1e6:,.2f}M")
     return dict(pick, x=[float(v) for v in O.encode(pick['design'], opt)], x_names=[v[0] for v in O.design_vars(opt)],
                 trim_status='max RTE', fidelity='detailed', max_rte_found=top['RTE'], max_rte_capex=top['capex_total'])
@@ -630,7 +685,7 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
     match: run folder: a matched case (thermal/matched.py): the plant built from that run's optimum (its
     design except free_vars, its sizing, heater and layout pinned), free_vars searched by the optimizer;
     compare: a run folder whose optimum the report sets beside it. rte_target: an RTE-target case (minimum
-    lifetime capex at net RTE >= rte_target; price None); 'max': the maximum-RTE case. setup: the case's setup
+    capex + O&M opex at net RTE >= rte_target; price None); 'max': the maximum-RTE case. setup: the case's setup
     keys (as_case). -> dict(log_dir, report, best, error per step, no_feasible (an RTE-target case that no
     design reached))"""
     import matplotlib
@@ -690,7 +745,7 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
     max_rte = O.objective_mode(opt) == 'max_rte'
     no_price = O.capex_modes(opt)                    # min_capex or max_rte: no electricity price
     if min_capex:
-        _say(log, f"[{name}] objective: minimum lifetime capex at net RTE >= {O.rte_floor(opt) * 100:.2f}% "
+        _say(log, f"[{name}] objective: minimum capex + O&M opex at net RTE >= {O.rte_floor(opt) * 100:.2f}% "
                   f"(trimmed to +{opt['objective']['rte_tol'] * 100:.2f} at detailed settings)")
     if max_rte:
         _say(log, f"[{name}] objective: maximum net RTE with a very weak capex weight "
@@ -906,7 +961,7 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
                        rte_target=O.rte_floor(opt) if min_capex else None, trim_status=b.get('trim_status'),
                        mode=O.objective_mode(opt))
     _say(log, f"[{name}] case done in {(time.perf_counter() - t_case) / 3600:.2f} h: best ${O.obj_cost(b) / 1e6:,.2f}M "
-              f"({'lifetime capex' if no_price else 'capex + energy lost'}), "
+              f"({'capex + O&M opex' if no_price else 'capex + opex'}), "
               f"RTE {b['RTE'] * 100:.2f}%" + (f" ({b['trim_status']})" if b.get('trim_status') else '')
               + f", {b['N_ps']} sticks + {b.get('N_h')} heaters ({b.get('layout')}); report {out.get('report')}")
     return out
@@ -962,7 +1017,7 @@ def _run_all(cases, base_cfg, opt_inputs, lead_inputs, lead_table, st, base_seed
     capped, maxed = {}, set()                        # setup key -> lowest unreachable target; max-RTE done
     pool = _reuse_pool(st)                           # earlier runs that may stand in for a case (reuse_runs)
     if pool:
-        _say(log, f"reuse_runs: {len(pool)} earlier RTE-target / maximum-RTE run folders checked for the same inputs")
+        _say(log, f"reuse_runs: {len(pool)} earlier run folders checked for the same inputs")
     for k, c in enumerate(cases, 1):
         c = as_case(c)
         name = case_label(c, opt_inputs, st)
@@ -1029,8 +1084,8 @@ def _run_one(c, name, key, base_cfg, opt_inputs, lead_inputs, lead_table, st, ba
 def _summary(results, t0, log):
     _say(log, f"\nbatch done in {(time.perf_counter() - t0) / 3600:.1f} h")
     _say(log, f"{'case':28s} {'objective':>11s} {'capex':>9s} {'RTE':>7s} {'cycle RTE':>10s}  plant / run folder"
-              "  (objective: capex + energy lost, or lifetime capex for RTE-target and maximum-RTE cases; "
-              "capex = initial)")
+              "  (objective: capex + opex, or capex + O&M opex for RTE-target and maximum-RTE cases; "
+              "capex = installed; RTE = charge + discharge, no hold)")
     for r in results:
         b = r.get('best')
         if b:

@@ -142,39 +142,70 @@ def sec_optimizer(doc, opt):
 
     # ---------------------------------------------------------------- 9.1
     doc.h2('9.1 What it minimizes')
+    doc.p("Cost and efficiency terms (since 2026-12-09):")
+    doc.bl([
+        [("Capex: ", {'bold': True}), ("the installed cost of the plant, with soft costs (section 9.5). Nothing that "
+                                        "happens after the plant is built.", {})],
+        [("Opex: ", {'bold': True}),
+         ("the costs over the plant's life. O&M opex: the cell replacements and bare-area cleanings (section 9.4), "
+          "with soft costs. Electricity opex: the electricity bought to cover the energy lost, (AC bought - net AC "
+          "sold) per cycle x cycles over the life, at one price for buying and selling (the plant's net electricity "
+          "bill). Opex is a present value at the start of operation, at the real discount rate "
+          "economics.discount_rate: each replacement and cleaning at the year it happens, the electricity as an "
+          "equal cost at the end of every year. A dollar spent in year 20 counts for less than one spent on "
+          "building the plant.", {})],
+        [("Net RTE: ", {'bold': True}),
+         ("net AC sold / AC bought over the charge and the discharge only, as if the discharge followed the charge "
+          "straight away. The hold between them is left out because hold times in service aren't known.", {})],
+        [("Standby loss: ", {'bold': True}),
+         ("the hold's cost on its own: the grid electricity per day of hold (heat lost at T_max, made up by the "
+          "heaters, plus the floor fans and the heater leads' idle drain). The RTE with the design cycle's hold is "
+          "also reported (RTE_hold, the definition used before 2026-12-09).", {})],
+    ])
     doc.p("There are three objective modes (objective.mode). Since 2026-12-03 the first one is the main one:")
     doc.bl([
         [("min_capex: ", {'bold': True}),
-         ("the lowest lifetime capex at a required net round-trip efficiency (RTE). Lifetime capex is the initial "
-          "capex plus the cell replacements and cleanings over the life, all with soft costs. A design whose net "
-          "RTE falls short of the target is infeasible. Nothing in this mode uses an electricity price. That's on "
-          "purpose: the price isn't known, and customers compare plants on capex against RTE. Running it at "
-          "several targets traces a capex vs RTE curve (section 9.8).", {})],
+         ("the lowest capex + O&M opex at a required net RTE. A design whose net RTE falls short of the target is "
+          "infeasible. Nothing in this mode uses an electricity price. That's on purpose: the price isn't known, "
+          "and customers compare plants on cost against RTE. The O&M opex stays in the objective so the optimizer "
+          "doesn't pick designs that wear out their cells quickly. Running it at several targets traces a cost vs "
+          "RTE curve (section 9.8).", {})],
         [("max_rte: ", {'bold': True}),
          ("the highest net RTE, keeping every other constraint. Capex only breaks near-ties, with a very weak "
           f"weight ({O.MAX_RTE_CAPEX_W:g} points of RTE per $, i.e. $1000M per point). Without it, the top design "
           "could be one that costs far more than a design a hair below it. This gives the right-hand end of a "
           "capex vs RTE curve: the highest RTE the setup can reach.", {})],
         [("lifetime_cost: ", {'bold': True}),
-         ("the original mode, still the code default: lifetime capex plus the value of the electricity lost over "
-          "the life, at one price for buying and selling. It trades efficiency against capex in dollars, so the "
-          "best design depends on the price.", {})],
+         ("the original mode, still the code default: capex + opex, the opex including the electricity opex at "
+          "one price for buying and selling. It trades efficiency against capex in dollars, so the best design "
+          "depends on the price.", {})],
     ])
     tgt = ob.get('rte_target')
     doc.p(("This build: ", {'bold': True}),
           f"objective.mode = '{mode}'" + (f", RTE target {tgt * 100:.1f} % (tolerance {ob.get('rte_tol', 0.001) * 100:.1f} "
                                           "point)" if mode == 'min_capex' and tgt else '') + '.')
-    doc.eq(r'\mathrm{min\_capex:}\;\; \mathrm{minimize}\;\; C_{life} = (1+f_{soft})\,(C_0 + n_{rep}C_{cells} + '
-           r'n_{clean}C_{clean})\quad \mathrm{subject\ to}\quad \mathrm{RTE_{net}} \geq \mathrm{RTE_{target}}',
-           where='C_0: the initial capex lines (section 9.5); n_rep, n_clean: cell replacements and bare-area cleanings '
-                 'over the life (section 9.4); f_soft: soft costs (tax, freight, etc.).')
-    doc.eq(r'\mathrm{lifetime\_cost:}\;\; \mathrm{minimize}\;\; C_{life} + p_e\,(E_{AC,in} - E_{AC,net})\,N_{cyc/yr}\,Y')
-    doc.p(f"with f_soft = {ec['soft_cost_frac']}, N_cyc/yr = {ec['cycles_per_year']:.2f} cycles per year and "
-          f"Y = {ec['lifetime_yr']:.0f} years. In lifetime_cost mode p_e = ${ec['elec_price']:.0f}/MWh is the "
-          "electricity price, E_AC,in the electricity bought per cycle (charge + hold) and E_AC,net the electricity "
-          "sold per cycle net of fans, both with the cells at their life-average wear. Reported capex never "
-          "includes the electricity term. lifetime_cost mode can also take an RTE floor, objective.rte_min "
-          f"({ob.get('rte_min', 0)}; 0 = none).")
+    doc.eq(r'\mathrm{Capex} = (1+f_{soft})\,C_0,\qquad \mathrm{Opex_{O&M}} = (1+f_{soft})\,\left(C_{cells}'
+           r'\sum_{k=1}^{n_{rep}} (1+r)^{-k\,\Delta t_{rep}} + C_{clean}\sum_{k} (1+r)^{-k\,\Delta t_{clean}}\right)',
+           where='C_0: the capex lines (section 9.5); n_rep: cell replacements over the life, every Delta t_rep years; '
+                 'the cleaning sum runs over the cleanings that are not at a replacement, every Delta t_clean years '
+                 '(section 9.4); f_soft: soft costs (tax, freight, etc.); r: the real discount rate.')
+    doc.eq(r'\mathrm{Opex_{el}} = p_e\,(E_{AC,in} - E_{AC,net})\,N_{cyc/yr}\;\frac{1 - (1+r)^{-Y}}{r}',
+           where='E_AC,in, E_AC,net: section 9.4. The last factor is the present value of $1 a year for Y years '
+                 '(Y when r = 0).')
+    doc.eq(r'\mathrm{min\_capex:}\;\; \mathrm{minimize}\;\; \mathrm{Capex} + \mathrm{Opex_{O&M}}\quad '
+           r'\mathrm{subject\ to}\quad \mathrm{RTE_{net}} \geq \mathrm{RTE_{target}}')
+    doc.eq(r'\mathrm{lifetime\_cost:}\;\; \mathrm{minimize}\;\; \mathrm{Capex} + \mathrm{Opex_{O&M}} + '
+           r'\mathrm{Opex_{el}}')
+    _r = float(ec.get('discount_rate', 0) or 0)
+    doc.p(f"with f_soft = {ec['soft_cost_frac']}, N_cyc/yr = {ec['cycles_per_year']:.2f} cycles per year, "
+          f"Y = {ec['lifetime_yr']:.0f} years and r = {_r:g} ({_r * 100:g}% real; with it $1 a year for "
+          f"{ec['lifetime_yr']:.0f} years is worth ${((1 - (1 + _r) ** -ec['lifetime_yr']) / _r if _r else ec['lifetime_yr']):.1f} "
+          "today). In lifetime_cost mode p_e = ${ec['elec_price']:.0f}/MWh is the "
+          "electricity price, E_AC,in the electricity bought per cycle (charge and discharge, no hold) and E_AC,net "
+          "the electricity sold per cycle net of fans, both with the cells at their life-average wear. The hold "
+          "isn't priced: its standby loss is reported per day of hold. In the code, capex_total = capex + O&M "
+          "opex (the min_capex objective) and lifetime_cost = capex + opex. lifetime_cost mode can also take an "
+          f"RTE floor, objective.rte_min ({ob.get('rte_min', 0)}; 0 = none).")
     doc.p("The search method (section 9.7) needs one number per design, f. Feasible designs score their objective; "
           "infeasible ones score a large constant plus their total constraint violation, so they rank only among "
           "themselves; a design whose model run fails scores an even larger constant:")
@@ -263,19 +294,27 @@ def sec_optimizer(doc, opt):
     doc.p("All terms are per cycle, for a plant of N sticks and N_h heaters. E_rel is the heat the block releases "
           "during a discharge (into the stick, plus roof and floor losses while the stick is in), averaged over "
           "clean and worn cells. E_sink,ch is the roof and floor loss of one cell during its charge. Q_side and "
-          "Q_edge are the plant's side and edge losses at the mid temperature, and Q_loss(T_max) the total loss "
-          "while holding at T_max:")
-    doc.eq(r'E_{AC,in} = \frac{N\,(E_{rel} + E_{sink,ch}) + (Q_{side}+Q_{edge})\,t_{ch} + Q_{loss}(T_{max})\,t_{hold}'
-           r' + E_{drain} + E_J}{\eta_{in}}',
+          "Q_edge are the plant's side and edge losses at the mid temperature. The charge and the discharge are "
+          "counted as if one followed the other straight away; the hold comes after:")
+    doc.eq(r'E_{AC,in} = \frac{N\,(E_{rel} + E_{sink,ch}) + (Q_{side}+Q_{edge})\,t_{ch} + E_{drain} + E_J}{\eta_{in}}',
            where='E_J, E_drain: Joule heat in the heater leads while charging, and the net heat the leads draw from '
-                 'the storage (section 4.8; zero when no lead table is used).')
+                 'the storage while charging and during the discharge (section 4.8; zero when no lead table is used).')
     doc.eq(r'E_{AC,out} = N\,\eta_{out}\,(1-\pi_{se})\,\frac{E_{e,clean} + E_{e,worn}}{2},\qquad '
-           r'E_{AC,net} = E_{AC,out} - P_{floor\,fan}\,t_{cycle} - c_{rej}\,(N\,\overline{E_{rej}} + E_{rej,lead})')
-    doc.eq(r'\mathrm{RTE_{net}} = E_{AC,net}/E_{AC,in},\qquad t_{hold} = t_{cycle} - t_{ch} - t_{dis}')
+           r'E_{AC,net} = E_{AC,out} - P_{floor\,fan}\,(t_{ch} + t_{dis}) - c_{rej}\,(N\,\overline{E_{rej}} + E_{rej,lead})')
+    doc.eq(r'\mathrm{RTE_{net}} = E_{AC,net}/E_{AC,in}')
+    doc.p("The hold (standby): with the sticks pulled out the block loses Q_loss(T_max) through every path, the "
+          "idle heater leads drain P_drain,idle from the storage and reject P_rej,idle, and the floor fans keep "
+          "running. The heaters put the heat back. Per hour of hold this costs the grid")
+    doc.eq(r'P_{standby} = \frac{Q_{loss}(T_{max}) + P_{drain,idle}}{\eta_{in}} + P_{floor\,fan} + c_{rej}\,P_{rej,idle}',
+           where='reported as MWh per day of hold, and as a % of E_AC,net per day of hold.')
+    doc.p("With the design cycle's hold t_hold = t_cycle - t_ch - t_dis, the round trip including the hold is")
+    doc.eq(r'\mathrm{RTE_{hold}} = \frac{E_{AC,net} - (P_{floor\,fan} + c_{rej}P_{rej,idle})\,t_{hold}}'
+           r'{E_{AC,in} + (Q_{loss}(T_{max}) + P_{drain,idle})\,t_{hold}/\eta_{in}}')
     doc.p(f"eta_in = {ec['eta_in']} and eta_out = {ec['eta_out']} are the heater supply and inverter efficiencies "
           "(the cost scenario sets them). pi_se is the fraction of the stick's energy lost to side and edge losses "
           f"(tank.stick_correction). c_rej = {opt['parasitics']['heat_rejection_kWe_per_kWth']} kWe per kWth is the "
-          "power the dry coolers use per unit of heat the sticks reject; the floor fans run the whole cycle. The "
+          "power the dry coolers use per unit of heat the sticks reject. The floor fans run the whole cycle: their "
+          "charge and discharge share is in E_AC,net, their hold share in the standby. The "
           "charge buys back the heat the discharge released (a steady cycle), not a uniform T_min -> T_max swing, "
           "because the stick comes out when the block's average temperature reaches T_min while the temperature "
           "field is still uneven.")
@@ -286,6 +325,12 @@ def sec_optimizer(doc, opt):
           f"{opt['deposition']['bare_clean_D']} (and also when cells are replaced). The deposit grows linearly with "
           "the number of cycles, so D_c and D_b go up and down in a saw-tooth over the life. Performance is taken as "
           "linear in D, so the life average is the clean run averaged with one run at twice the life-mean D:")
+    surf = O.deposition_surfaces(opt)
+    doc.p(("Deposition switch. ", {'bold': True}),
+          "deposition.surfaces says where the deposit lands: 'all' (cells and bare area), 'bare' (none on the "
+          "cells: D_c = 0, no cell wear and no replacements; the bare area still darkens and is cleaned) or 'none' "
+          "(none on the stick: no wear, replacements or cleanings). The batch case key deposition sets it per "
+          f"case. This build: '{surf}'.")
     doc.eq(r'\bar{X} = \frac{X(0,0) + X(2\bar{D}_c,\,2\bar{D}_b)}{2},\qquad '
            r'\bar{D} = \frac{1}{d_{life}}\int_0^{d_{life}} D(x)\,dx')
     doc.p("The numbers of replacements and cleanings over the life are counted from the same saw-tooth. A "
@@ -296,7 +341,7 @@ def sec_optimizer(doc, opt):
 
     # ---------------------------------------------------------------- 9.5
     doc.h2('9.5 Capital cost model')
-    doc.p("Initial capex lines (each x (1 + soft costs)):")
+    doc.p("Capex lines, the installed cost (each x (1 + soft costs)):")
     doc.bl([
         'tank: containment, insulation, supports, floor and foundation (section 5.8, central values of the YAML cost '
         'triples, replaced by the optimizer inputs tank_costs and costs.iso_graphite_per_kg where given);',
@@ -491,9 +536,10 @@ def _sec_batches(doc, opt):
         "figures and the run report.",
         "Batch summary report (thermal/batch_report.py, opt_runs/batch_<time>_summary.docx, written at the end of "
         "the batch or by cell [opt_batch_report]): the case outcomes, the capex vs RTE plot, the cost of each step "
-        "in RTE, the optimal designs and their lifetime capex side by side, and the setup and bounds.",
-        "Capex vs RTE curves (thermal/rte_curve.py, cell [opt_rte_curve]): one line per setup, lifetime capex (or "
-        "initial capex, $/kW, $/kWh) against RTE. Filled markers: the target limits the design; hollow: it doesn't; "
+        "in RTE, the optimal designs with their capex, opex and standby loss side by side, the capex and opex "
+        "breakdown, and the setup and bounds.",
+        "Cost vs RTE curves (thermal/rte_curve.py, cell [opt_rte_curve]): one line per setup, capex + O&M opex (or "
+        "capex alone, $/kW, $/kWh) against net RTE. Filled markers: the target limits the design; hollow: it doesn't; "
         "a diamond: the maximum-RTE end point. A thin step line shows the cheapest logged design at each RTE "
         "(screening settings).",
     ])
@@ -541,7 +587,9 @@ def sec_cycle(doc, cy, top, opt):
         ('Heater', f"{cy.hm.heater.max_power / 1e3:,.0f} kW, cavity {np.pi * cy.hm.r_in / 2 * 1e3:.0f} mm square"),
         ('Plant', f"{cy.N} sticks + {getattr(cy, 'N_h', cy.N)} heaters ({getattr(cy, 'layout', 'checkerboard')}), tank {cy.tank.geo.D_tank:.1f} x {cy.tank.geo.H_tank:.1f} m"),
         ('Cycle', f"charge {cy.t_charge_hr:.1f} h, hold {cy.t_hold_hr:.1f} h, discharge {cy.t_discharge_hr:.1f} h"),
-        ('Net round trip (clean cells)', f"{cy.RTE * 100:.1f}%"),
+        ('Net round trip (clean cells, charge + discharge)', f"{cy.RTE * 100:.1f}%"),
+        ('Standby (hold)', f"{cy.P_standby * 86400 * J_MWh:,.1f} MWh of grid electricity per day of hold; with this "
+                           f"cycle's {cy.t_hold_hr:.0f} h hold the round trip is {cy.RTE_hold * 100:.1f}%"),
     ])
     fig, _ = plot_layout(cy)
     doc.fig(fig, 'Example design to scale. Plan view (left): sticks (blue) in square cavities, each inside its liner '
@@ -556,7 +604,8 @@ def sec_cycle(doc, cy, top, opt):
                  'discharge, the cell flux and the shade position.', name='Figure 8.2')
     fig, _ = plot_losses(cy)
     doc.fig(fig, 'Where the electricity bought in one cycle goes, as a percentage of the AC (grid) electricity '
-                 'bought.', name='Figure 8.3')
+                 'bought. The whole cycle, hold included; the net RTE above leaves the hold rows out.',
+            name='Figure 8.3')
     rows, last = [], None
     for g, lab, v in cy.ledger:
         rows.append([g if g != last else '', lab, f"{v * J_MWh:,.1f}", f"{v / cy.AC_in * 100:.1f}%"])
@@ -575,7 +624,9 @@ def sec_cycle(doc, cy, top, opt):
         'whole charge time, because the block warms roughly steadily from one to the other.',
         'Insulation, hold: every loss path with the block at T_max for the whole hold. The heaters make this up, '
         'so the block stays at T_max. During the hold the sticks are pulled out and the door is closed. We don\'t '
-        'model the loss through the door.',
+        'model the loss through the door. The hold rows (these, the heater supply loss on them, the floor fans '
+        'during the hold and the idle leads during the hold) are the standby: they are in the ledger but not in '
+        'the net RTE (section 9.4).',
         'Insulation, discharge: the roof and floor losses (the loss sink in the discharge run) plus the side and '
         'edge losses. The side and edge heat is taken out of the heat the sticks would otherwise absorb, since it '
         'leaves the same block.',
@@ -629,7 +680,7 @@ def sec_overview(doc, ctx):
         'h': (1.6, 5.9, 'Charge transient (heater cell)\nheater power / cavity search', 'loop'),
         'd': (5.2, 2.9, 'Deposition per cycle\n-> degradation, maintenance', 'proc'),
         't': (1.8, 2.9, 'Tank and plant (tank.py)\nN sticks, layout, losses,\ncolumns, floor cooling, costs', 'proc'),
-        'c': (3.5, 1.6, 'Cycle accounting (cycle.py / optimize.py)\nRTE, energy lost, lifetime capex', 'proc'),
+        'c': (3.5, 1.6, 'Cycle accounting (cycle.py / optimize.py)\nRTE, standby, capex, opex', 'proc'),
         'f': (3.5, 0.5, 'Objective  ->  differential evolution', 'out'),
     }, [('y', 'b'), ('o', 'b'), ('b', 'r'), ('r', 'z'), ('z', 'r', 'resize', -0.5), ('b', 'h'),
         ('z', 'h', 'T_min, block'), ('z', 'd'), ('z', 't', 'stick energy, power'), ('h', 't', 'heater cavity'),
@@ -638,6 +689,16 @@ def sec_overview(doc, ctx):
     doc.h2('1.3 What changed in this version')
     doc.p("The main changes since the previous version of this document (2026-11-25):")
     doc.bl([
+        [("Capex, opex and RTE (8, 9.1, 9.4; 2026-12-09). ", {'bold': True}),
+         ("Capex is now the installed cost only. Opex is reported on its own: cell replacements and cleanings "
+          "(O&M) plus, at an electricity price, the electricity bought to cover the energy lost. Net RTE counts the "
+          "charge and the discharge only. The hold is reported on its own as a standby loss per day of hold, and "
+          "as the RTE with the design cycle's hold (the old definition, about 1.5-2 points lower on a weekly "
+          "cycle). The RTE-target mode minimizes capex + O&M opex. Opex is discounted to a present value "
+          "(economics.discount_rate, 7% real by default).", {})],
+        [("Deposition switch (4.7, 9.4). ", {'bold': True}),
+         ("deposition.surfaces (batch case key deposition) turns the carbon deposit off on the cells only, or on "
+          "the whole stick.", {})],
         [("Contractor cell model for FOAK and NOAK (4.5). ", {'bold': True}),
          ("FOAK and NOAK now use the contractor's 2-junction tandem model (2J_SS), tabulated from their "
           "detailed-balance model. It is about 2-3 points below 2J_opt. Fluxes that need cells designed outside "
@@ -651,7 +712,7 @@ def sec_overview(doc, ctx):
           "its Planck mean as a gray value on every other graphite surface, heater included. The old linear model "
           "is still selectable.", {})],
         [("RTE-target optimization (9.1, 9.8). ", {'bold': True}),
-         ("The main mode is now the lowest lifetime capex at a required RTE, with no electricity price. A "
+         ("The main mode is now the lowest capex + O&M opex at a required RTE, with no electricity price. A "
           "heater-lead variable (lead_w), an RTE trim at detailed settings, a maximum-RTE mode for the end of each "
           "curve, capex vs RTE curves and a batch summary report go with it.", {})],
         [("Operating modes and run reuse (9.3, 9.8). ", {'bold': True}),
@@ -678,7 +739,10 @@ def sec_overview(doc, ctx):
     doc.h2('1.5 Terms used in this document')
     doc.table(['term', 'meaning'], [
         ['RTE (net)', "round-trip efficiency: electricity sold per cycle, after the plant's own fans, divided by "
-                      "electricity bought per cycle (the charge plus the heat needed to hold the block hot)"],
+                      "electricity bought per cycle, over the charge and the discharge only (no hold)"],
+        ['RTE_hold', "the net RTE including the design cycle's hold (heat lost while the block waits hot)"],
+        ['standby loss', 'grid electricity per day of hold: heat lost at T_max made up by the heaters, floor fans, '
+                         'idle heater leads'],
         ['TPV, powerstick', 'thermophotovoltaic: PV cells that convert the infrared light from a hot surface. A '
                             'powerstick is the water-cooled square tube carrying them'],
         ['liner (shield)', 'the thin graphite box around the stick. Its inner face is the emitter the cells see'],
@@ -698,7 +762,10 @@ def sec_overview(doc, ctx):
                                     '(section 1.2)'],
         ['T_min, T_max, swing', 'the block temperature at the end of a discharge and at full charge; swing = '
                                 'T_max - T_min'],
-        ['lifetime capex', 'initial capex plus cell replacements and cleanings over the life, with soft costs'],
+        ['capex', 'the installed cost of the plant, with soft costs'],
+        ['opex', 'costs over the life: O&M (cell replacements and cleanings, with soft costs) plus electricity '
+                 '(the energy lost, at the electricity price)'],
+        ['lifetime cost', 'capex + opex'],
         ['Pilot, FOAK, NOAK', 'cost scenarios for the 2027 Pilot, the first-of-a-kind plant (2028) and the Nth-of-a-'
                               'kind plant (2034)'],
         ['screening, detailed', 'the coarse model settings used during the search, and the fine ones used to '

@@ -56,11 +56,13 @@ DESC = {
     'economics.eta_in': ('-', 1, 'AC -> heater supply efficiency'),
     'economics.cycles_per_year': ('1/yr', 1, 'cycles per year (8760 h / cycle length; cycle = charge + hold + discharge)'),
     'economics.lifetime_yr': ('yr', 1, 'plant life'),
+    'economics.discount_rate': ('-', 1, 'real discount rate for the opex (present value at the start of operation)'),
     'economics.soft_cost_frac': ('-', 1, 'soft costs (tax, freight, EPC) added to all capex'),
-    'economics.elec_price': ('$/MWh', 1, 'one price for charge and discharge: values the energy lost'),
+    'economics.elec_price': ('$/MWh', 1, 'one price for charge and discharge: the electricity opex (energy lost)'),
     'objective.rte_min': ('-', 1, 'optional floor on net RTE (0 = none; lifetime_cost mode)'),
-    'objective.mode': ('', 1, "'lifetime_cost': capex + energy lost at elec_price; 'min_capex': lifetime capex at an RTE "
-                              "target; 'max_rte': the highest RTE (capex reported)"),
+    'objective.mode': ('', 1, "'lifetime_cost': capex + opex (O&M + energy lost at elec_price); 'min_capex': capex + "
+                              "O&M opex at an RTE target; 'max_rte': the highest RTE (capex reported)"),
+    'deposition.surfaces': ('', 1, "where carbon deposits on the stick: 'all', 'bare' (cells clean) or 'none'"),
     'objective.rte_target': ('-', 1, 'min_capex mode: net RTE target (the design must reach it)'),
     'objective.rte_tol': ('-', 1, 'min_capex mode: the optimum is trimmed to RTE in [target, target + rte_tol] at detailed settings'),
     'costs.cell_per_cm2': ('$/cm2', 1, 'cells, per cm2 of cell-covered stick face (also each replacement)'),
@@ -183,10 +185,16 @@ ASSUMPTIONS = [
     "deposition while the stick is retracted. When the cycle leaves less than charge_hr after the discharge (a "
     "short or zero hold), the heaters are sized to charge in the time left.",
     "Degradation: deposition per cycle from the clean discharge; cells replaced and bare areas cleaned at the "
-    "set thresholds. Performance is the average over every cycle of the life.",
-    "Objective = lifetime capex (initial + replacements + cleanings, all incl. soft costs) + value of the "
-    "electricity lost over the life (AC bought - net AC sold, at the electricity price). Capex is reported "
-    "without the electricity term.",
+    "set thresholds (deposition.surfaces can keep the cells clean, or the whole stick). Performance is the average "
+    "over every cycle of the life.",
+    "Net RTE = net AC out / AC in over the charge and the discharge only. The hold is left out because hold times "
+    "in service are unknown: its losses (heat lost at T_max, floor fans, idle heater leads) are reported as a "
+    "standby loss in MWh of grid electricity per day of hold, and as the RTE with the design cycle's hold.",
+    "Capex = the installed cost (incl. soft costs). Opex over the life = O&M (cell replacements and bare-area "
+    "cleanings, incl. soft costs) + electricity (AC bought - net AC sold per cycle, charge and discharge, at the "
+    "electricity price), as a present value at the discount rate (each replacement and cleaning at its year, the "
+    "electricity as an equal yearly cost). Electricity-price runs minimize capex + opex; RTE-target and maximum-RTE runs use no "
+    "price and minimize capex + O&M opex.",
     "Not modeled: heat leak through roof penetrations (sticks, heaters, shade axles), the hold-phase door, "
     "edge cells of the grid. Costs marked estimate are placeholders to be replaced.",
 ]
@@ -401,18 +409,24 @@ def _key_results(doc, b, ctx):
     max_rte = O.objective_mode(ctx['opt']) == 'max_rte'
     no_price = min_capex or max_rte
     rows = [
-        ('Net round-trip efficiency (life average)', f"{b['RTE'] * 100:.2f}%"
+        ('Net round-trip efficiency (life average, charge + discharge)', f"{b['RTE'] * 100:.2f}%"
          + (f" (target {O.rte_floor(ctx['opt']) * 100:.2f}%"
             + (f"; {b['trim_status']} at detailed settings" if b.get('trim_status') else '') + ')' if min_capex else
             ' (maximum-RTE case: the highest RTE of this setup, with a very weak capex weight'
             + ('; detailed settings' if b.get('fidelity') == 'detailed' else '') + ')' if max_rte else '')),
-        ('Lifetime capex (initial + replacements + cleanings)', _M(b['capex_total'])
-         + (' (the objective)' if min_capex else '' if max_rte
-            else f"; objective capex + energy lost {_M(b['lifetime_cost'])}")),
+        ('Capex (installed)', _M(_capex(b))),
+        ('Opex over the life' + (f" (present value at {b['discount_rate'] * 100:g}%)" if b.get('discount_rate') else ''),
+         f"O&M {_M(_om(b))} (cell replacements, cleanings)"
+         + (f" + electricity {_M(b['loss_cost'])} (energy lost at ${ctx['opt']['economics']['elec_price']:.0f}/MWh)"
+            if not no_price else '; electricity not priced')),
+        ('Objective', (f"capex + O&M opex {_M(b['capex_total'])}" if min_capex else
+                       f"highest RTE (capex + O&M opex {_M(b['capex_total'])})" if max_rte else
+                       f"capex + opex {_M(b['lifetime_cost'])}")),
+        ('Standby loss (hold, not in the RTE)', _standby_text(b)),
     ]
     if max_rte and b.get('max_rte_found') is not None:
         rows.append(('Highest RTE found (detailed settings)',
-                     f"{b['max_rte_found'] * 100:.2f}% at {_M(b['max_rte_capex'])} lifetime capex (among the near-top "
+                     f"{b['max_rte_found'] * 100:.2f}% at {_M(b['max_rte_capex'])} capex + O&M opex (among the near-top "
                      f"designs checked at detailed settings)"))
     rows += [
         ('Cost scenario', _scenario_text(ctx['opt'])),
@@ -434,6 +448,7 @@ def _key_results(doc, b, ctx):
                      + f"; RTE without them {rl[0] * 100:.1f}%"))
     if cy is not None:
         rows.append(('Full-cycle check (detailed settings, clean cells)', f"net RTE {cy.RTE * 100:.1f}%"
+                     + (f" ({cy.RTE_hold * 100:.1f}% with the hold)" if hasattr(cy, 'RTE_hold') else '')
                      + (' (incl. heater leads)' if getattr(cy, 'lead', None) else
                         ' (without heater leads: re-run the full-cycle cell)' if b.get('leads') else '')))
     for k, p in _rte_parts(b, cy).items():
@@ -491,6 +506,24 @@ def _variables(doc, b, opt):
          if h.get('element') else []))
 
 
+def _storage_text(b):
+    """The storage medium, and for a petcoke bed its iso-graphite cavity-wall plates (thermal/bed.py)."""
+    name = b.get('storage_material') or 'graphite'
+    if name == 'graphite':
+        return 'graphite block'
+    from .bed import MATERIALS
+    from .properties import storage_material
+    m = MATERIALS.get(name, {})
+    txt = (f"{m.get('label', name)}: solid fraction {m.get('fill', float('nan')):.2f}, bulk "
+           f"{float(storage_material(name).rho(2000.0)):.0f} kg/m3, {b.get('m_storage_t', float('nan')):,.0f} t")
+    w = b.get('wall')
+    if w:
+        txt += (f"; cavity walls iso graphite {w['t_s'] * 1e3:.0f} mm (stick) / {w['t_h'] * 1e3:.0f} mm (heater), "
+                f"sized for {w['p'] / 1e3:.1f} kPa bed pressure (Janssen) at the creep allowable "
+                f"{w['sigma_a'] / 1e6:.2f} MPa, {w['m_t']:,.0f} t")
+    return txt
+
+
 def _design(doc, b):
     d = b['design']
     doc.h2('Layout')
@@ -503,7 +536,9 @@ def _design(doc, b):
         ('Heater cavity', _hcav(b)),
         ('Layout', _layout_text(b)),
         ('Stick-heater spacing', f"{b['pitch']:.3f} m"),
-        ('Graphite walls', ', '.join(f"{k} {v * 1e3:.0f} mm" for k, v in b['webs'].items())),
+        ('Storage medium', _storage_text(b)),
+        (('Bed between cavity walls' if b.get('wall') else 'Graphite walls'),
+         ', '.join(f"{k} {v * 1e3:.0f} mm" for k, v in b['webs'].items())),
         ('Sticks / heaters', f"{b['N_ps']} / {b.get('N_h', b['N_ps'])}"),
         ('Hot zone diameter', f"{b['D_hot']:.1f} m"),
         ('Tank', f"{b['D_tank']:.1f} m dia x {b['H_tank']:.1f} m tall"),
@@ -517,23 +552,30 @@ def _design(doc, b):
     ])
     doc.h2('Performance (life average)')
     doc.kv([
-        ('Net round-trip efficiency', f"{b['RTE'] * 100:.2f}% (before parasitic loads {b['RTE_gross'] * 100:.2f}%)"),
-        ('AC bought per cycle', f"{b['E_in_MWh']:,.0f} MWh (of which hold losses {b['E_hold_MWh']:,.0f} MWh)"),
+        ('Net round-trip efficiency (charge + discharge)', f"{b['RTE'] * 100:.2f}% (before parasitic loads "
+                                                            f"{b['RTE_gross'] * 100:.2f}%)"),
+        ('AC bought per cycle (charge + discharge)', f"{b['E_in_MWh']:,.0f} MWh"
+         + (f"; the design cycle's {b['t_hold_hr']:.0f} h hold adds {b['E_hold_MWh']:,.0f} MWh"
+            if b.get('RTE_hold') is not None else f" (of which hold losses {b['E_hold_MWh']:,.0f} MWh)")),
+        ('Standby loss (hold)', _standby_text(b)),
         ('AC sold per cycle', f"{b['E_out_MWh']:,.0f} MWh gross, {b['E_net_MWh']:,.0f} MWh net of parasitic loads"),
-        ('Fans per cycle', f"floor cooling {b['E_floor_fan_MWh']:.1f} MWh, heat rejection {b['E_rej_fan_MWh']:.1f} MWh"),
+        ('Fans per cycle (charge + discharge)', f"floor cooling {b['E_floor_fan_MWh']:.1f} MWh, heat rejection "
+                                               f"{b['E_rej_fan_MWh']:.1f} MWh"),
         ('Cycle', f"charge {b['t_charge_hr']:.1f} h, hold {b['t_hold_hr']:.1f} h, discharge {b['t_discharge_hr']:.1f} h "
                   f"clean / {b['t_discharge_deg_hr']:.1f} h at 2x life-mean wear"),
         ('Energy vs target (clean)', f"{b['energy_mismatch'] * 100:+.1f}%"),
-        ('Insulation losses', f"{b['loss_pct_day']:.2f} %/day of stored heat"),
+        ('Insulation heat loss at T_max', f"{b['loss_pct_day']:.2f} %/day of stored heat"),
         ('Per stick per discharge', f"{b['E_stick_fresh_kWh']:,.0f} kWh clean, {b['E_stick_deg_kWh']:,.0f} kWh at 2x "
                                     f"life-mean wear; peak {b['P_stick_fresh_kW']:.0f} kW"),
         ('Peak heat rejection per stick', f"{b['Q_rej_peak_kW']:.0f} kWth"),
     ])
     doc.h2('Deposition and maintenance')
     doc.kv([
-        ('Deposition', f"{b['dep_nm_per_cycle'] * 1e3:.3f} pm per cycle"),
-        ('Cell replacements over the life', f"{b['n_rep']} (interval {b['rep_interval_yr']:.1f} yr)"),
-        ('Bare-area cleanings over the life', f"{b['n_clean']} (interval {b['clean_interval_yr']:.1f} yr)"),
+        ('Deposition', f"{b['dep_nm_per_cycle'] * 1e3:.3f} pm per cycle"
+         + {'bare': ' on the bare area only (deposition.surfaces: cells kept clean)',
+            'none': ' (deposition.surfaces: switched off on the stick)'}.get(b.get('deposition_surfaces'), '')),
+        ('Cell replacements over the life', f"{b['n_rep']} ({_interval(b['rep_interval_yr'])})"),
+        ('Bare-area cleanings over the life', f"{b['n_clean']} ({_interval(b['clean_interval_yr'])})"),
         ('Wear state of the averaging run', f"D_cell {b['D_cell_end']:.4f}, D_bare {b['D_bare_end']:.4f} "
                                             f"(2x the life-mean)"),
     ])
@@ -548,13 +590,44 @@ def _design(doc, b):
         doc.bullets(b['tank_warnings'])
 
 
+def _interval(yr):
+    """'interval 15.1 yr', or 'no deposit' for an infinite interval."""
+    return f"interval {yr:.1f} yr" if yr is not None and np.isfinite(yr) else 'no deposit there'
+
+
+def _capex(b):
+    """Installed capex [$] of a result (capex0 for records before 2026-12-09)."""
+    return b.get('capex', b.get('capex0'))
+
+
+def _om(b):
+    """O&M opex over the life [$]: cell replacements + bare-area cleanings."""
+    return b.get('opex_om', (b.get('capex_total') or 0.0) - (b.get('capex0') or 0.0))
+
+
+def _standby_text(b):
+    """'41.5 MWh/day of grid electricity (3.54% of the net output per cycle)' or '-' for older records."""
+    if b.get('E_standby_MWh_day') is None:
+        return '-'
+    return (f"{b['E_standby_MWh_day']:,.1f} MWh of grid electricity per day of hold ({b['standby_pct_day']:.2f}% of "
+            f"the net output per cycle); net RTE with the design cycle's {b.get('t_hold_hr', 0):.0f} h hold "
+            f"{b['RTE_hold'] * 100:.2f}%")
+
+
 def _cycle(doc, cy):
     A = cy.AC_in
     J = 1 / 3.6e9
     s = cy.cfg['storage']
     doc.kv([
-        ('Net round-trip efficiency (clean cells)', f"{cy.RTE * 100:.1f}% ({cy.RTE_gross * 100:.1f}% before parasitic loads)"),
-        ('AC in / net out per cycle', f"{A * J:,.0f} / {cy.net * J:,.0f} MWh"),
+        ('Net round-trip efficiency (clean cells, charge + discharge)',
+         f"{cy.RTE * 100:.1f}% ({cy.RTE_gross * 100:.1f}% before parasitic loads)"),
+        ('AC in / net out (charge + discharge)', f"{getattr(cy, 'AC_in_cycle', A) * J:,.0f} / "
+                                                 f"{getattr(cy, 'net_cycle', cy.net) * J:,.0f} MWh"),
+    ] + ([
+        ('Hold (standby)', f"{cy.P_standby * 86400 * J:,.1f} MWh of grid electricity per day of hold; with this "
+                           f"cycle's {cy.t_hold_hr:.0f} h hold: RTE {cy.RTE_hold * 100:.1f}%, AC in {A * J:,.0f} / net "
+                           f"out {cy.net * J:,.0f} MWh (the ledger below: the whole cycle)"),
+    ] if hasattr(cy, 'RTE_hold') else []) + [
         ('Cycle', f"{cy.cycle_hr:.0f} h = charge {cy.t_charge_hr:.1f} + hold {cy.t_hold_hr:.1f} + "
                   f"discharge {cy.t_discharge_hr:.1f} h"),
         ('Block', f"{cy.T_min_C:.0f} - {cy.T_max_C:.0f} C, stick cavity {math.pi * cy.m.r_in / 2 * 1e3:.0f} mm square, "
@@ -601,7 +674,10 @@ def _lead_rte(b, opt):
     eco = opt['economics']
     n = b.get('N_h', b['N_ps']) * int((opt.get('leads') or {}).get('n_per_heater', 2))
     t_ch = b['t_charge_hr'] * 3600
-    t_id = max(8760.0 / eco['cycles_per_year'] * 3600 - t_ch, 0.0)
+    if b.get('RTE_hold') is not None:            # RTE over charge + discharge: the leads idle during the discharge
+        t_id = 0.5 * (b['t_discharge_hr'] + b['t_discharge_deg_hr']) * 3600
+    else:                                        # older records: RTE with the hold (idle = hold + discharge)
+        t_id = max(8760.0 / eco['cycles_per_year'] * 3600 - t_ch, 0.0)
     E_rej = n * (max(ld['Q_rej_charge'], 0.0) * t_ch + max(ld['Q_rej_idle'], 0.0) * t_id) / 3.6e9
     fan = opt['parasitics']['heat_rejection_kWe_per_kWth'] * E_rej
     E_in = b['E_in_MWh'] - b['E_lead_lost_MWh'] / eco['eta_in']
@@ -875,7 +951,7 @@ def _voltage_study(doc, vs, opt):
         ('net RTE, life average', lambda r, c: f"{r['RTE'] * 100:.2f}%"),
         ('  without the lead losses', lambda r, c: f"{_lead_rte(r, opt)[0] * 100:.2f}%"),
         ('initial capex', lambda r, c: f"${r['capex0'] / 1e6:.3f}M"),
-        ('objective (capex + energy lost)', lambda r, c: f"${r['lifetime_cost'] / 1e6:.3f}M"),
+        ('objective (capex + opex)', lambda r, c: f"${r['lifetime_cost'] / 1e6:.3f}M"),
         (f"  vs {vs[0]['V']:.0f} V", lambda r, c: f"{(r['lifetime_cost'] - ref['lifetime_cost']) / 1e3:+,.0f} k$"),
         ('heater power / charge time', lambda r, c: f"{r['heater']['P_heater'] / 1e3:.0f} kW / {r['t_charge_hr']:.1f} h"),
         ('heater peak temperature', lambda r, c: f"{r['heater']['T_heater_max'] - C2K:.0f} C"),
@@ -1325,7 +1401,7 @@ def _cell_efficiency(doc, b, cy, rows, cfg, out_dir, fixed=None, case=None):
         R = np.array([r['RTE'] for r in pop]) * 100
         c = np.array([O.obj_cost(r) for r in pop]) / 1e6
         sc = a.scatter(e, R, c=c, s=10, cmap='viridis_r', alpha=.7, lw=0)
-        fig.colorbar(sc, ax=a, label='lifetime capex [$M]' if pop[0].get('objective_mode') in ('min_capex', 'max_rte')
+        fig.colorbar(sc, ax=a, label='capex + O&M opex [$M]' if pop[0].get('objective_mode') in ('min_capex', 'max_rte')
                      else 'objective [$M]')
     pts = [(parts[k]['eta'] * 100, parts[k]['RTE'] * 100, k) for k in cols]
     for (xe, yr, k), mk in zip(pts, ('*', 'D')):
@@ -1452,23 +1528,23 @@ def _trim(doc, t):
         ('Target', f"{t['target'] * 100:.2f}% net RTE, band {t['target'] * 100:.2f} - {(t['target'] + t['tol']) * 100:.2f}%"),
         ('Status', f"{t.get('status')}: {TRIM_TEXT.get(t.get('status'), '')}"),
         ('Target limiting the design', 'yes' if t.get('limiting') else 'no'),
-        ("Optimizer's best at detailed settings", f"RTE {bd.get('RTE', np.nan) * 100:.2f}%, lifetime capex "
+        ("Optimizer's best at detailed settings", f"RTE {bd.get('RTE', np.nan) * 100:.2f}%, capex + O&M opex "
                                                   f"{_M(bd.get('capex_total', np.nan))}"),
     ]
     if t.get('partner'):
         pa = t['partner']
-        rows.append(('Line search toward', f"a design at RTE {pa['RTE'] * 100:.2f}% (screening), lifetime capex "
+        rows.append(('Line search toward', f"a design at RTE {pa['RTE'] * 100:.2f}% (screening), capex + O&M opex "
                                            f"{_M(pa['capex_total'])}, distance {pa['dist']:.3f} (normalized)"))
     if row:
-        rows.append(('Result (the optimum in this report)', f"RTE {row['RTE'] * 100:.2f}%, lifetime capex "
+        rows.append(('Result (the optimum in this report)', f"RTE {row['RTE'] * 100:.2f}%, capex + O&M opex "
                                                             f"{_M(row['capex_total'])}"))
     if t.get('in_band_alternative'):
         a = t['in_band_alternative']
-        rows.append(('Cheapest design within the band', f"RTE {a['RTE'] * 100:.2f}%, lifetime capex {_M(a['capex_total'])}"))
+        rows.append(('Cheapest design within the band', f"RTE {a['RTE'] * 100:.2f}%, capex + O&M opex {_M(a['capex_total'])}"))
     rows.append(('Detailed evaluations', f"{t.get('n_evals', '-')} in {t.get('wall_min', np.nan):.1f} min"))
     doc.kv(rows, w0=2.6)
     if t.get('points'):
-        doc.table(['round', 'position on the line', 'RTE (detailed)', 'lifetime capex', 'feasible'],
+        doc.table(['round', 'position on the line', 'RTE (detailed)', 'capex + O&M opex', 'feasible'],
                   [[pt['round'], f"{pt['t']:.3f}", f"{pt['RTE'] * 100:.2f}%" if pt.get('RTE') is not None else '-',
                     _M(pt['capex_total']) if pt.get('capex_total') is not None else '-',
                     'yes' if pt['feasible'] else f"no {pt.get('violations') or ''}"] for pt in t['points']], size=8)
@@ -1492,36 +1568,41 @@ def _costs(doc, b, opt, opt_inputs, verified):
     min_capex = O.objective_mode(opt) == 'min_capex'
     doc.h2('Cost results for the optimum')
     if min_capex:
-        kv = [('Objective: lifetime capex (initial + replacements + cleanings)', _M(b['capex_total']))]
+        kv = [('Objective: capex + O&M opex', _M(b['capex_total']))]
     elif O.objective_mode(opt) == 'max_rte':
         kv = [('Objective: the highest net RTE', f"{b['RTE'] * 100:.2f}%"),
-              ('Lifetime capex (initial + replacements + cleanings)', _M(b['capex_total']))]
+              ('Capex + O&M opex', _M(b['capex_total']))]
     else:
-        kv = [('Objective: lifetime capex + value of energy lost', _M(b['lifetime_cost'])),
-              ('Lifetime capex (initial + replacements + cleanings)', _M(b['capex_total']))]
-    kv += [('Initial capex', _M(b['capex0']))]
+        kv = [('Objective: capex + opex (lifetime cost)', _M(b['lifetime_cost']))]
+    kv += [('Capex (installed, incl. soft costs)', _M(_capex(b))),
+           ('O&M opex over the life (cell replacements + cleanings)', _M(_om(b))
+            + (f" present value at {b['discount_rate'] * 100:g}% ({_M(b['opex_om_nominal'])} undiscounted)"
+               if b.get('discount_rate') else ''))]
     if O.capex_modes(opt):
-        kv += [('Energy lost over the life', f"{b.get('E_lost_life_MWh', np.nan):,.0f} MWh (not priced)")]
+        kv += [('Energy lost over the life (charge + discharge)', f"{b.get('E_lost_life_MWh', np.nan):,.0f} MWh (not priced)")]
     else:
-        kv += [('Value of the energy lost over the life', f"{_M(b['loss_cost'])} at "
-                                                            f"${opt['economics']['elec_price']:.0f}/MWh")]
+        kv += [('Electricity opex over the life (energy lost, charge + discharge)',
+                f"{_M(b['loss_cost'])} at ${opt['economics']['elec_price']:.0f}/MWh"
+                + (f", present value ({_M(b['opex_elec_nominal'])} undiscounted)" if b.get('discount_rate') else '')),
+               ('Opex over the life (O&M + electricity)', _M(_om(b) + b['loss_cost']))]
     kv += [('Cell replacement', f"{b['n_rep']} x {_M(b['rep_cost'])}"),
            ('Bare-area cleaning', f"{b['n_clean']} x {_M(b['clean_cost'])}")]
     doc.kv(kv, w0=3.2)
     cl = sorted(b['capex_lines'].items(), key=lambda kv: -kv[1])
     tot = sum(v for _, v in cl)
     rows = [[k, _M(v * soft), f"{v / tot * 100:.1f}%"] for k, v in cl]
-    rows.append([('initial capex', {'bold': True}), (_M(b['capex0']), {'bold': True}), ''])
-    doc.h2('Initial capex breakdown (incl. soft costs)')
+    rows.append([('capex (installed)', {'bold': True}), (_M(b['capex0']), {'bold': True}), ''])
+    doc.h2('Capex breakdown (installed, incl. soft costs)')
     doc.table(['item', 'cost', 'share'], rows, widths=[4.0, 1.4, 1.0])
     if verified and O.objective_mode(opt) == 'max_rte':
         doc.h2('Detailed-settings check of the top designs: RTE and costs')
-        doc.table(['rank', 'RTE (screening)', 'RTE (detailed)', 'capex (screening)', 'capex (detailed)'],
+        doc.table(['rank', 'RTE (screening)', 'RTE (detailed)', 'capex + O&M (screening)', 'capex + O&M (detailed)'],
                   [[i + 1, f"{r['RTE'] * 100:.2f}%", f"{rv.get('RTE', np.nan) * 100:.2f}%", _M(r['capex_total']),
                     _M(rv.get('capex_total', np.nan))] for i, (r, rv) in enumerate(verified)])
     elif verified:
         doc.h2('Detailed-settings check of the top designs: costs')
-        doc.table(['rank', 'objective (screening)', 'objective (detailed)', 'capex (screening)', 'capex (detailed)'],
+        doc.table(['rank', 'objective (screening)', 'objective (detailed)', 'capex + O&M (screening)',
+                   'capex + O&M (detailed)'],
                   [[i + 1, _M(O.obj_cost(r)), _M(O.obj_cost(rv) if O.obj_cost(rv) is not None else np.nan), _M(r['capex_total']),
                     _M(rv.get('capex_total', np.nan))] for i, (r, rv) in enumerate(verified)])
     doc.h2('Cost and economic assumptions')
@@ -1700,16 +1781,18 @@ def _matched(doc, b, m, opt):
         ('Insulation side / top / bottom stack', [f"{r['design']['t_side']:.2f} / {r['design']['t_top']:.2f} / "
                                                   f"{r['design'].get('L_bot', np.nan):.2f} m" for r in recs]),
         ('Tank', [f"{r.get('D_tank', np.nan):.1f} m dia x {r.get('H_tank', np.nan):.1f} m" for r in recs]),
-        ('Insulation losses', [g(r, 'loss_pct_day', 1, '.2f', ' %/day') for r in recs]),
+        ('Insulation heat loss at T_max', [g(r, 'loss_pct_day', 1, '.2f', ' %/day') for r in recs]),
+        ('Standby loss (hold)', [g(r, 'E_standby_MWh_day', 1, ',.1f', ' MWh/day') for r in recs]),
         ('Energy per stick per discharge (clean)', [g(r, 'E_stick_fresh_kWh', 1, ',.0f', ' kWh') for r in recs]),
         ('Average cell efficiency (life average)', [g(r, 'eta_cell', 100, '.1f', '%') for r in recs]),
-        ('Net RTE (life average)', [g(r, 'RTE', 100, '.2f', '%') for r in recs]),
+        ('Net RTE (life average, charge + discharge)', [g(r, 'RTE', 100, '.2f', '%') for r in recs]),
         ('Grid interconnect', [g(r, 'interconnect_kW', 1e-3, '.2f', ' MW') for r in recs]),
-        ('Lifetime capex', [g(r, 'capex_total', 1e-6, ',.1f', ' $M') for r in recs]),
-        ('Lifetime capex per kW rated', [f"${r['capex_total'] / (p / 1e3):,.0f}/kW" if r.get('capex_total') and p == p else '-'
-                                         for r, p in zip(recs, P)]),
-        ('Value of energy lost (life)', [g(r, 'loss_cost', 1e-6, ',.1f', ' $M') for r in recs]),
-        ('Lifetime cost (objective)', [g(r, 'lifetime_cost', 1e-6, ',.1f', ' $M') for r in recs]),
+        ('Capex (installed)', [g(r, 'capex0', 1e-6, ',.1f', ' $M') for r in recs]),
+        ('Capex per kW rated', [f"${r['capex0'] / (p / 1e3):,.0f}/kW" if r.get('capex0') and p == p else '-'
+                                for r, p in zip(recs, P)]),
+        ('O&M opex (life)', [f"{_om(r) / 1e6:,.1f} $M" if r.get('capex_total') is not None else '-' for r in recs]),
+        ('Electricity opex (life)', [g(r, 'loss_cost', 1e-6, ',.1f', ' $M') for r in recs]),
+        ('Lifetime cost (capex + opex)', [g(r, 'lifetime_cost', 1e-6, ',.1f', ' $M') for r in recs]),
         ('Lifetime cost per kW rated', [f"${r['lifetime_cost'] / (p / 1e3):,.0f}/kW" if r.get('lifetime_cost') and p == p else '-'
                                         for r, p in zip(recs, P)]),
     ]
@@ -1723,13 +1806,13 @@ def _matched(doc, b, m, opt):
             doc.para("The comparison run was made before the square heater cavities (2026-12-01); re-run it for a "
                      "like-for-like comparison.", color=WARN)
         same_price = abs(float((opt.get('economics') or {}).get('elec_price') or 0) - float(cmp_.get('_elec_price') or -1)) < 1e-6
-        dc, dl, dr = b['capex_total'] - cmp_['capex_total'], b['lifetime_cost'] - cmp_['lifetime_cost'], b['RTE'] - cmp_['RTE']
+        dc, dl, dr = b['capex0'] - cmp_['capex0'], b['lifetime_cost'] - cmp_['lifetime_cost'], b['RTE'] - cmp_['RTE']
         doc.h2('Cost of building the pilot from the full-scale design')
         doc.bullets([
             f"Net RTE {b['RTE'] * 100:.2f}% vs {cmp_['RTE'] * 100:.2f}% for the best {sc} plant ({dr * 100:+.2f} points).",
-            f"Lifetime capex ${b['capex_total'] / 1e6:,.1f}M vs ${cmp_['capex_total'] / 1e6:,.1f}M "
-            f"({dc / 1e6:+,.1f}M, {dc / cmp_['capex_total'] * 100:+.0f}%).",
-            f"Lifetime cost (capex + energy lost) ${b['lifetime_cost'] / 1e6:,.1f}M vs ${cmp_['lifetime_cost'] / 1e6:,.1f}M "
+            f"Capex (installed) ${b['capex0'] / 1e6:,.1f}M vs ${cmp_['capex0'] / 1e6:,.1f}M "
+            f"({dc / 1e6:+,.1f}M, {dc / cmp_['capex0'] * 100:+.0f}%).",
+            f"Lifetime cost (capex + opex) ${b['lifetime_cost'] / 1e6:,.1f}M vs ${cmp_['lifetime_cost'] / 1e6:,.1f}M "
             f"({dl / 1e6:+,.1f}M, {dl / cmp_['lifetime_cost'] * 100:+.0f}%)"
             + ('' if same_price else ' (the comparison run used a different electricity price: compare capex and RTE '
                                      'rather than lifetime cost)') + '.',
@@ -1808,8 +1891,9 @@ def write_report(out_dir, ctx):
     doc.para(f"A {opt['P_rated'] / 1e6:g} MW, {opt['duration_hr']:.0f} h thermal battery: a graphite block heated by "
              f"resistive heaters and discharged through thermophotovoltaic powersticks behind rotating RGF "
              f"shades, in an insulated steel tank. "
-             + (f"The optimizer picks the design with the lowest lifetime capex (initial + cell replacements + "
-                f"cleanings) whose net round-trip efficiency reaches {O.rte_floor(opt) * 100:.2f}%; no electricity price "
+             + (f"The optimizer picks the design with the lowest capex + O&M opex (installed cost + cell replacements "
+                f"+ cleanings) whose net round-trip efficiency (charge + discharge) reaches {O.rte_floor(opt) * 100:.2f}%; "
+                f"no electricity price "
                 f"enters the design (the heater leads are picked along the lead table's capex vs loss range by the "
                 f"design variable lead_w). The optimum is then trimmed at detailed settings to RTE within "
                 f"+{float(opt['objective'].get('rte_tol') or 0.001) * 100:.2f} point of the target (RTE target section)."
@@ -1823,8 +1907,9 @@ def write_report(out_dir, ctx):
                 "No electricity price enters the design (heater leads by lead_w, as in the RTE-target cases). The "
                 "result is checked at detailed settings (Key results give the highest RTE found and its capex)."
                 if O.objective_mode(opt) == 'max_rte' else
-                "The optimizer picks the design with the lowest lifetime capex plus value of the electricity lost, which "
-                "pushes toward high round-trip efficiency."))
+                "The optimizer picks the design with the lowest lifetime cost: capex (installed) + opex (cell "
+                "replacements, cleanings and the electricity lost at the price), which pushes toward high round-trip "
+                "efficiency."))
     doc.h2('Method and assumptions')
     if (opt.get('leads') or {}).get('table'):
         doc.bullets([a.replace('roof penetrations (sticks, heaters, shade axles)',

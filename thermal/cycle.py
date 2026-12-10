@@ -20,7 +20,10 @@ Uses the YAML design as it stands: no block resizing, no heater-cavity search.
              table at the heater power as run: Joule heat while charging (bought), net heat
              drawn from the storage (put back by the heaters), rejected heat on the fans
 
-The ledger splits the AC bought per cycle into where it ends up. Steady cycle: the heaters
+The ledger splits the AC bought per cycle (with the hold) into where it ends up. RTE counts the charge and
+the discharge only (net AC out / AC in, the hold's heat make-up, floor fans and idle-lead drain left out:
+hold times in service are unknown); RTE_hold is the round trip with the cycle's hold, and P_standby the grid
+electricity per hour of hold [W]. Steady cycle: the heaters
 put back the heat the discharge released plus the losses (the stick comes out when the
 volume-weighted block average reaches T_min, so this is ~rho cp V (T_max - T_min) less the
 cutoff overshoot). The uniform-start charge run is used for the charge time and the
@@ -155,8 +158,8 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
         hm, rc, ch = _charge(m, c, end_hr)                   # at the power cap
     if (hs is None or not hs['ok']) and charge_hr and ch['done'] and ch['t_charge'] < charge_hr * 3600:
         # smallest heater power that still charges within charge_hr
-        from .properties import storage_rho, storage_cp
-        E_blk = (storage_rho(m.T_max) * storage_cp(m.T_max) * m.V_block * (m.T_max - m.T_min)
+        mat = m.storage.mat
+        E_blk = (mat.rho(m.T_max) * mat.cp(m.T_max) * m.V_block * (m.T_max - m.T_min)
                  * c['heater']['cell_graphite_ratio'])
         P_cap = hm.heater.max_power
         P_lo, P_hi, best = E_blk / (charge_hr * 3600), P_cap, (hm, rc, ch)
@@ -209,24 +212,36 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
     # net heat they drain from the storage is put back by the heaters; their rejected heat loads the fans
     lt = O.lead_table(opt)
     lead = None
-    E_lj = E_ld = E_lr = 0.0
-    if lt:
+    E_lj = E_ld = E_lr = E_ld_h = E_lr_h = 0.0
+    P_ld_idle = P_lr_idle = 0.0
+    if lt:                                           # idle = the discharge here; the hold's share below
         lead = O.lead_energies(lt, opt, hm.heater.max_power, O.heater_voltage(hm.element, c), float(ct['t_top']),
-                               T_max_C, t_ch, max(cycle_hr * 3600 - t_ch, 0.0), N_h, w=lead_w)
+                               T_max_C, t_ch, t_dis, N_h, w=lead_w)
         E_lj, E_ld, E_lr = lead['E_joule'], lead['E_drain'], lead['E_rej']
-    heat_in = (N * E_released + N_h * ch['E_sink'] + E_ch_side + sum(E_hold.values())
-               + E_ld)                                                       # heaters -> block
-    AC_in = (heat_in + E_lj) / ei
+        P_ld_idle = lead['n'] * lead['ld']['drain_idle']
+        P_lr_idle = lead['n'] * max(lead['ld']['Q_rej_idle'], 0.0)
+        E_ld_h, E_lr_h = P_ld_idle * t_hold, P_lr_idle * t_hold
+    heat_in_c = N * E_released + N_h * ch['E_sink'] + E_ch_side + E_ld     # heaters -> block, charge + discharge
+    heat_hold = sum(E_hold.values()) + E_ld_h                              # heaters -> block, hold
+    heat_in = heat_in_c + heat_hold
+    AC_in_c = (heat_in_c + E_lj) / ei
+    AC_in = AC_in_c + heat_hold / ei
     k = 1 - E_side_dis / E_rad                       # side + edge heat comes out of the stick's share
     DC = N * k * E_e
-    E_rej = par['heat_rejection_kWe_per_kWth'] * (N * md['E_rej'] + E_lr)
-    E_floor = L_hot['P_fan'] * cycle_hr * 3600
-    net = DC * eo - E_floor - E_rej
+    w_rej = par['heat_rejection_kWe_per_kWth']
+    E_rej, E_rej_h = w_rej * (N * md['E_rej'] + E_lr), w_rej * E_lr_h
+    E_floor = L_hot['P_fan'] * (t_ch + t_dis)
+    E_floor_h = L_hot['P_fan'] * max(cycle_hr * 3600 - t_ch - t_dis, 0.0)
+    net_c = DC * eo - E_floor - E_rej                # charge + discharge
+    net = net_c - E_floor_h - E_rej_h                # with the hold
+    P_standby = (L_hot['Q_total'] + P_ld_idle) / ei + L_hot['P_fan'] + w_rej * P_lr_idle
     rows = [
-        ('power electronics', 'heater supply (1 - eta_in)', AC_in - heat_in - E_lj),
+        ('power electronics', 'heater supply (1 - eta_in)', AC_in_c - heat_in_c - E_lj),
+        ('power electronics', 'heater supply (1 - eta_in), hold', heat_hold / ei - heat_hold),
     ] + ([
         ('heater leads', 'Joule heat (charging)', E_lj),
         ('heater leads', 'heat drawn from the storage (net)', E_ld),
+        ('heater leads', 'heat drawn from the storage, hold', E_ld_h),
     ] if lead else []) + [
         ('insulation: charge', 'roof + floor (cell losses)', N_h * ch['E_sink']),
         ('insulation: charge', 'side + edges', E_ch_side),
@@ -239,8 +254,10 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
         ('stick', 'absorbed on bare + inactive area', N * k * (E_rad - E_cell)),
         ('stick', 'cell conversion loss', N * k * (E_cell - E_e)),
         ('power electronics', 'inverter (1 - eta_out)', DC * (1 - eo)),
-        ('parasitics', 'floor-cooling fans (all cycle)', E_floor),
+        ('parasitics', 'floor-cooling fans (charge + discharge)', E_floor),
+        ('parasitics', 'floor-cooling fans (hold)', E_floor_h),
         ('parasitics', 'heat-rejection fans + pumps', E_rej),
+    ] + ([('parasitics', 'heat-rejection fans (idle leads, hold)', E_rej_h)] if lead else []) + [
         ('output', 'net AC out', net),
     ]
     resid = AC_in - sum(r[2] for r in rows)
@@ -248,10 +265,12 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
     groups = {}
     for g, _, v in rows:
         groups[g] = groups.get(g, 0.0) + v
-    RTE = net / AC_in
+    RTE = net_c / AC_in_c                            # charge + discharge (no hold)
     eta_cell = E_e / E_cell                          # cell efficiency, DC / absorbed by the active cells
     res = SimpleNamespace(
-        RTE=RTE, RTE_gross=DC * eo / AC_in, AC_in=AC_in, net=net, ledger=rows, groups=groups, N=N, N_h=N_h,
+        RTE=RTE, RTE_gross=DC * eo / AC_in_c, RTE_hold=net / AC_in, AC_in=AC_in, net=net, AC_in_cycle=AC_in_c,
+        net_cycle=net_c, P_standby=P_standby, E_standby_hold=AC_in - AC_in_c + E_floor_h + E_rej_h,
+        ledger=rows, groups=groups, N=N, N_h=N_h,
         layout=hz.layout, cluster=hz.cluster,
         DC=DC, E_cell_abs=N * k * E_cell, eta_cell=eta_cell, RTE_frac_cell=RTE / eta_cell,
         t_charge_hr=t_ch / 3600, t_hold_hr=t_hold / 3600, t_discharge_hr=t_dis / 3600, cycle_hr=cycle_hr,
@@ -280,8 +299,11 @@ def report(res):
          f"Plant: {res.N} sticks + {getattr(res, 'N_h', res.N)} heaters ({getattr(res, 'layout', 'checkerboard')}); block {res.T_min_C:.0f}-{res.T_max_C:.0f} C; cycle "
          f"{res.cycle_hr:.1f} h = charge {res.t_charge_hr:.1f} + hold {res.t_hold_hr:.1f} + discharge "
          f"{res.t_discharge_hr:.1f} h" + ('' if res.charge_done else '  (CHARGE INCOMPLETE)'),
-         f"Round trip: {res.RTE*100:.1f}% net ({res.RTE_gross*100:.1f}% before parasitic loads);  "
-         f"AC in {A*J_MWh:,.0f} MWh, net AC out {res.net*J_MWh:,.0f} MWh per cycle",
+         f"Round trip (charge + discharge, no hold): {res.RTE*100:.1f}% net ({res.RTE_gross*100:.1f}% before parasitic "
+         f"loads); AC in {res.AC_in_cycle*J_MWh:,.0f} MWh, net AC out {res.net_cycle*J_MWh:,.0f} MWh",
+         f"Hold (standby): {res.P_standby*24*J_MWh*3600:,.1f} MWh of grid electricity per day of hold; with this cycle's "
+         f"{res.t_hold_hr:.0f} h hold the round trip is {res.RTE_hold*100:.1f}% (AC in {A*J_MWh:,.0f} MWh, net out "
+         f"{res.net*J_MWh:,.0f} MWh). The ledger below is the whole cycle, hold included.",
          "",
          f"{'':24s}{'':38s}{'MWh/cycle':>11s}{'kWh/stick':>11s}{'% of AC in':>11s}"]
     last = None
