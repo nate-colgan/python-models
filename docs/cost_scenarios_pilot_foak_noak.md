@@ -116,12 +116,12 @@ On-site assembly is 10 / 8 / 5 h at $150/h.
 
 | Line (doc §5.8) | Current central | Pilot | FOAK | NOAK | Unit |
 |---|---|---|---|---|---|
-| Storage graphite (pass-through) | 1.0 | **1.50** | **0.75** | **0.50** | $/kg |
+| Storage carbon block (pass-through) | 1.0 | **1.50** | **0.75** | **0.50** | $/kg |
 | Column graphite (iso-molded) | 10 | **20** | **16** | **2** | $/kg |
 | Thermax side / top / bottom | 2.5 | 2.5 | 2.5 | 2.5 | $/kg (unchanged, see note) |
 | Structural steel: shell, bottom, roof, deck trusses, bearing plates | 5 | **5.03** | **5.03** | **5.03** | $/kg (= $5,030/t installed) |
 
-- **Storage graphite** for FOAK and NOAK is baked aluminium-anode-type carbon, not graphite. Its properties differ (density, conductivity, purity). Treat those cases as a material change, not only a price.
+- **Storage carbon block** for FOAK and NOAK is baked aluminium-anode-type carbon, not graphite. Its properties differ (density, conductivity, purity). Treat those cases as a material change, not only a price.
 - **Thermax:** the spreadsheet's FOAK/NOAK insulation prices ($0.31, $0.279/kg) are for **petcoke**, not Thermax. Nate excluded them, so Thermax stays $2.50/kg (the pilot quote) in all scenarios.
 - **Steel:** the spreadsheet rate is bolted structural framing. If the tank steel lines are a low/central/high triple, set only the central value and keep the existing low/high.
 - **Unchanged** (no spreadsheet equivalent): gas tightness, oxide posts, column tie grid, floor plate/fins/welds, heat-resistant slab/rails/firebrick, cellular glass, structural mat, fans/louvres.
@@ -211,5 +211,5 @@ Add a unit test that reproduces these three numbers.
 3. One design evaluated in each scenario prints a cost breakdown. The changed lines move in the expected direction:
    - cells, sticks and interconnect go up for Pilot and down for NOAK;
    - heat rejection goes up in every scenario;
-   - storage graphite goes down for FOAK and NOAK.
+   - storage carbon block goes down for FOAK and NOAK.
 4. The run report's model-settings table shows the scenario name and the as-run values with their source.

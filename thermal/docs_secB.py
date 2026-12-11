@@ -355,7 +355,7 @@ def sec_radiation(doc, ctx):
     # ======================================================================
     doc.h2('4.2 Radiation in the stick cavity')
     doc.p('The stick hangs inside a liner, and the liner hangs in the square bore (the cavity) through the '
-          'graphite blocks. During discharge, heat radiates from the block wall across the cavity to the liner, '
+          'carbon block. During discharge, heat radiates from the block wall across the cavity to the liner, '
           'conducts through the liner wall, and radiates from the liner inner face to the stick. The vanes '
           '(section 4.3) stand in the cavity between the wall and the liner and throttle this heat.')
     doc.p('We treat the block bore, the vanes, the outside of the liner and the pad under the liner as one '

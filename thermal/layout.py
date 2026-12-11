@@ -1,5 +1,5 @@
 """
-Hot-zone layouts: how powersticks and heaters are arranged in the graphite matrix.
+Hot-zone layouts: how powersticks and heaters are arranged in the carbon block.
 
 Every stick must have its full ring of heater neighbors (perimeter heaters required), so the
 plant has N_h != N_ps heaters in general. Four patterns (unit stick-heater spacing d = 1):

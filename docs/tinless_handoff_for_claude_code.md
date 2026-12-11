@@ -91,7 +91,7 @@ These were stored as memory on the laptop. Follow them here.
 
 The product is a **thermophotovoltaic (TPV) thermal battery, the "Tinless" design**, from Fourth Power.
 
-- **Storage:** a large graphite block in an insulated steel tank, under argon.
+- **Storage:** a large carbon block in an insulated steel tank, under argon.
 - **Charging:** resistive tubular graphite heaters sit in **square** cavities (since 2026-12-01). They heat the block to about 2200–2500 °C.
 - **Discharging:** TPV "powersticks" are lowered into square cavities.
   - Each stick sits inside a 5 mm graphite **liner**, whose inner face is the emitter the cells see.

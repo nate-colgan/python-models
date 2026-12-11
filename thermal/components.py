@@ -553,9 +553,9 @@ class StorageModule:
         self.bypass_range = bypass_range
         # storage medium (properties.storage_material: rho / cp / k of the rings) and an optional cavity-wall
         # plate (bed.wall_thermal: series resistance R(T) [m2K/W] and heat capacity C(T) [J/m2K] per m2 of
-        # cavity wall, at the wall ring). The baseline graphite block has no wall plate.
+        # cavity wall, at the wall ring). The baseline carbon block has no wall plate.
         from .properties import storage_material
-        self.mat = storage_material('graphite')
+        self.mat = storage_material(None)            # the carbon block
         self.wall = None
 
     def _wall_area(self):

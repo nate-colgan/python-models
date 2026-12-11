@@ -35,9 +35,12 @@ import glob
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import traceback
+
+from .properties import storage_key, BASE_STORAGE
 
 C2K = 273.15
 
@@ -92,19 +95,19 @@ SETTINGS_DEFAULTS = dict(
 
 SETUP_KEYS = ('cycle_hr', 'charge_hr', 'duration_hr', 'charge_ratio', 'overrides', 'fix', 'storage', 'deposition',
               'standing_max', 'tag')
-# storage medium of a case (setup key 'storage', thermal/bed.py): case-name label and run-folder tag; 'graphite'
-# (the solid block) is the default and gets neither
+# storage medium of a case (setup key 'storage', thermal/bed.py): case-name label and run-folder tag; 'carbon_block'
+# (the solid block; old name 'graphite', still accepted) is the default and gets neither
 STORAGE_LABEL = {'petcoke_25mm': ('petcoke 25 mm', 'pc25'), 'petcoke_mix': ('petcoke 25+2 mm', 'pcmix'),
                  'iso_graphite': ('iso graphite', 'iso')}
 
 
 def storage_text(name):
-    """' petcoke 25 mm' for a case's storage medium (empty for the graphite block / none)."""
-    n = str(name or 'graphite').lower()
-    if n == 'graphite':
+    """' petcoke 25 mm' for a case's storage medium (empty for the carbon block / none)."""
+    n = storage_key(name)
+    if n == BASE_STORAGE:
         return ''
     if n not in STORAGE_LABEL:
-        raise ValueError(f"storage must be 'graphite' or one of {sorted(STORAGE_LABEL)}, not {name!r}")
+        raise ValueError(f"storage must be 'carbon_block' or one of {sorted(STORAGE_LABEL)}, not {name!r}")
     return ' ' + STORAGE_LABEL[n][0]
 # where carbon deposits on the stick (setup key 'deposition' -> optimizer deposition.surfaces): case-name label and
 # run-folder tag; 'all' (cells and bare area) is the default and gets neither
@@ -233,7 +236,8 @@ def as_case(c):
                    and run folder ('_flux10'). Cases that differ only in fix still seed each other (the seeds'
                    fixed variables moved onto this case's values), but each is its own setup for the RTE-target
                    skips and the maximum-RTE case. A sweep over a variable: one case per value
-      storage      storage medium: 'graphite' (default) | 'petcoke_25mm' | 'petcoke_mix' | 'iso_graphite'
+      storage      storage medium: 'carbon_block' (default; 'graphite' accepted) | 'petcoke_25mm' | 'petcoke_mix' |
+                   'iso_graphite'
       deposition   where carbon deposits on the stick: 'all' (default) | 'bare' (none on the cells: no cell wear or
                    replacements, 'clean cells' in the case name) | 'none' (none on the stick, 'no deposition')
       standing_max cap on the standing loss (insulation + heater leads), % of the stored heat per day
@@ -250,10 +254,10 @@ def as_case(c):
 
 
 def case_setup(c):
-    """The setup keys of a case (dict); storage 'graphite' (the default medium) is left out, so such a case
+    """The setup keys of a case (dict); storage 'carbon_block' (the default medium) is left out, so such a case
     matches one without the key (seeding, reuse of earlier runs)."""
     return {k: c[k] for k in SETUP_KEYS if c.get(k) not in (None, '', {})
-            and not (k == 'storage' and str(c[k]).lower() == 'graphite')
+            and not (k == 'storage' and storage_key(c[k]) == BASE_STORAGE)
             and not (k == 'deposition' and str(c[k]).lower() == 'all')}
 
 
@@ -493,8 +497,8 @@ def case_inputs(opt_inputs, scenario, price, P_rated, rte_target=None, setup=Non
             raise ValueError("give charge_hr or charge_ratio, not both")
         dis = float(setup.get('duration_hr') or O.merge(O.merge(O.OPT_DEFAULTS, inputs), inputs.get('overrides') or {})['duration_hr'])
         ov['charge_hr'] = float(setup['charge_ratio']) * dis
-    if str(setup.get('storage') or 'graphite').lower() != 'graphite':   # storage medium (thermal/bed.py)
-        ov = O.merge(ov, {'storage': {'material': str(setup['storage']).lower()}})
+    if storage_key(setup.get('storage')) != BASE_STORAGE:   # storage medium (thermal/bed.py)
+        ov = O.merge(ov, {'storage': {'material': storage_key(setup['storage'])}})
     if str(setup.get('deposition') or 'all').lower() != 'all':      # deposition.surfaces
         ov = O.merge(ov, {'deposition': {'surfaces': str(setup['deposition']).lower()}})
     if ov:
@@ -764,94 +768,113 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
                        compare_run=compare, compare_row=MT.compare_row(compare))
         seed_rows = None                             # the source run's designs do not fit the pinned bounds
 
-    # 1-2. inputs and heater lead table
-    opt = O.build_opt(inputs)
-    min_capex = O.objective_mode(opt) == 'min_capex'
-    max_rte = O.objective_mode(opt) == 'max_rte'
-    no_price = O.capex_modes(opt)                    # min_capex or max_rte: no electricity price
-    if min_capex:
-        _say(log, f"[{name}] objective: minimum capex + O&M opex at net RTE >= {O.rte_floor(opt) * 100:.2f}% "
-                  f"(trimmed to +{opt['objective']['rte_tol'] * 100:.2f} at detailed settings)")
-    if max_rte:
-        _say(log, f"[{name}] objective: maximum net RTE with a very weak capex weight "
-                  f"(${1 / O.MAX_RTE_CAPEX_W / 1e6:,.0f}M = 1 point of RTE)")
-    lead_table_in = lead_table
-    if st['use_lead_table']:
-        lead_table = _lead_settings(lead_table, no_price)   # the leads' capex vs loss range: no electricity price
-        lt = step('lead table', lambda: HL.build_lead_table(base_cfg, inputs, lead_inputs, lead_table,
-                                                            force=st['rebuild_lead_table']))
-        if lt is None:
-            return out
-        if no_price:                                 # lead_w spans the table's weights (within any narrower bounds)
-            lo_w, hi_w = next((v[1], v[2]) for v in O.design_vars(opt) if v[0] == 'lead_w')
-            w_ax = [float(w) for w in lt.data['grid']['w']]
-            opt = O.with_lead_w(opt, max(lo_w, min(w_ax)), min(hi_w, max(w_ax)))
+    # finishing an earlier run (settings resume_dir, finish_runs): its inputs and optimizer log as they are, the
+    # optimizer skipped; everything after it (verify, trim / pick, cycle, 2-D, leads, report) runs again
+    resume = st.get('resume_dir')
+    if resume:
+        import types
+        with open(os.path.join(resume, 'inputs.json')) as fh:
+            rin = json.load(fh)
+        opt = rin['opt']
+        min_capex = O.objective_mode(opt) == 'min_capex'
+        max_rte = O.objective_mode(opt) == 'max_rte'
+        no_price = O.capex_modes(opt)
+        if st['use_lead_table']:
+            lead_table = _lead_settings(lead_table, no_price)
+        log_dir = resume
+        out['log_dir'] = log_dir
+        dd = rin.get('de') or {}
+        de = types.SimpleNamespace(nit=dd.get('nit'), message=dd.get('message'), fun=dd.get('fun'), x=dd.get('x') or [])
+        _say(log, f"[{name}] finishing the run in {log_dir}: optimizer skipped ({dd.get('nit')} generations logged)")
     else:
-        lt = None
-        opt = O.merge(opt, {'leads': {'table': None}})
-        if no_price:                                 # leads not modeled: lead_w has no effect, pinned
-            opt = O.with_lead_w(opt, 0.0, 0.0)
-    log_dir = _run_dir(opt, setup)
-    os.makedirs(log_dir, exist_ok=True)
-    out['log_dir'] = log_dir
-    if matched:
-        with open(os.path.join(log_dir, 'matched.json'), 'w') as fh:
-            json.dump(matched, fh, indent=1, default=str)
-    if lt is not None:
-        lt_path = os.path.join(log_dir, 'lead_table.json')
-        with open(lt_path, 'w') as fh:
-            json.dump(lt.data, fh, indent=1, default=float)
-        opt = O.merge(opt, {'leads': {'table': lt_path, 'n_per_heater': lead_inputs.get('n_leads', 2)}})
-    _say(log, f"[{name}] run folder {log_dir}")
+        # 1-2. inputs and heater lead table
+        opt = O.build_opt(inputs)
+        min_capex = O.objective_mode(opt) == 'min_capex'
+        max_rte = O.objective_mode(opt) == 'max_rte'
+        no_price = O.capex_modes(opt)                    # min_capex or max_rte: no electricity price
+        if min_capex:
+            _say(log, f"[{name}] objective: minimum capex + O&M opex at net RTE >= {O.rte_floor(opt) * 100:.2f}% "
+                      f"(trimmed to +{opt['objective']['rte_tol'] * 100:.2f} at detailed settings)")
+        if max_rte:
+            _say(log, f"[{name}] objective: maximum net RTE with a very weak capex weight "
+                      f"(${1 / O.MAX_RTE_CAPEX_W / 1e6:,.0f}M = 1 point of RTE)")
+        lead_table_in = lead_table
+        if st['use_lead_table']:
+            lead_table = _lead_settings(lead_table, no_price)   # the leads' capex vs loss range: no electricity price
+            lt = step('lead table', lambda: HL.build_lead_table(base_cfg, inputs, lead_inputs, lead_table,
+                                                                force=st['rebuild_lead_table']))
+            if lt is None:
+                return out
+            if no_price:                                 # lead_w spans the table's weights (within any narrower bounds)
+                lo_w, hi_w = next((v[1], v[2]) for v in O.design_vars(opt) if v[0] == 'lead_w')
+                w_ax = [float(w) for w in lt.data['grid']['w']]
+                opt = O.with_lead_w(opt, max(lo_w, min(w_ax)), min(hi_w, max(w_ax)))
+        else:
+            lt = None
+            opt = O.merge(opt, {'leads': {'table': None}})
+            if no_price:                                 # leads not modeled: lead_w has no effect, pinned
+                opt = O.with_lead_w(opt, 0.0, 0.0)
+        log_dir = _run_dir(opt, setup)
+        os.makedirs(log_dir, exist_ok=True)
+        out['log_dir'] = log_dir
+        if matched:
+            with open(os.path.join(log_dir, 'matched.json'), 'w') as fh:
+                json.dump(matched, fh, indent=1, default=str)
+        if lt is not None:
+            lt_path = os.path.join(log_dir, 'lead_table.json')
+            with open(lt_path, 'w') as fh:
+                json.dump(lt.data, fh, indent=1, default=float)
+            opt = O.merge(opt, {'leads': {'table': lt_path, 'n_per_heater': lead_inputs.get('n_leads', 2)}})
+        _say(log, f"[{name}] run folder {log_dir}")
 
-    # 3. differential evolution
-    gen = [0]
-    t_run = time.perf_counter()
+        # 3. differential evolution
+        gen = [0]
+        t_run = time.perf_counter()
 
-    def cb(xk, convergence, info):
-        gen[0] += 1
-        rows = O.load_log(log_dir)
-        feas = [r for r in rows if r.get('feasible')]
-        b = min(feas, key=O.obj_rank) if feas else None
-        g = info.get('gain')
-        _say(log, f"[{name}] gen {gen[0]:3d} {(time.perf_counter() - t_run) / 60:6.1f} min {len(rows)} designs  best "
-             + ('none feasible' if b is None else
-                f"RTE {b['RTE'] * 100:.2f}% (${O.obj_cost(b) / 1e6:,.2f}M, {b.get('layout')})" if max_rte else
-                f"${O.obj_cost(b) / 1e6:,.2f}M (RTE {b['RTE'] * 100:.2f}%, {b.get('layout')})")
-             + f"  diversity {info['diversity']:.3f}"
-             + (f"  gain/{st['stall_gens']} gen {g * 100:.2f}%" if g is not None else '')
-             + f"  convergence {convergence:.3f}")
-        if info.get('stop'):
-            _say(log, f"[{name}] optimizer {info['reason']}: stopping at generation {gen[0]}")
+        def cb(xk, convergence, info):
+            gen[0] += 1
+            rows = O.load_log(log_dir)
+            feas = [r for r in rows if r.get('feasible')]
+            b = min(feas, key=O.obj_rank) if feas else None
+            g = info.get('gain')
+            _say(log, f"[{name}] gen {gen[0]:3d} {(time.perf_counter() - t_run) / 60:6.1f} min {len(rows)} designs  best "
+                 + ('none feasible' if b is None else
+                    f"RTE {b['RTE'] * 100:.2f}% (${O.obj_cost(b) / 1e6:,.2f}M, {b.get('layout')})" if max_rte else
+                    f"${O.obj_cost(b) / 1e6:,.2f}M (RTE {b['RTE'] * 100:.2f}%, {b.get('layout')})")
+                 + f"  diversity {info['diversity']:.3f}"
+                 + (f"  gain/{st['stall_gens']} gen {g * 100:.2f}%" if g is not None else '')
+                 + f"  convergence {convergence:.3f}")
+            if info.get('stop'):
+                _say(log, f"[{name}] optimizer {info['reason']}: stopping at generation {gen[0]}")
 
-    d0 = O.design_from_cfg(base_cfg)                 # None: the optimizer YAML holds no design
-    x0 = O.encode(d0, opt) if d0 else None
-    if max_rte and seed_rows:                        # maximum-RTE case: a corner design in the first population
-        x0 = rte_corner(seed_rows, opt)
-        if x0 is not None:
-            _say(log, f"[{name}] seeded with the highest-RTE seed design pushed to the RTE side of its bounds "
-                      f"({', '.join(f'{k} {s}' for k, s in RTE_CORNER.items())})")
-    de = step('optimizer', lambda: O.run_de(base_cfg, opt, log_dir, maxiter=st['maxiter'], popsize=st['popsize'],
-                                             workers=st['workers'], seed=st['seed'], x0=x0, callback=cb,
-                                             seed_rows=seed_rows or None, stall_gens=st['stall_gens'],
-                                             stall_tol=st['stall_tol'], min_gen=st['min_gen'],
-                                             nofeas_gens=st.get('nofeas_gens', 0) if min_capex else 0))
-    with open(os.path.join(log_dir, 'inputs.json'), 'w') as fh:
-        json.dump(dict(opt=opt, base_yaml=st['yaml_path'], batch_case=name, case_setup=setup, rte_target=rte_target,
-                       cfg_hash=_hash(base_cfg), lead_hash=_lead_hash(st, lead_inputs, lead_table_in, no_price),
-                       model_rev=O.MODEL_REV,
-                       de=dict(fun=None if de is None else float(de.fun),
-                               x=[] if de is None else [float(v) for v in de.x],
-                               nit=None if de is None else int(de.nit),
-                               message=None if de is None else str(de.message),
-                               best=[] if de is None or not hasattr(de, 'stall') else de.stall.best,
-                               diversity=[] if de is None or not hasattr(de, 'stall') else de.stall.diversity)),
-                  fh, indent=1, default=str)
+        d0 = O.design_from_cfg(base_cfg)                 # None: the optimizer YAML holds no design
+        x0 = O.encode(d0, opt) if d0 else None
+        if max_rte and seed_rows:                        # maximum-RTE case: a corner design in the first population
+            x0 = rte_corner(seed_rows, opt)
+            if x0 is not None:
+                _say(log, f"[{name}] seeded with the highest-RTE seed design pushed to the RTE side of its bounds "
+                          f"({', '.join(f'{k} {s}' for k, s in RTE_CORNER.items())})")
+        de = step('optimizer', lambda: O.run_de(base_cfg, opt, log_dir, maxiter=st['maxiter'], popsize=st['popsize'],
+                                                 workers=st['workers'], seed=st['seed'], x0=x0, callback=cb,
+                                                 seed_rows=seed_rows or None, stall_gens=st['stall_gens'],
+                                                 stall_tol=st['stall_tol'], min_gen=st['min_gen'],
+                                                 nofeas_gens=st.get('nofeas_gens', 0) if min_capex else 0))
+        with open(os.path.join(log_dir, 'inputs.json'), 'w') as fh:
+            json.dump(dict(opt=opt, base_yaml=st['yaml_path'], batch_case=name, case_setup=setup, rte_target=rte_target,
+                           cfg_hash=_hash(base_cfg), lead_hash=_lead_hash(st, lead_inputs, lead_table_in, no_price),
+                           model_rev=O.MODEL_REV,
+                           de=dict(fun=None if de is None else float(de.fun),
+                                   x=[] if de is None else [float(v) for v in de.x],
+                                   nit=None if de is None else int(de.nit),
+                                   message=None if de is None else str(de.message),
+                                   best=[] if de is None or not hasattr(de, 'stall') else de.stall.best,
+                                   diversity=[] if de is None or not hasattr(de, 'stall') else de.stall.diversity)),
+                      fh, indent=1, default=str)
 
-    if de is None:                                   # a partial search is not a result: no trim, report or reuse
-        _say(log, f"[{name}] the optimizer failed (see above): case stopped, no results from a partial search")
-        return out
-    _say(log, f"[{name}] optimizer ended after {de.nit} generations: {de.message}")
+        if de is None:                                   # a partial search is not a result: no trim, report or reuse
+            _say(log, f"[{name}] the optimizer failed (see above): case stopped, no results from a partial search")
+            return out
+        _say(log, f"[{name}] optimizer ended after {de.nit} generations: {de.message}")
 
     # 4. results and figures
     rows = O.load_log(log_dir)
@@ -1158,11 +1181,12 @@ def stop_command(pid):
 
 
 def stop(pid_or_log):
-    """Stop a detached batch: its process id, or its log path (reads batch_<time>.pid). -> output text."""
+    """Stop a detached batch: its process id, or its log path (reads batch_<time>.pid); a queue: its
+    queue_<time>.json path (stops the whole queue). -> output text."""
     import subprocess
     pid = pid_or_log
     if isinstance(pid_or_log, str) and not pid_or_log.isdigit():
-        with open(pid_or_log.replace('.log', '.pid')) as fh:
+        with open(re.sub(r'\.(log|json)$', '.pid', pid_or_log)) as fh:
             pid = fh.read().strip()
     r = subprocess.run(stop_command(pid), shell=True, capture_output=True, text=True)
     return (r.stdout + r.stderr).strip()
@@ -1253,9 +1277,147 @@ def watch(log, proc=None, every=30.0):
     return th
 
 
+def finish_runs(batch_inputs, runs, log=None, settings=None):
+    """Redo everything after the optimizer (detailed check, RTE trim / maximum-RTE pick, full cycle, 2-D, leads,
+    report) of finished runs of a batch, from their logged designs: e.g. a report that failed, or one to rewrite
+    with today's report code. batch_inputs: the batch's opt_runs/batch_<time>_inputs.json (its cases, YAML config,
+    optimizer and lead inputs, settings); runs: run folders of that batch; settings: on top of the batch's.
+    Results match the original only with the same model code (optimize.MODEL_REV). -> [run_case results]"""
+    with open(batch_inputs) as fh:
+        a = json.load(fh)
+    st = {**SETTINGS_DEFAULTS, **(a.get('settings') or {}), **(settings or {})}
+    cases = [as_case(c if isinstance(c, dict) else tuple(c)) for c in a['cases']]
+    out = []
+    for run in runs:
+        with open(os.path.join(run, 'inputs.json')) as fh:
+            rin = json.load(fh)
+        c = next((c for c in cases if case_label(c, a['opt_inputs'], st) == rin.get('batch_case')), None)
+        if c is None:
+            raise ValueError(f"{run}: its case {rin.get('batch_case')!r} is not in {batch_inputs}")
+        out.append(run_case(c['scenario'], c.get('price'), a['base_cfg'], a['opt_inputs'], a['lead_inputs'],
+                            a['lead_table'], dict(st, resume_dir=run), log=log,
+                            P_rated=float(c['P_rated_MW']) * 1e6 if c.get('P_rated_MW') else None,
+                            rte_target=c.get('rte_target'), setup=case_setup(c)))
+    return out
+
+
+def launch_queue(batches, base_cfg, opt_inputs, lead_inputs, lead_table, settings=None):
+    """Several batches one after the other in ONE separate process (survives the notebook kernel), each with its
+    own log opt_runs/batch_<time>_q<k>_<name>.log, its summary report and its run folders, as if launched one by
+    one. batches: [(name, cases)] or [dict(name=..., cases=[...], settings={...})] (a batch's settings go on top
+    of `settings`). Every case of every batch is checked before anything starts. A batch that crashes is logged
+    and the queue goes on with the next. The inputs go to opt_runs/queue_<time>.json; stop the whole queue with
+    stop(<that path>) or stop_command(pid). -> (subprocess.Popen, queue path)"""
+    import subprocess
+    stamp = time.strftime('%Y%m%d_%H%M%S')
+    items = []
+    for k, b in enumerate(batches, 1):
+        b = b if isinstance(b, dict) else dict(name=b[0], cases=b[1])
+        cases = [as_case(c) for c in b['cases']]
+        if not cases:
+            raise ValueError(f"queue batch {k} ({b.get('name')}): no cases")
+        check_cases(cases, opt_inputs)
+        name = re.sub(r'[^A-Za-z0-9-]+', '-', str(b.get('name') or f'batch{k}')).strip('-')
+        items.append(dict(name=name, cases=cases, settings=dict(settings or {}, **(b.get('settings') or {})),
+                          log=os.path.join('opt_runs', f'batch_{stamp}_q{k}_{name}.log')))
+    os.makedirs('opt_runs', exist_ok=True)
+    path = os.path.join('opt_runs', f'queue_{stamp}.json')
+    with open(path, 'w') as fh:
+        json.dump(dict(batches=items, base_cfg=base_cfg, opt_inputs=opt_inputs, lead_inputs=lead_inputs,
+                       lead_table=lead_table), fh, indent=1, default=str)
+    flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if os.name == 'nt' else 0
+    out = open(path.replace('.json', '_console.txt'), 'w')
+    p = subprocess.Popen([sys.executable, '-u', '-m', 'thermal.batch', '--queue', path], stdout=out,
+                         stderr=subprocess.STDOUT, cwd=os.getcwd(), creationflags=flags)
+    with open(path.replace('.json', '.pid'), 'w') as fh:
+        fh.write(str(p.pid))
+    return p, path
+
+
+def run_queue(path):
+    """Run the batches of a queue file (launch_queue) in order, in this process."""
+    with open(path) as fh:
+        a = json.load(fh)
+    for b in a['batches']:
+        with open(b['log'].replace('.log', '.pid'), 'w') as fh:      # status() / watch() / stop() per batch
+            fh.write(str(os.getpid()))
+        t0 = time.perf_counter()
+        try:
+            run_cases([c if isinstance(c, dict) else tuple(c) for c in b['cases']], a['base_cfg'], a['opt_inputs'],
+                      a['lead_inputs'], a['lead_table'], b['settings'], log=b['log'])
+        except Exception:
+            _say(b['log'], f"batch FAILED:\n{traceback.format_exc()}")
+            _say(b['log'], f"batch done in {(time.perf_counter() - t0) / 3600:.1f} h (FAILED, see above); "
+                           f"the queue goes on with the next batch")
+
+
+def queue_status(path, proc=None):
+    """State of a queue (launch_queue). -> dict(state 'running' | 'done' | 'stopped', text): one line per batch
+    (queued / running / done / stopped) and the running batch's status()."""
+    with open(path) as fh:
+        a = json.load(fh)
+    alive = proc.poll() is None if proc is not None else _alive(log=path.replace('.json', '.log'))
+    rows, cur = [], None
+    for k, b in enumerate(a['batches'], 1):
+        if os.path.exists(b['log']):
+            s = status(b['log'])
+            st = s['state']
+            if st == 'running':
+                cur = s
+        else:
+            st = 'queued' if alive else 'not run'
+        rows.append(f"  {k}/{len(a['batches'])} {b['name']}: {st} ({len(b['cases'])} cases) {b['log']}")
+    try:
+        el = f"{(time.time() - os.path.getmtime(path.replace('.json', '.pid'))) / 3600:.1f} h since launch"
+    except OSError:
+        el = ''
+    done = all(os.path.exists(b['log']) and status(b['log'])['state'] == 'done' for b in a['batches'])
+    state = 'running' if alive else ('done' if done else 'stopped')
+    head = {'running': 'QUEUE RUNNING', 'done': 'QUEUE DONE',
+            'stopped': 'QUEUE STOPPED (process ended before every batch finished)'}[state]
+    txt = [f"{head}  {el}  (checked {time.strftime('%H:%M:%S')})"] + rows
+    if cur:
+        txt += ['', 'running batch:', cur['text']]
+    return dict(state=state, text='\n'.join(txt))
+
+
+def watch_queue(path, proc=None, every=30.0):
+    """Live queue_status in the calling notebook cell (background thread, like watch). -> the thread"""
+    import threading
+    from IPython.display import display
+    h = display({'text/plain': queue_status(path, proc)['text']}, raw=True, display_id=True)
+
+    def loop():
+        while True:
+            s = queue_status(path, proc)
+            h.update({'text/plain': s['text']}, raw=True)
+            if s['state'] != 'running':
+                return
+            time.sleep(every)
+
+    th = threading.Thread(target=loop, daemon=True, name='queue-watch')
+    th.start()
+    return th
+
+
+def latest_queue(folder='opt_runs'):
+    """Path of the newest queue file (to re-attach watch_queue after a kernel restart)."""
+    qs = sorted(glob.glob(os.path.join(folder, 'queue_*.json')), key=os.path.getmtime)
+    return qs[-1] if qs else None
+
+
 if __name__ == '__main__':
     import warnings
     warnings.simplefilter('ignore')
+    if sys.argv[1] == '--queue':
+        run_queue(sys.argv[2])
+        sys.exit(0)
+    if sys.argv[1] == '--finish':                 # --finish <batch inputs.json> <log> <run> [<run> ...]
+        import matplotlib
+        matplotlib.use('Agg')
+        finish_runs(sys.argv[2], sys.argv[4:], log=sys.argv[3])
+        _say(sys.argv[3], 'finish done')
+        sys.exit(0)
     with open(sys.argv[1]) as fh:
         a = json.load(fh)
     run_cases([c if isinstance(c, dict) else tuple(c) for c in a['cases']], a['base_cfg'], a['opt_inputs'], a['lead_inputs'], a['lead_table'],

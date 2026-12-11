@@ -268,7 +268,7 @@ def sec_inputs_geometry(doc, ctx):
           f"tops level. The liner, of side s_l = {p['liner_side_len'] * 1e3:.0f} mm and wall "
           f"{p['liner_thickness'] * 1e3:.1f} mm, is the hot surface the cells see. A ring of eight rotating vanes "
           "made of RGF (rigid graphite felt) surrounds the liner; these are the shades that throttle the heat. All "
-          f"of it sits in a square cavity in a graphite block of height H = {m.H_block:g} m. The cell's outer "
+          f"of it sits in a square cavity in a carbon block of height H = {m.H_block:g} m. The cell's outer "
           "radius is the symmetry line between it and its neighbors, so no heat crosses it (adiabatic). The region "
           "below the stick (the lower zone) is part of the same cavity: its walls radiate to everything in the "
           "cavity. A liner-bottom plate with an RGF pad closes the liner at its lower end.")
@@ -554,7 +554,7 @@ def _sec_block(doc, ctx, m, hm):
     ns_h = _nsub(hm.storage, cfg['dt_short'], cfg['sub_steps'])
 
     doc.h1('4. Component physics')
-    doc.p("This section covers the physics of each part of the model. 4.1 is conduction in the graphite block, "
+    doc.p("This section covers the physics of each part of the model. 4.1 is conduction in the carbon block, "
           "shared by the stick and heater cells. 4.2-4.4 cover radiation in the cavity, the vanes and the liner; "
           "4.5 the stick and cells; 4.6 the heater; 4.7 carbon deposition. Time stepping and the overall "
           "simulation loop are in section 6.")
@@ -1090,12 +1090,12 @@ def sec_properties(doc, ctx):
               widths=[1.3, 1.15, 1.05, 1.3, 1.15, 1.15], size=7.5)
 
     # 7.1 storage graphite
-    doc.h2('7.1 Storage graphite (block)')
+    doc.h2('7.1 Storage carbon block')
     tC = np.array([300, 750, 1200, 1995, 2400.])
     cp_tab = np.array([1.27, 1.92, 1.99, 2.13, 2.13]) * 1e3
     k_tab = np.array([31.5, 28.7, 24.8, 23.1, 23.1 + (23.1 - 24.8) / (1995 - 1200) * (2400 - 1995)])
     Tavg_C = (T_lo + T_hi) / 2 - C2K
-    doc.p(f"The block graphite uses three constant properties: density rho = {_f(P.storage_rho(T_lo))} kg/m3, "
+    doc.p(f"The carbon block uses three constant properties: density rho = {_f(P.storage_rho(T_lo))} kg/m3, "
           f"specific heat c_p = {_f(P.storage_cp(T_lo))} J/kg-K and conductivity k = {_f(P.storage_tcx(T_lo))} "
           f"W/m-K ({ref('properties.py', 'def storage_rho')}, "
           f"{ref('properties.py', 'def storage_cp')}, {ref('properties.py', 'def storage_tcx')}). The c_p and k "
@@ -1136,7 +1136,7 @@ def sec_properties(doc, ctx):
                f"table is in C, the liner conductivity at T_max is about "
                f"{float(P.gr_tcx(T_hi - C2K)):.1f} rather than {float(P.gr_tcx(T_hi)):.1f} W/m-K. Small effect: it "
                f"only changes the temperature drop across the liner wall ({ref('properties.py', 'def gr_tcx')}). "
-               "Also note that the liner graphite (k about 34-40) and the block graphite (k = 20) are different "
+               "Also note that the liner graphite (k about 34-40) and the carbon block (k = 20) are different "
                "materials in the model. Medium confidence.")
     doc.eq(r'c_{p,gr} = 4184\,\left(0.44391 + 3.0795\times10^{-5}\,T - \frac{6.1257\times10^{4}}{T^2} + '
            r'\frac{1.0795\times10^{7}}{T^3}\right)\;\;[\mathrm{J/kg\,K}]',

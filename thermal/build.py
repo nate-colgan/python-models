@@ -226,7 +226,7 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
     f_Q = sum(inc_bins[r[0]] / inc_tot * f_cell * r[1] / (f_bare * r[2] + f_cell * r[1] + f_inact * r[3])
               for r in emissivity_table)
     E_req = avg_flux * 1e4 * A_ps * f_cell / f_Q * duration_hr * 3600
-    mat = storage_material(cfg)                     # storage medium (storage.material; default the graphite block)
+    mat = storage_material(cfg)                     # storage medium (storage.material; default the carbon block)
     e_dens = mat.rho(T_avg_) * mat.cp(T_avg_) * block_temp_range
     V_block = E_req / e_dens * float(s.get('volume_factor', 1.0) or 1.0)   # optimizer: clean-run correction
     r_out = np.sqrt(V_block / (np.pi * H_block) + r_in ** 2)

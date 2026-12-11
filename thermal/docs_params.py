@@ -171,11 +171,11 @@ PARAMS = [
          'input file', 2, 3),
     ]),
     ('Storage medium', [
-        ('storage graphite density', 'block density (baked carbon at FOAK / NOAK)', '1450 kg/m3, constant',
+        ('storage carbon block density', 'block density (baked carbon at FOAK / NOAK)', '1450 kg/m3, constant',
          'Colin, anode block source?', 5, 2),
-        ('storage graphite cp', 'block specific heat', '2000 J/kg K, constant',
+        ('storage carbon block cp', 'block specific heat', '2000 J/kg K, constant',
          'Estimate for typical Carbon material', 5, 2),
-        ('storage graphite k', 'block conductivity', '20 W/m K, constant',
+        ('storage carbon block k', 'block conductivity', '20 W/m K, constant',
          'Colin, anode block source?', 4, 2),
         ('iso graphite properties', 'iso_graphite block and columns',
          'rho 1860 kg/m3; cp Entegris fit (~2050-2180 J/kg K at 1700-2500 C); k table 115 -> 34 W/m K (20-2400 C)',
@@ -193,7 +193,7 @@ PARAMS = [
         ('T_min_floor_C', 'lowest allowed T_min', O_('geometry.T_min_floor_C', 'C'), 'Nate, maybe not needed', 2, 3),
         ('swing limits', 'allowed T_max - T_min',
          lambda c: f"{c['opt']['geometry']['swing_min']:g}-{c['opt']['geometry']['swing_max']:g} C", 'Nate, maybe not needed', 2, 2),
-        ('min_wall', 'minimum graphite wall between cavities', O_('geometry.min_wall', 'm'), 'Nate (structural guess)',
+        ('min_wall', 'minimum carbon block wall between cavities', O_('geometry.min_wall', 'm'), 'Nate (structural guess)',
          3, 2),
     ]),
     ('Heater', [

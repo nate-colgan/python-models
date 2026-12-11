@@ -37,7 +37,8 @@ def test_bed_conductivity_ranges_and_trends():
 
 
 def test_material_registry():
-    g = storage_material('graphite')
+    g = storage_material('carbon_block')
+    assert storage_material('graphite') is g and storage_material('carbon block') is g   # old name still read
     assert (g.rho, g.cp, g.k) == (storage_rho, storage_cp, storage_tcx) and not g.bulk
     assert storage_material({'storage': {}}) is g and storage_material(None) is g
     p = storage_material({'storage': {'material': 'petcoke_25mm'}})
@@ -83,7 +84,7 @@ def _model(material):
 def test_model_wall_plate_and_heat():
     from thermal.tank import _stick_geometry
     g, p = _model(None), _model('petcoke_25mm')
-    assert g.storage.mat.name == 'graphite' and g.storage.wall is None and g.wall is None
+    assert g.storage.mat.name == 'carbon_block' and g.storage.wall is None and g.wall is None
     assert p.storage.mat.name == 'petcoke_25mm' and p.storage.wall is not None
     assert p.wall['t_s'] >= BED.WALL_DEFAULTS['t_min'] and p.wall['p'] > 0
     # the bed needs more volume than the block for the same energy (lower bulk density); the plate stores heat
@@ -103,7 +104,8 @@ def test_batch_storage_key():
     from thermal import batch as B, optimize as O
     setup = B.case_setup(B.as_case(dict(scenario='NOAK', price=250.0, storage='petcoke_mix', cycle_hr=168)))
     assert setup['storage'] == 'petcoke_mix'
-    assert 'storage' not in B.case_setup(B.as_case(dict(scenario='NOAK', price=250.0, storage='graphite')))
+    for base in ('carbon_block', 'graphite'):      # the default medium (and its old name) is left out
+        assert 'storage' not in B.case_setup(B.as_case(dict(scenario='NOAK', price=250.0, storage=base)))
     opt = O.build_opt(B.case_inputs({}, 'NOAK', 250.0, 25e6, None, setup))
     assert O.storage_name(opt) == 'petcoke_mix'
     assert B._run_dir(opt, setup).endswith('_pcmix') and 'petcoke 25+2 mm' in B._setup_text(setup)

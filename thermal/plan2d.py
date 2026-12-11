@@ -700,7 +700,7 @@ def animate(out, path, fps=30, dpi=80, vmin=None, vmax=None, relative=False):
         ims.append(im)
         titles.append(ax.set_title('', fontsize=9))
     cax = fig.add_axes([0.88, 0.1, 0.025, 0.7])
-    fig.colorbar(ims[-1], cax=cax, label='T - cell mean [K]' if relative else 'graphite T [C]')
+    fig.colorbar(ims[-1], cax=cax, label='T - cell mean [K]' if relative else 'block T [C]')
     sup = fig.suptitle('', fontsize=10)
 
     def update(i):

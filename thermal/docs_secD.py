@@ -470,7 +470,7 @@ def _constants_table(doc):
         ['oxide k(T)', '2.8 + 1000 / T[K]  W/m-K', 'k_oxide, psi_oxide'],
         ['column graphite k(T)', f"table T[C]:k[W/m-K] = {kg}; held constant outside", 'k_graphite (Mersen 2020)'],
         ['Thermax k(T)', 'properties.thermax_tcx (section 7), exact Kirchhoff integral', 'k_thermax, phi_thermax'],
-        ['storage graphite rho, cp', 'properties.storage_rho / storage_cp (section 7) via the stick model',
+        ['storage carbon block rho, cp', 'properties.storage_rho / storage_cp (section 7) via the stick model',
          'm_graphite, E_th'],
         ['provisional heat-to-electricity ratio', '0.45 (cell_loss_sink eta_e; stick_from_run fallback)',
          'cell_loss_sink, stick_from_run'],
@@ -523,7 +523,7 @@ def _cost_table(doc, c, res, res2):
             r.append(f"{res2.cost['lines'][name]['cost'][1] / 1e6:.2f}")
         rows.append(r)
     tot = ['total (tank)', '', '', '', '', (f"{res.cost['total'][1] / 1e6:.2f}", {'bold': True})]
-    sg = ['storage graphite (separate)', 'm_graphite', _tri(k['storage_graphite_per_kg']), '$/kg',
+    sg = ['storage carbon block (separate)', 'm_graphite', _tri(k['storage_graphite_per_kg']), '$/kg',
           f"{res.hz.m_graphite / 1e3:,.0f} t", f"{res.cost['storage_graphite'][1] / 1e6:.2f}"]
     if res2 is not None:
         tot.append((f"{res2.cost['total'][1] / 1e6:.2f}", {'bold': True}))
@@ -547,7 +547,7 @@ def _summary_vals(res):
         ('sticks N_ps (= heaters N_h)', '-', f"{hz.N_ps}" if hz.N_ps else 'n/a (hot zone given)'),
         ('hot zone D_hot x H', 'm', f"{hz.D_hot:.1f} x {hz.H_block:.2f}"),
         ('fill (graphite / hot-zone volume)', '-', f"{hz.fill:.3f}"),
-        ('storage graphite', 't', f"{hz.m_graphite / 1e3:,.0f}"),
+        ('storage carbon block', 't', f"{hz.m_graphite / 1e3:,.0f}"),
         ('stored swing E_th', 'GWh_th', f"{E / 3.6e12:.2f}"),
         ('energy mismatch', '%', f"{hz.energy_mismatch * 100:+.1f}" if np.isfinite(hz.energy_mismatch) else 'n/a'),
         ('tank D x H (H_wd)', 'm', f"{g.D_tank:.1f} x {g.H_tank:.1f} ({g.H_wd:.2f})"),
@@ -593,7 +593,7 @@ def sec_tank(doc, ctx):
 
     doc.h1('5. Tank and plant')
     doc.p("thermal/tank.py scales the per-stick results of the cell model up to a whole plant. The plant has one "
-          "hot zone: a single continuous block of graphite holding the stick cavities and heater cavities, in one "
+          "hot zone: a single continuous carbon block holding the stick cavities and heater cavities, in one "
           "of four layout patterns (section 5.1). Every stick is surrounded by heaters, so there are heaters all "
           "around the edge of the hot zone.")
     doc.p("The hot zone sits inside a gas-tight steel tank of the API 650 type (API 650 is the standard for "
@@ -653,7 +653,7 @@ def sec_tank(doc, ctx):
     ])
     from . import layout as LY
     doc.p("Layout (thermal/layout.py, tank.layout; optimizer input layout.pattern). Sticks and heaters share one "
-          "graphite block, in one of four patterns. Every stick must be fully surrounded by heaters, including "
+          "carbon block, in one of four patterns. Every stick must be fully surrounded by heaters, including "
           "the sticks at the edge, so there are extra heaters around the perimeter. In general, then, the number "
           "of heaters N_h is not the same as the number of sticks N_ps. In the table, 'bulk' means far from the "
           "edge, and d is the center-to-center spacing between a stick and a neighboring heater:")
@@ -704,7 +704,7 @@ def sec_tank(doc, ctx):
           "cavity the search picks changes the counts, it repeats the search once. The equipment hung "
           "from the deck (sticks, heaters, liners, shades, drives) weighs foundation.hung_kg_per_pair x "
           "(N_ps + N_h) / 2. It loads the foundation (section 5.6) but not the columns (section 5.2).")
-    doc.p("Graphite walls between cavities (tank.cavity_webs -> layout.webs). The thinnest wall must be at least "
+    doc.p("Carbon block walls between cavities (tank.cavity_webs -> layout.webs). The thinnest wall must be at least "
           "geometry.min_wall (an optimizer constraint). Both cavities are squares (Nate 2026-12-01: heater "
           "cavities are square too, aligned with the stick cavities). Their sides are S = pi r_in / 2 for the "
           "stick and S_h = pi r_hc / 2 for the heater, so each square has the same perimeter as the round cavity "
@@ -755,7 +755,7 @@ def sec_tank(doc, ctx):
                  'pulling a stick out (default: stick length L_ps plus t_top); H_deck: deck structure; r_i, r_o: '
                  'inner and outer radius of the side Thermax; A_hot: hot-zone plan area; rho_thx: Thermax density; '
                  'lengths in m.')
-    doc.p("p_bear is the load per m2 on the column grid: the storage graphite plus the roof Thermax resting on it. "
+    doc.p("p_bear is the load per m2 on the column grid: the storage carbon block plus the roof Thermax resting on it. "
           "Sticks, liners and heaters hang from the deck, so they don't load the columns. The shade vanes (~1 % of "
           "the block mass) are neglected. We assume the bottom Thermax carries no load. The model warns if H_tank "
           "is outside 10-30 m or D_tank outside 15-80 m (the usual API 650 range), or if p_bear > 225 kPa (a "
@@ -1062,7 +1062,7 @@ def sec_tank(doc, ctx):
           "and the fins) and the equipment hung from the deck:")
     doc.eq(r'p_{found} = g\,\frac{m_g + m_{hung} + m_{thx} + m_{col,g} + m_{ox} + m_{steel} + m_{deck}}{A_{tank}} '
            r'+ g\,m^{\prime\prime}_{floor}',
-           where='p_found: average pressure on the soil; m_g: storage graphite; m_hung = '
+           where='p_found: average pressure on the soil; m_g: storage carbon block; m_hung = '
                  f"foundation.hung_kg_per_pair ({fdn['hung_kg_per_pair']:g} kg) x (N_ps + N_h) / 2; m_thx: all "
                  "Thermax; m_col,g, m_ox: column graphite and oxide; m_steel = shell + bottom + roof; m_deck: deck "
                  "trusses, at its central value.")
@@ -1131,7 +1131,7 @@ def sec_tank(doc, ctx):
           "(low quantity x low rate, and so on), so the low-high band is wider than if only the rate varied. All "
           "rates are placeholders. The lines fall into four groups: containment (shell, bottom, roof, deck, gas "
           "tightness), insulation (the three Thermax lines), supports (column graphite, oxide, bearing plates, tie "
-          "grid), and floor and foundation (floor, slab, cellular glass, mat, fans). Storage graphite is reported "
+          "grid), and floor and foundation (floor, slab, cellular glass, mat, fans). The storage carbon block is reported "
           "separately, as a pass-through cost.")
     doc.p(f"Steel parameters: t_shell {c['costs']['t_shell']:g} m (average), t_bottom {c['costs']['t_bottom']:g} m "
           f"+ {c['costs']['bottom_annular_frac'] * 100:.0f} % for the annular ring (the thicker outer ring of the "
@@ -1177,7 +1177,7 @@ def sec_tank(doc, ctx):
         "Energy losses: side + edge at the mid temperature during the charge; loss_fn(T_max) during the hold; "
         "all of them standing loss, not in the RTE (section 9.4). The loss_peak fan power P_fan while charging "
         "and discharging is a parasitic load in the RTE, during the hold part of the standing loss.",
-        "Capex: total tank cost plus storage graphite, central values.",
+        "Capex: total tank cost plus the storage carbon block, central values.",
     ])
     doc.p("Worked reference case: tank_system_reference with the input file tank block, at the v3 design point (D_hot "
           "35.4 m, H 10 m, 10,490 t graphite, 3.0 GWh_th). For the cycle average the hot face sweeps uniformly from "

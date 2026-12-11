@@ -31,7 +31,8 @@ emissivity_tables:
       - [[1.24, 20.0], 0.015, 0.02, 0.02] # above bandgap
 
 powerstick:
-  cooling_temp: 323        # K  stick coolant
+  cooling_temp: 298.15     # K  stick coolant (25 C); the cells sit at it
+  bare_temp_rise: 25       # K  bare stick areas + bottom cap run this much above the coolant
   f_bare: 0.05             # bare fraction of the stick face
   f_active: 0.9            # active fraction of the cell-covered face
   liner_thickness: 0.005   # m  liner wall (also the liner-bottom plate)
@@ -97,7 +98,11 @@ tank:
     fin_t: 0.010            # m
     fin_pitch: 0.14         # m
     channel_clearance: 0.05 # m  channel height = fin_h + this
-    v_air: 10.0             # m/s single pass across the tank
+    v_air: 10.0             # m/s single pass across the tank; used only with v_air_auto: false
+    v_air_auto: true        # size the air speed per design: the lowest in [v_air_min, v_air_max] that keeps the
+                            #   floor max and column spot at T_limit_design on the design day (fan power ~ v^3)
+    v_air_min: 1.0          # m/s
+    v_air_max: 20.0         # m/s
     K_minor: 3.0
     eta_fan: 0.6
     T_limit_normal: 93.0    # C  API 650 base

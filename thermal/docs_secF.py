@@ -444,7 +444,7 @@ def sec_graphite_emissivity(doc, ctx, T_lo, T_hi):
         print(f"[docs_secF] graphite figure: {type(e).__name__}: {e}")
     doc.review("The data are near-normal (measured close to perpendicular to the surface) and are used as "
                "hemispherical (all directions), treating the rough sandblasted surface as diffuse. Sandblasted IG210 is "
-               "on the high side for bare graphite, and the block graphite is a different grade (FOAK and NOAK price "
+               "on the high side for bare graphite, and the carbon block is a different grade (FOAK and NOAK price "
                "baked anode-type carbon for storage). A smoother or different surface would have a lower emissivity.")
     return [['properties', 'IG210 spectral data', f"{lam[0]:g}-{lam[-1]:g} um, linear interpolation, ends held",
              ref('properties.py', 'def eps_graphite_IG210')],

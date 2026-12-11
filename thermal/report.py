@@ -12,6 +12,7 @@ import io
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 
@@ -74,7 +75,7 @@ DESC = {
                                              'column_graphite_per_kg)'),
     'costs.heater_fixed': ('$', 1, 'heater, fixed per heater (machining, terminals, assembly, install)'),
     'costs.heater_graphite_per_kg': ('$/kg', 1, 'heater element graphite (None = iso_graphite_per_kg)'),
-    'tank_costs.storage_graphite_per_kg': ('$/kg', 1, 'storage block graphite (pass-through line)'),
+    'tank_costs.storage_graphite_per_kg': ('$/kg', 1, 'storage carbon block (pass-through line)'),
     'tank_costs.steel_per_t': ('$/t', 1, 'tank shell, bottom, roof steel, field-erected'),
     'tank_costs.deck_per_t': ('$/t', 1, 'deck trusses'),
     'tank_costs.structural_steel_per_kg': ('$/kg', 1, 'bearing plates, fabricated'),
@@ -133,7 +134,7 @@ DESC = {
     'geometry.min_lower_zone': ('m', 1, 'block always this much taller than the stick (lower zone)'),
     'geometry.T_cap_C': ('C', 1, 'max block temperature'),
     'geometry.T_min_floor_C': ('C', 1, 'lowest allowed T_min (constraint)'),
-    'geometry.min_wall': ('m', 1, 'min graphite wall between neighboring cavities (constraint)'),
+    'geometry.min_wall': ('m', 1, 'min carbon block wall between neighboring cavities (constraint)'),
     'geometry.swing_min': ('C', 1, 'min block temperature swing (constraint)'),
     'geometry.swing_max': ('C', 1, 'max block temperature swing (constraint)'),
     'limits.D_tank_max': ('m', 1, 'max tank diameter (constraint)'),
@@ -170,9 +171,9 @@ SET_BY_OPTIMIZER = {
 }
 
 ASSUMPTIONS = [
-    "Each stick and each heater is analyzed as an annulus of graphite with an adiabatic outer radius "
-    "(a stick's share of the graphite; each heater charges N_ps / N_h of it); in the plant they sit in one "
-    "continuous graphite matrix in the run's layout pattern (checkerboard, hex6, honeycomb or hex3: "
+    "Each stick and each heater is analyzed as an annulus of carbon block with an adiabatic outer radius "
+    "(a stick's share of the block; each heater charges N_ps / N_h of it); in the plant they sit in one "
+    "continuous carbon block in the run's layout pattern (checkerboard, hex6, honeycomb or hex3: "
     "thermal/layout.py), every stick fully surrounded by heaters, with only the symmetric stick counts below "
     "20 (layout figure). All cells are assumed to run in step.",
     "Block sizing (shade-open): T_max is a design variable; T_min is the volume-average block temperature at "
@@ -515,13 +516,56 @@ def _variables(doc, b, opt):
          if h.get('element') else []))
 
 
+STORAGE_NAME = {'carbon_block': 'carbon block', 'iso_graphite': 'iso graphite block', 'petcoke_25mm': 'petcoke bed, 25 mm',
+                'petcoke_mix': 'petcoke bed, 25 + 2 mm'}
+DEPOSITION_NAME = {'all': 'full deposition', 'bare': 'clean cells', 'none': 'no deposition'}
+
+
+def case_text(opt, case_name=None):
+    """The run's case in one line: plant, objective, cycle, storage medium, deposition, and from the batch case
+    name its fixed design variables and tag ('NOAK 25 MW, $25/MWh, 168 h cycle = 50 h charge + 68 h hold + 50 h
+    discharge, carbon block, full deposition')."""
+    from . import optimize as O
+    m = O.objective_mode(opt)
+    eco = opt.get('economics') or {}
+    obj = (f"RTE target {O.rte_floor(opt) * 100:g}%" if m == 'min_capex' else 'maximum RTE' if m == 'max_rte'
+           else f"${float(eco.get('elec_price', 0)):g}/MWh")
+    cap = (opt.get('objective') or {}).get('standing_max')
+    if cap and m != 'lifetime_cost':
+        obj += f" (standing loss <= {float(cap):g}%/day)"
+    parts = [f"{str(O.scenario_name(opt) or '').upper()} {float(opt['P_rated']) / 1e6:g} MW".strip(), obj]
+    cpy = eco.get('cycles_per_year')
+    ch, dis = float(opt.get('charge_hr') or 0), float(opt.get('duration_hr') or 0)
+    if cpy:
+        cyc = 8760.0 / float(cpy)
+        parts.append(f"{cyc:.0f} h cycle = {ch:g} h charge + {max(cyc - ch - dis, 0):.0f} h hold + {dis:g} h discharge")
+    try:
+        st = O.storage_name(opt)
+    except ValueError:
+        st = 'carbon_block'
+    parts.append(STORAGE_NAME.get(st, st))
+    dep = O.deposition_surfaces(opt)
+    parts.append(DEPOSITION_NAME.get(dep, dep))
+    n = case_name or ''
+    mf = re.search(r'\bflux [\d.]+ W/cm2', n)
+    if mf:
+        parts.append(mf.group(0))
+    cc = ((opt.get('overrides') or {}).get('costs') or {}).get('cell_per_cm2')
+    if cc is not None:
+        parts.append(f"cells ${float(cc):g}/cm2")
+    mt = re.search(r'\[([^\]]+)\]', n)
+    if mt:
+        parts.append(f"tag {mt.group(1)}")
+    return ', '.join(parts)
+
+
 def _storage_text(b):
     """The storage medium, and for a petcoke bed its iso-graphite cavity-wall plates (thermal/bed.py)."""
-    name = b.get('storage_material') or 'graphite'
-    if name == 'graphite':
-        return 'graphite block'
+    from .properties import storage_material, storage_key, BASE_STORAGE
+    name = storage_key(b.get('storage_material'))     # runs before 2026-12-11 logged the carbon block as 'graphite'
+    if name == BASE_STORAGE:
+        return 'carbon block'
     from .bed import MATERIALS
-    from .properties import storage_material
     m = MATERIALS.get(name, {})
     txt = (f"{m.get('label', name)}: solid fraction {m.get('fill', float('nan')):.2f}, bulk "
            f"{float(storage_material(name).rho(2000.0)):.0f} kg/m3, {b.get('m_storage_t', float('nan')):,.0f} t")
@@ -546,7 +590,7 @@ def _design(doc, b):
         ('Layout', _layout_text(b)),
         ('Stick-heater spacing', f"{b['pitch']:.3f} m"),
         ('Storage medium', _storage_text(b)),
-        (('Bed between cavity walls' if b.get('wall') else 'Graphite walls'),
+        (('Bed between cavity walls' if b.get('wall') else 'Block walls'),
          ', '.join(f"{k} {v * 1e3:.0f} mm" for k, v in b['webs'].items())),
         ('Sticks / heaters', f"{b['N_ps']} / {b.get('N_h', b['N_ps'])}"),
         ('Hot zone diameter', f"{b['D_hot']:.1f} m"),
@@ -608,7 +652,11 @@ def _design(doc, b):
 
 
 def _interval(yr):
-    """'interval 15.1 yr', or 'no deposit' for an infinite interval."""
+    """'interval 15.1 yr', or 'no deposit' for an infinite interval (also 'inf' / 'Infinity' text from JSON)."""
+    try:
+        yr = float(yr)
+    except (TypeError, ValueError):
+        yr = None
     return f"interval {yr:.1f} yr" if yr is not None and np.isfinite(yr) else 'no deposit there'
 
 
@@ -748,7 +796,7 @@ def _heaters(doc, b, ctx, out_dir):
     doc.h2('Heater')
     rows = [
         ('Heaters', f"{N} for {b['N_ps']} sticks ({b.get('layout', 'checkerboard')} layout; each heater charges "
-                    f"{b.get('heater_cell_graphite_ratio', 1.0):.2f} of a stick cell's graphite)"),
+                    f"{b.get('heater_cell_graphite_ratio', 1.0):.2f} of a stick cell's block)"),
         ('Power each (sized for charge_hr)', f"{hs.get('P_heater', np.nan) / 1e3:,.0f} kW; charge {b['t_charge_hr']:.1f} h"),
         ('Cavity', f"{_hcav(b)} (perimeter-equivalent radius / element radius {b['heater_area_ratio']:.2f})"
                    + (f"; minimum heater-wall gap {hs['min_gap'] * 1e3:.0f} mm" if hs.get('min_gap') else '')
@@ -968,7 +1016,7 @@ def _voltage_study(doc, vs, opt):
              "flux, T_max, insulation) fixed. The voltage sets the heater current I = P / V and the tube element: at a "
              "given power its diameter goes as 1 / V and its graphite as 1 / V^2, and a thinner element radiates from "
              "less area, so it runs hotter and the heater search may need more power or a bigger cavity. The heater "
-             "search, graphite walls, leads (from the run's lead table at the new current), RTE and every capex line "
+             "search, block walls, leads (from the run's lead table at the new current), RTE and every capex line "
              "are redone; each case's leads are also optimized in full. The minimum heater-wall gap is the arcing "
              "clearance of the voltage (geometry.heater_arc_V_per_in) when geometry.heater_min_gap is None. Not "
              "modeled: element life at its temperature limit, insulation of the leads and terminals at higher DC "
@@ -995,7 +1043,7 @@ def _voltage_study(doc, vs, opt):
         ('heater power / charge time', lambda r, c: f"{r['heater']['P_heater'] / 1e3:.0f} kW / {r['t_charge_hr']:.1f} h"),
         ('heater peak temperature', lambda r, c: f"{r['heater']['T_heater_max'] - C2K:.0f} C"),
         ('min heater-wall gap / cavity', lambda r, c: f"{r['heater']['min_gap'] * 1e3:.0f} mm / " + _hcav(r)),
-        ('min graphite wall between cavities', lambda r, c: f"{r['min_wall'] * 1e3:.0f} mm"),
+        ('min block wall between cavities', lambda r, c: f"{r['min_wall'] * 1e3:.0f} mm"),
         ('element tube OD x wall', lambda r, c: f"{el(r)['D'] * 1e3:.0f} x {el(r)['t'] * 1e3:.1f} mm"),
         ('element R / current', lambda r, c: f"{el(r)['R'] * 1e3:.1f} mOhm / {el(r)['I'] / 1e3:.2f} kA"),
         ('element graphite / heater cost', lambda r, c: f"{r['m_heater_kg']:.0f} kg / ${r['heater_cost_each']:,.0f}"),
@@ -1124,8 +1172,8 @@ def _plan2d(doc, p2, out_dir, opt):
     from . import plan2d as P2
     i = p2['info']
     cap = float((opt.get('geometry') or {}).get('T_cap_C', 2500.0))
-    doc.para(f"The 1-D model treats each cell's graphite as a ring around a round cavity, so it cannot show how "
-             f"evenly the graphite between the square cavities heats and cools, or whether their orientation "
+    doc.para(f"The 1-D model treats each cell's carbon block as a ring around a round cavity, so it cannot show how "
+             f"evenly the block between the square cavities heats and cools, or whether their orientation "
              f"matters. This section solves transient conduction across one repeating cell of the "
              f"{i['pattern']} lattice (periodic: a cell deep inside the plant; square stick cavities "
              f"{i['S_cav'] * 1e3:.0f} mm and heater cavities {i['S_hcav'] * 1e3:.0f} mm, turned together), averaged "
@@ -1146,12 +1194,12 @@ def _plan2d(doc, p2, out_dir, opt):
                      f"{mt['dT_discharge_mean']:.0f}", f"{mt['dT_max']:.0f}", f"{mt['T_peak']:.0f}",
                      f"{mt['stick_wall_min_end']:.0f} ({mt['stick_wall_spread_end']:.0f})"])
     doc.table(['cavities', 'thinnest wall [mm]', 'spread end of charge [K]', 'spread through discharge [K]',
-               'largest spread [K]', 'hottest graphite [C]', 'stick wall end of discharge, min (spread) [C]'], rows,
+               'largest spread [K]', 'hottest block [C]', 'stick wall end of discharge, min (spread) [C]'], rows,
               widths=[1.1, 0.8, 0.9, 1.0, 0.8, 0.9, 1.4], size=8)
     c0 = list(p2['cases'].values())[0]['metrics']
     peak = max(c['metrics']['T_peak'] for c in p2['cases'].values())
     doc.bullets([
-        f"The hottest graphite is at the heater cavity wall at the end of charge: {peak:.0f} C, "
+        f"The block is hottest at the heater cavity wall at the end of charge: {peak:.0f} C, "
         f"{peak - (i['T_start_C']):.0f} K above the block average at full charge ({i['T_start_C']:.0f} C). The "
         f"optimizer limits the block average (T_max <= {cap:.0f} C), not this local peak. The heater element "
         f"temperature that delivers the heat to these walls peaks at {c0['T_heater_implied_max']:.0f} C (1-D "
@@ -1160,10 +1208,10 @@ def _plan2d(doc, p2, out_dir, opt):
         f"{c0['one_d_wall_end']:.0f} C; the 2-D cell's average {c0['mean_end_discharge']:.0f} C, its stick-cavity "
         f"wall at least {c0['stick_wall_min_end']:.0f} C.",
         f"Mean view factor from the cavity walls to the shade octagon {c0['F_stick_mean']:.2f}, to the heater "
-        f"element {c0['F_heater_mean']:.2f}. The lattice holds {c0['graphite_per_stick_m2']:.2f} m2 of graphite per "
+        f"element {c0['F_heater_mean']:.2f}. The lattice holds {c0['graphite_per_stick_m2']:.2f} m2 of block per "
         f"stick (plan), the 1-D cell {c0['one_d_graphite_per_stick_m2']:.2f} m2 (staircase cavities on the grid; "
         f"heat scaled x {c0['heat_scale_stick']:.3f} stick, x {c0['heat_scale_heater']:.3f} heater: the 1-D heater "
-        "cell has N_ps / N_h of a stick cell's graphite, the bulk lattice one) so the 2-D average follows the "
+        "cell has N_ps / N_h of a stick cell's block, the bulk lattice one) so the 2-D average follows the "
         "1-D swing.",
     ] + ([f"Animation of the cycle: {os.path.basename(p2['animation'])} in the run folder."] if p2.get('animation') else [])
       + [n for c in p2['cases'].values() for n in c['metrics']['notes']])
@@ -1172,7 +1220,7 @@ def _plan2d(doc, p2, out_dir, opt):
                "(last cycle), for each cavity orientation; shared color scale per column. Solid squares: stick "
                "cavities with the shade-vane octagon; dashed: heater cavities with the element.", 'Plan view')
     doc.figure(_png(P2.plot_series(p2), out_dir, 'plan2d_series'),
-               "Over the last cycle: graphite average with its min-max band and the stick-cavity wall minimum "
+               "Over the last cycle: block average with its min-max band and the stick-cavity wall minimum "
                "(left; dotted / dash-dot: the 1-D cell's block average and cavity wall), and the spreads "
                "max - min (right).", 'Plan view over the cycle')
 
@@ -1184,9 +1232,9 @@ def _plant2d(doc, p, out_dir):
     cal = mt['calibration']
     doc.para(f"The 1-D cells are adiabatic, so every stick and heater in them behaves the same. This section solves "
              f"transient conduction across the whole plant in plan: all {i['N_ps']} sticks and {i['N_h']} heaters of "
-             f"the {i['pattern']} layout (cavities at {i['rot']:g} deg), graphite filling the convex outline of their "
+             f"the {i['pattern']} layout (cavities at {i['rot']:g} deg), the carbon block filling the convex outline of their "
              f"lattice cells ({mt['graphite_m2']:.1f} m2 in plan, an octagon for a small checkerboard; the 1-D stick "
-             f"cells hold {mt['graphite_1d_m2']:.1f} m2, the rest is passive graphite around the perimeter heaters), "
+             f"cells hold {mt['graphite_1d_m2']:.1f} m2, the rest is passive block around the perimeter heaters), "
              f"Thermax in the rest of the hot-zone circle and in the side wall out to "
              f"r = {i['R_o']:.2f} m (k(T), {i['rho_ins']:g} kg/m3, cp {i['cp_ins']:g} J/kgK), and the shell to "
              f"{i['T_amb']:g} C. Averaged over the block height; the roof and floor losses act at each cell's own "
@@ -1196,7 +1244,7 @@ def _plant2d(doc, p, out_dir):
              f"surface temperatures, i.e. the uniform wall that sends the shade octagon (taken at one temperature, "
              f"like the liner) the same radiation as the actual distribution around the perimeter; each wall face "
              f"then gives up heat in proportion to its view of the octagon and its own T^4. Each heater runs at the cycle's heater power ({i['P_heater_kW']:,.0f} kW, "
-             f"within the element's temperature limit) until the graphite nearest to it reaches "
+             f"within the element's temperature limit) until the block nearest to it reaches "
              f"{i['T_target_C']:.0f} C (the 1-D charge's end), so the charge time is an output. Cell size "
              f"{mt['dx'] * 1e3:.0f} mm, {i['dt']:g} s steps, {i['n_cycles']} cycles (the last shown; drift over it "
              f"{mt['cycle_drift']:+.1f} K).")
@@ -1218,7 +1266,7 @@ def _plant2d(doc, p, out_dir):
         f"{np.nanmax(st['dT_perim_max']):.0f} K during the discharge ({np.nanmax(st['dT_perim_end']):.0f} K at the end).",
         f"Heaters: {he['E_kWh'].min():,.0f} - {he['E_kWh'].max():,.0f} kWh per charge, on for {he['t_on_h'].min():.1f} - "
         f"{he['t_on_h'].max():.1f} h; the plant charge takes {mt['t_charge_h']:.1f} h (1-D heater cell "
-        f"{mt['t_charge_1d_h']:.1f} h: it holds N_ps / N_h of a stick cell's graphite, while a heater in the bulk "
+        f"{mt['t_charge_1d_h']:.1f} h: it holds N_ps / N_h of a stick cell's block, while a heater in the bulk "
         f"serves a whole stick's). Hottest element {np.nanmax(he['T_el_max_C']):.0f} C.",
         f"Losses per cycle: side wall {mt['E_side_MWh']:.2f} MWh (mean {mt['Q_side_mean_kW']:.0f} kW; shell face "
         f"{mt['T_ins_out_mean']:.0f} C), roof + floor {mt['E_roof_floor_MWh']:.2f} MWh. Graphite {mt['T_low']:.0f} - "
@@ -1235,7 +1283,7 @@ def _plant2d(doc, p, out_dir):
               widths=[0.5, 0.8, 1.0, 0.8, 1.1, 0.9, 0.9, 0.9], size=8)
     o = np.argsort(he['r'])
     doc.table(['heater', 'from center [m]', 'energy per charge [kWh]', 'hours on', 'last off [h into charge]',
-               'element max [C]', 'graphite around it at the end [C]'],
+               'element max [C]', 'block around it at the end [C]'],
               [[f"H{j + 1}", f"{he['r'][j]:.2f}", f"{he['E_kWh'][j]:,.0f}", f"{he['t_on_h'][j]:.1f}",
                 f"{he['t_off_h'][j]:.1f}", f"{he['T_el_max_C'][j]:.0f}", f"{he['T_region_end_C'][j]:.0f}"] for j in o],
               widths=[0.6, 0.9, 1.1, 0.8, 1.2, 1.0, 1.3], size=8)
@@ -1775,7 +1823,7 @@ def _matched(doc, b, m, opt):
              f"optimum of {m['source_run']} ({_src_label(m)}) with the {sc} cost and performance assumptions "
              f"(costs, cell efficiency, inverter efficiency, parasitic loads) at {opt['P_rated'] / 1e6:g} MW. Kept "
              f"from the source: stick and liner size, stick length, stick cavity (liner + shade), block height, flux "
-             f"target, shade thickness, block T_max and T_min, graphite per stick (so the stick-heater spacing), the "
+             f"target, shade thickness, block T_max and T_min, block per stick (so the stick-heater spacing), the "
              f"heater power and cavity size, and the layout pattern; "
              + (f"the heater element too, at the source's {ph.get('source_voltage', float('nan')):g} V supply. "
                 if ph.get('voltage_from', 'case') == 'source' or ph.get('voltage') == ph.get('source_voltage') else
@@ -1817,7 +1865,7 @@ def _matched(doc, b, m, opt):
         ('1-D analysis cell outer radius', [f"{r.get('r_out', np.nan):.3f} m" for r in recs]),
         ('Heater cavity', [_hcav(r) if (r.get('heater_cavity_side') or r.get('heater_cavity_D')) else '-' for r in recs]),
         ('Stick-heater spacing', [g(r, 'pitch', 1, '.3f', ' m') for r in recs]),
-        ('Thinnest graphite wall', [g(r, 'min_wall', 1e3, '.0f', ' mm') for r in recs]),
+        ('Thinnest block wall', [g(r, 'min_wall', 1e3, '.0f', ' mm') for r in recs]),
         ('Heater', [hp(r) for r in recs]),
         ('Charge time', [g(r, 't_charge_hr', 1, '.1f', ' h') for r in recs]),
         ('Insulation side / top / bottom stack', [f"{r['design']['t_side']:.2f} / {r['design']['t_top']:.2f} / "
@@ -1912,6 +1960,7 @@ def write_report(out_dir, ctx):
     doc.title(f"Tinless system optimizer: run {name}",
               f"Report generated {now}. Model YAML {ctx.get('yaml_path', '')}; notebook {ctx.get('notebook', '')}; "
               f"code {_git()}.")
+    doc.para(case_text(opt, run.get('BATCH_CASE')), bold_prefix='Case: ')
     sec = iter(range(1, 20))
     if best:
         doc.h1('Key results')
@@ -1931,7 +1980,8 @@ def write_report(out_dir, ctx):
         doc.para("Matched case: the design, sizing, heater and layout are pinned to the source optimum (previous "
                  "section); the optimizer searched only " + (', '.join((opt['pinned'].get('free_vars') or [])) or 'nothing')
                  + ". The rest of this section describes the model as for an optimization run.", color=WARN)
-    doc.para(f"A {opt['P_rated'] / 1e6:g} MW, {opt['duration_hr']:.0f} h thermal battery: a graphite block heated by "
+    doc.para(f"A {opt['P_rated'] / 1e6:g} MW, {opt['duration_hr']:.0f} h thermal battery: a "
+             f"{STORAGE_NAME.get(O.storage_name(opt), 'carbon block').split(',')[0]} heated by "
              f"resistive heaters and discharged through thermophotovoltaic powersticks behind rotating RGF "
              f"shades, in an insulated steel tank. "
              + (f"The optimizer picks the design with the lowest capex + O&M opex (installed cost + cell replacements "

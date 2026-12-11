@@ -606,7 +606,7 @@ def summary(out):
     ctr, edge = r_s <= r_s.min() + 1e-6, r_s >= r_s.max() - 1e-6
     rel = st['E_elec_kWh'] / st['E_elec_1d_kWh'] if np.isfinite(st['E_elec_1d_kWh']) else st['E_elec_kWh'] * np.nan
     L = [f"2-D whole plant ({i['pattern']}, {i['N_ps']} sticks + {i['N_h']} heaters, cavities at {i['rot']:g} deg, "
-         f"graphite {mt['graphite_m2']:.1f} m2 in plan (1-D stick cells {mt['graphite_1d_m2']:.1f} m2), Thermax out to "
+         f"carbon block {mt['graphite_m2']:.1f} m2 in plan (1-D stick cells {mt['graphite_1d_m2']:.1f} m2), Thermax out to "
          f"r {i['R_o']:.2f} m; {mt['n_cells']:,} cells of {mt['dx'] * 1e3:.0f} mm, dt {i['dt']:g} s, {i['n_cycles']} cycles, "
          f"{out['seconds'] / 60:.1f} min)",
          f"  sticks: DC per discharge {st['E_elec_kWh'].min():,.0f}-{st['E_elec_kWh'].max():,.0f} kWh (1-D cell "
@@ -707,7 +707,7 @@ def plot_series(out):
     ax2.scatter(he['r'], he['E_kWh'], c='#d43c2c', marker='^', s=22, label='heaters: energy per charge [kWh]')
     labels = [('discharge [h]', 'stick DC power [kW]'), ('discharge [h]', 'cell flux [W/cm2]'),
               ('discharge [h]', 'emitter: cavity wall surface, radiative mean [C]'), ('charge [h]', 'heater power [kW]'),
-              ('charge [h]', 'graphite around the heater (mean) [C]'), ('distance from the plant center [m]', 'kWh')]
+              ('charge [h]', 'block around the heater (mean) [C]'), ('distance from the plant center [m]', 'kWh')]
     for ax, (xl, yl) in zip(axes.flat, labels):
         ax.set_xlabel(xl, fontsize=8); ax.set_ylabel(yl, fontsize=8); ax.tick_params(labelsize=7); ax.grid(alpha=.3)
     axes[0, 1].axhline(out['metrics']['flux_target'], color='k', ls=':', lw=.8)

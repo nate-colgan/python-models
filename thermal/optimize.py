@@ -81,7 +81,7 @@ from .build import build_tinless, build_heater
 from .heater import heater_max_power, element as heater_element, element_mass, describe as describe_heater
 from .sizing import run_discharge, shade_open_resize, FluxUnreachable
 from .cells import CellDesignOutOfRange
-from .properties import storage_rho, storage_cp
+from .properties import storage_rho, storage_cp, BASE_STORAGE
 from . import tank as tk
 
 C2K = 273.15
@@ -135,7 +135,8 @@ OPT_DEFAULTS = {
     # case overrides: applied after the cost scenario (so they win over it), e.g. {'costs': {'cell_per_cm2': 0.5}}
     'overrides': {},
     # Storage medium (not in the defaults, read with .get, so earlier runs' inputs stay the same):
-    #   opt['storage'] = {'material': 'graphite' (default, the solid block) | 'petcoke_25mm' | 'petcoke_mix'}
+    #   opt['storage'] = {'material': 'carbon_block' (default, the solid block; old name 'graphite') | 'petcoke_25mm' |
+    #   'petcoke_mix' | 'iso_graphite'}
     #   (thermal/bed.py; usually a batch case's overrides). A petcoke bed is priced at opt['costs']
     #   ['petcoke_per_kg'] (default bed.PRICE_PER_KG, $0.25/kg, every scenario) and gets iso-graphite cavity-wall
     #   plates sized per design (bed.wall_design; costed at the iso graphite price, as the columns and heaters).
@@ -222,7 +223,7 @@ OPT_DEFAULTS = {
                                   #   liner bottom + RGF pad and radiation through the lower zone are always modeled
         'T_cap_C': 2500.0,        # C block T_max cap (heater max 2600 C)
         'T_min_floor_C': 1400.0,  # C lowest allowed T_min (constraint; T_min is a sizing output)
-        'min_wall': 0.30,         # m min graphite wall between neighboring cavities (constraint);
+        'min_wall': 0.30,         # m min carbon block wall between neighboring cavities (constraint);
                                   #   stick cavities turned 45 deg to the checkerboard grid
         'swing_min': 200.0, 'swing_max': 1000.0,   # C allowed swing (constraint)
     },
@@ -470,7 +471,7 @@ def apply_tank_costs(cfg_tank, opt):
     if storage_name(opt) == 'iso_graphite':          # iso graphite block: the iso graphite (column) price
         over['storage_graphite_per_kg'] = over.get('column_graphite_per_kg') or _central(
             c.get('column_graphite_per_kg', tk.TANK_DEFAULTS['costs']['column_graphite_per_kg']))
-    elif storage_name(opt) != 'graphite':            # petcoke bed: its price on the storage-medium line
+    elif storage_name(opt) != BASE_STORAGE:          # petcoke bed: its price on the storage-medium line
         over['storage_graphite_per_kg'] = petcoke_price(opt)
     for k, v in over.items():
         if v is None:
@@ -485,9 +486,10 @@ def apply_tank_costs(cfg_tank, opt):
 
 
 def storage_name(opt):
-    """The run's storage medium: opt['storage']['material'] (default 'graphite', the solid block)."""
-    from .properties import STORAGE_MATERIALS
-    name = str(((opt or {}).get('storage') or {}).get('material') or 'graphite').lower()
+    """The run's storage medium: opt['storage']['material'] (default 'carbon_block', the solid block; the old name
+    'graphite' is accepted)."""
+    from .properties import STORAGE_MATERIALS, storage_key
+    name = storage_key(((opt or {}).get('storage') or {}).get('material'))
     if name not in STORAGE_MATERIALS:
         raise ValueError(f"storage.material must be one of {STORAGE_MATERIALS}, not {name!r}")
     return name
@@ -504,7 +506,7 @@ def with_walls(st, m, r_cav, counts, cfg):
     """A particulate bed's cavity-wall plates for the plant (thermal/bed.py wall_design): Janssen pressure with
     the real wall perimeter (stick cavities + N_h / N_ps heater cavities per stick), plate thicknesses for the
     stick and heater cavity sides, then the stick inputs with the plates' plan areas (layout spacing, bed
-    volume, plate mass). -> (StickInputs, wall dict or None for the graphite block)."""
+    volume, plate mass). -> (StickInputs, wall dict or None for the carbon block)."""
     mat = m.storage.mat
     if not mat.bulk:
         return st, None
@@ -640,7 +642,7 @@ def design_cfg(base_cfg, d, opt):
         raise KeyError("YAML heater.max_power_per_m is missing: run the YAML cell of tinless system model.ipynb")
     cfg['heater'].pop('max_power', None)
     s['avg_flux'], s['duration_hr'] = d['avg_flux'], opt['duration_hr']
-    if storage_name(opt) != 'graphite':                  # storage medium (default: the YAML's, the graphite block)
+    if storage_name(opt) != BASE_STORAGE:                # storage medium (default: the YAML's, the carbon block)
         s['material'] = storage_name(opt)
     g = opt['geometry']
     T_lo = d.get('T_min_guess_C', d['T_max_C'] - opt['sizing']['swing_guess'])   # sizing start
@@ -1294,7 +1296,7 @@ def evaluate_design(d, base_cfg, opt):
         ic_kW = max(P_chg_ac, P_ac_peak) / 1e3                  # grid connection: the larger of charge and output
         lines = {
             'tank (containment, insulation, supports, foundation)': tank.cost['total'][1],
-            ('storage petcoke' if wall else 'storage graphite'): tank.cost['storage_graphite'][1],
+            ('storage petcoke' if wall else 'storage carbon block'): tank.cost['storage_graphite'][1],
             'powersticks': N * stick_cost,
             'liners (grafoil walls, CFC floor)': N * ls['liner'],
             'shades (RGF vanes, axles, drives)': N * ls['shade'],
@@ -1789,7 +1791,11 @@ DETAILED = {'dz': 1 / 3, 'nrad': 5, 'dt_scale': 1.0, 'vane_rays': 2 ** 14, 'heat
 
 
 def _every(yr):
-    """'every 15.1 yr', or 'never' for no deposit there (an infinite interval)."""
+    """'every 15.1 yr', or 'never' for no deposit there (an infinite interval; also 'inf' text from a JSON log)."""
+    try:
+        yr = float(yr)
+    except (TypeError, ValueError):
+        yr = None
     return f"every {yr:.1f} yr" if yr is not None and np.isfinite(yr) else 'never'
 
 
@@ -1812,7 +1818,7 @@ def summary(res):
         f"volume x{res['volume_factor']:.3f}, {res['sizing_runs']} runs{'' if res['sizing_converged'] else ', NOT converged'}); heater {res['heater'].get('P_heater', 0)/1e3:,.0f} kW, cavity {res.get('heater_cavity_side', res['heater_cavity_D'])*1e3:.0f} mm square "
         f"(area_ratio {res['heater_area_ratio']:.2f})"
         + (f"; element {describe_heater(h['element'])}, {res.get('m_heater_kg', np.nan):,.0f} kg" if h.get('element') else ''),
-        f"Layout: stick-heater spacing {res['pitch']:.3f} m, graphite walls " + ', '.join(f"{k} {v*1e3:.0f}" for k, v in res['webs'].items())
+        f"Layout: stick-heater spacing {res['pitch']:.3f} m, block walls " + ', '.join(f"{k} {v*1e3:.0f}" for k, v in res['webs'].items())
         + " mm",
         *([f"Floor (design-day air {res.get('v_air', float('nan')):.1f} m/s): max {res['T_floor_max_C']:.0f} C, "
            f"column hot spot {res['T_floor_col_C']:.0f} C; foundation {res['foundation_kPa']:.0f} kPa"]

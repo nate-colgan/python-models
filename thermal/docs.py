@@ -263,7 +263,7 @@ def sec_optimizer(doc, opt):
                         'at duration', 'loop'),
         'c1': (3.6, 7.0, 'T_min >= floor?  swing within limits?\nflux target reachable?', 'dec'),
         'h': (3.6, 5.9, '2. Heater search (charge runs)\nsmallest power at min cavity; grow cavity if capped', 'loop'),
-        'w': (3.6, 4.85, 'graphite walls >= min_wall?', 'dec'),
+        'w': (3.6, 4.85, 'block walls >= min_wall?', 'dec'),
         't': (3.6, 3.85, '3. Tank: pass 1 (side/edge share) -> pass 2 sized on AC stick\nN sticks, tank, losses, '
                          'floor, columns, costs', 'proc'),
         'g': (3.6, 2.75, '4. Discharge at 2x life-mean wear (no deposition)', 'proc'),
@@ -286,7 +286,7 @@ def sec_optimizer(doc, opt):
         ['T_min >= T_min_floor', f"{g['T_min_floor_C']:.0f} C", '(floor - T) / 100'],
         ['swing_min <= swing <= swing_max', f"{g['swing_min']:.0f} - {g['swing_max']:.0f} C", 'excess / 100'],
         ['charge within the charge window at the heater power cap', f"{opt['charge_hr']:g} h or less", 't_charge / target - 1'],
-        ['graphite wall between any two cavities', f"{g['min_wall']} m", '(min_wall - wall) / min_wall'],
+        ['block wall between any two cavities', f"{g['min_wall']} m", '(min_wall - wall) / min_wall'],
         ['plant energy >= P_rated x duration (clean)', f"within {opt['sizing']['tol_t']:.0%}", '-mismatch'],
         ['tank diameter / height', f"{lim['D_tank_max']:g} / {lim['H_tank_max']:g} m", 'value / limit - 1'],
         ['floor max / column hot spot <= floor design limit', 'tank.floor.T_limit_design (else Annex M)', 'T / limit - 1'],
@@ -368,7 +368,7 @@ def sec_optimizer(doc, opt):
     doc.bl([
         'tank: containment, insulation, supports, floor and foundation (section 5.8, central values of the input file cost '
         'triples, replaced by the optimizer inputs tank_costs and costs.iso_graphite_per_kg where given);',
-        'storage graphite: graphite mass x storage_graphite_per_kg;',
+        'storage carbon block: block mass x storage_graphite_per_kg;',
         'powersticks: cells (cell_per_cm2 x 4 s L (1 - f_bare)) + stick_per_m x L + stick_fixed, per stick;',
         'liners: walls 4 s L x liner_wall_per_m2 + floor liner_floor_area_factor s^2 x liner_floor_per_m2;',
         'shades: 8 RGF vanes (l x t x H) x shade_rgf_per_m3 + 8 axles (t_top + axle_extra) x shade_axle_per_m + '
@@ -622,7 +622,7 @@ def sec_cycle(doc, cy, top, opt):
     doc.fig(fig, 'Example design to scale. Plan view (left): sticks (blue) in square cavities, each inside its liner '
                  'and ring of eight shade vanes (RGF, rigid graphite felt; solid = closed, dashed = open), and '
                  'heaters (red) in square cavities, arranged in the run\'s layout pattern '
-                 f"({getattr(cy, 'layout', 'checkerboard')}) in one graphite block. The dashed circles are the "
+                 f"({getattr(cy, 'layout', 'checkerboard')}) in one carbon block. The dashed circles are the "
                  'round cells the model actually solves: each stick or heater with its share of graphite around it '
                  '(section 3). Profile (right): a vertical cut through a stick and its nearest heater.',
             name='Figure 8.1')
@@ -684,14 +684,14 @@ def sec_overview(doc, ctx):
           "read from the code and the input file when the document is generated, so they match the code version on the "
           "title page.")
     doc.h2('1.1 The system')
-    doc.p("Electricity heats a large graphite block through resistive heaters (charge). The block is held hot "
+    doc.p("Electricity heats a large carbon block through resistive heaters (charge). The block is held hot "
           "(hold) and discharged through thermophotovoltaic (TPV) powersticks: water-cooled square sticks covered "
           "in PV cells, lowered into square cavities in the block only while discharging. Each stick hangs inside "
           "a thin graphite liner (which keeps graphite vapor off the cells) and is surrounded by eight rotating "
           "vanes (the shades) that throttle radiation from the hot cavity wall so the cells see a constant flux as "
           "the block cools. The vanes are rigid graphite felt (RGF). Heaters (graphite tube elements) sit in their own "
           "square cavities. Sticks and heaters form a regular layout (checkerboard, hex6, honeycomb or hex3, section "
-          "5.1) with heaters all round the perimeter, in one continuous graphite matrix (the hot zone), inside a "
+          "5.1) with heaters all round the perimeter, in one continuous carbon block (the hot zone), inside a "
           "gas-tight, insulated steel tank standing on graphite / oxide columns over an air-cooled floor.")
     doc.h2('1.2 How the model is organized')
     doc.p("The plant is built up from one repeating cell. One stick and one heater are each analyzed as an annulus "
@@ -859,7 +859,7 @@ CODE_MAP = [
     ('thermal/sizing.py', 'run_discharge, shade-open sizing of T_min and block volume.'),
     ('thermal/layout.py', 'Stick / heater layout patterns (checkerboard, hex6, honeycomb, hex3): feasible (Tier A) '
                           'stick counts below 20 (layout_tier_a.json), round clusters above, heater counts, spacing, '
-                          'graphite walls, hot-zone footprint.'),
+                          'block walls, hot-zone footprint.'),
     ('thermal/tank.py', 'Plant: hot-zone layout, tank, insulation losses, columns, floor cooling, foundation, costs, '
                         'per-cell roof / floor loss sink.'),
     ('thermal/heater.py', 'Heater element sizing (graphite tube from power, voltage and resistivity), element mass.'),

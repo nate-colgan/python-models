@@ -194,7 +194,7 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
     st = dataclasses.replace(st, A_hcav_default=(np.pi * hm.r_in / 2) ** 2)   # square heater cavity as run -> layout
     pitch, webs = tk.cavity_webs(m.r_in, m.r_out, hm.r_in, layout=c['tank'].get('layout', 'checkerboard'))
     if min(webs.values()) < opt['geometry']['min_wall']:
-        say(f"WARNING: graphite wall {min(webs.values())*1e3:.0f} mm < {opt['geometry']['min_wall']*1e3:.0f} mm minimum "
+        say(f"WARNING: block wall {min(webs.values())*1e3:.0f} mm < {opt['geometry']['min_wall']*1e3:.0f} mm minimum "
             f"({', '.join(f'{k} {v*1e3:.0f}' for k, v in webs.items())} mm)")
     if not ch['done']:
         say(f"WARNING: charge did not reach T_max within {cycle_hr - t_dis/3600:.0f} h "
@@ -316,7 +316,7 @@ def report(res):
          f"{', shade-open sized' if res.sizing is not None else ''}); heater {res.hm.heater.max_power/1e3:,.0f} kW, "
          f"cavity {np.pi * res.hm.r_in / 2 * 1e3:.0f} mm square (area_ratio {res.hm.area_ratio:.2f}"
          f"{', searched' if res.heater_sizing is not None and res.heater_sizing['ok'] else ''})",
-         f"Grid: pitch {res.pitch:.3f} m, graphite walls " + ', '.join(f"{k} {v*1e3:.0f}" for k, v in res.webs.items())
+         f"Grid: pitch {res.pitch:.3f} m, block walls " + ', '.join(f"{k} {v*1e3:.0f}" for k, v in res.webs.items())
          + " mm (square cavities at 0 or 45 deg, whichever has the thicker thinnest wall)",
          f"Plant: {res.N} sticks + {getattr(res, 'N_h', res.N)} heaters ({getattr(res, 'layout', 'checkerboard')}); block {res.T_min_C:.0f}-{res.T_max_C:.0f} C; cycle "
          f"{res.cycle_hr:.1f} h = charge {res.t_charge_hr:.1f} + hold {res.t_hold_hr:.1f} + discharge "
@@ -372,7 +372,7 @@ def _cut(P, y=0.0):
 def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
     """To-scale plan and profile of the hot zone as built: stick and heater cavities of the layout
     (thermal/layout.py: checkerboard, hex6, honeycomb or hex3; stick-heater spacing d from the plan
-    area per stick, as tank.size_hot_zone) in one continuous graphite matrix. Small plants
+    area per stick, as tank.size_hot_zone) in one continuous carbon block. Small plants
     (N_ps + N_h <= full_max) are drawn whole, with the hot-zone circle; larger ones as a window about
     the center about n spacings wide. Stick cavity square (side S = pi r_in / 2) with its liner,
     powerstick and the 8 octagonal shade vanes (closed solid, open dashed, full block height); heater
@@ -480,7 +480,7 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
     ap.add_patch(Circle((0, 0), m.r_out, fc='none', ec=col['cell_s'], ls='--', lw=1.6, zorder=5))
     ap.add_patch(Circle((d, 0), hm.r_out, fc='none', ec=col['cell_h'], ls='--', lw=1.6, zorder=5))
     ap.plot([lo_x, hi_x], [0, 0], c='k', lw=.6, ls=':', zorder=5)
-    ap.set_title(f"Plan ({pat}): stick-heater spacing {d:.3f} m; min graphite wall {min(webs.values())*1e3:.0f} mm\n"
+    ap.set_title(f"Plan ({pat}): stick-heater spacing {d:.3f} m; min block wall {min(webs.values())*1e3:.0f} mm\n"
                  + ', '.join(f"{k} {v*1e3:.0f}" for k, v in webs.items()) + " mm (dotted = profile section)", fontsize=10)
 
     # ---- profile: vertical section along the dotted line (y = 0) ----------------------------
@@ -528,7 +528,7 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
     for a in (ap, ax):
         a.set_xlabel('[m]')
 
-    leg = [Patch(fc=col['graphite'], ec='k', label=f"graphite matrix, block height {H:.2f} m"),
+    leg = [Patch(fc=col['graphite'], ec='k', label=f"carbon block, height {H:.2f} m"),
            Patch(fc=col['stick'], ec='k', label=f"powerstick {ps*1e3:.0f} mm square, L {L:.2f} m (top of the block)"),
            Patch(fc='white', ec='k', label=f"stick cavity {S*1e3:.0f} mm square; heater cavity {np.pi * r_hc / 2 * 1e3:.0f} mm square")]
     if liner:
@@ -541,7 +541,7 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
             Line2D([0], [0], c=col['cell_s'], ls='--', label=f"discharge model: stick cell, adiabatic r_out {m.r_out:.3f} m"),
             Line2D([0], [0], c=col['cell_h'], ls='--', label=f"charge model: heater cell, adiabatic r_out {hm.r_out:.3f} m")]
     fig.legend(handles=leg, loc='lower center', ncol=2, fontsize=9, bbox_to_anchor=(0.5, -0.01))
-    fig.suptitle(f"Hot zone to scale ({pat}): {N_ps} sticks + {N_h} heaters in one graphite matrix"
+    fig.suptitle(f"Hot zone to scale ({pat}): {N_ps} sticks + {N_h} heaters in one carbon block"
                  + ('' if full else ' (window about the center)') + "\n"
                  f"dashed circles = analysis cells: a stick's graphite in one annulus; each heater charges "
                  f"{N_ps}/{N_h} of that, adiabatic r_out in place of the layout's symmetry lines", fontsize=10)

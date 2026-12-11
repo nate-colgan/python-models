@@ -430,14 +430,26 @@ def _vprop_any(fn, T):
     return np.asarray(fn(T), float) * np.ones_like(T)
 
 
-# Storage media (cfg storage.material; optimizer opt['storage']['material']). 'graphite' = the baseline solid
-# block (storage_rho / storage_cp / storage_tcx above). Petcoke particulate beds (thermal/bed.py, Nate 2026-12-08):
+# Storage media (cfg storage.material; optimizer opt['storage']['material']). 'carbon_block' = the baseline solid
+# carbon block (storage_rho / storage_cp / storage_tcx above). Petcoke particulate beds (thermal/bed.py, Nate 2026-12-08):
 # particles with the baseline block's density, cp and conductivity; bulk density = solid fraction x particle
 # density; effective conductivity from particle size and temperature (bed.bed_k); each stick and heater cavity
 # lined with an iso-graphite plate box sized per design (bed.wall_design). 'iso_graphite' (Nate 2026-12-09): a solid
 # block of isostatic graphite, with the iso graphite properties used elsewhere in the model (gr_rho 1860 kg/m3, gr_cp
 # Entegris temperature-dependent, gr_tcx 115 -> 34 W/mK) at the iso graphite price (optimizer costs.iso_graphite_per_kg).
-STORAGE_MATERIALS = ('graphite', 'petcoke_25mm', 'petcoke_mix', 'iso_graphite')
+# The baseline was called 'graphite' before 2026-12-11 (Nate: 'carbon block'); that name and 'carbon block' are
+# still accepted (storage_key), so older inputs and run folders keep working.
+STORAGE_MATERIALS = ('carbon_block', 'petcoke_25mm', 'petcoke_mix', 'iso_graphite')
+BASE_STORAGE = 'carbon_block'
+STORAGE_ALIASES = {'graphite': 'carbon_block', 'carbon block': 'carbon_block', 'carbonblock': 'carbon_block'}
+
+
+def storage_key(name):
+    """The STORAGE_MATERIALS name for a storage medium name (None -> the baseline carbon block; old 'graphite'
+    accepted)."""
+    n = str(name or BASE_STORAGE).strip().lower()
+    return STORAGE_ALIASES.get(n, n)
+
 
 
 class StorageMaterial:
@@ -457,18 +469,18 @@ _STORAGE_CACHE = {}
 
 
 def storage_material(spec=None):
-    """The StorageMaterial for spec: None / 'graphite', a material name (STORAGE_MATERIALS), a model cfg
+    """The StorageMaterial for spec: None (the carbon block), a material name (STORAGE_MATERIALS), a model cfg
     dict (its storage.material) or a StorageMaterial."""
     if isinstance(spec, StorageMaterial):
         return spec
     if isinstance(spec, dict):
         spec = (spec.get('storage') or {}).get('material')
-    name = str(spec or 'graphite').lower()
+    name = storage_key(spec)
     if name not in STORAGE_MATERIALS:
         raise ValueError(f"storage.material must be one of {STORAGE_MATERIALS}, not {spec!r}")
     if name not in _STORAGE_CACHE:
-        if name == 'graphite':
-            mat = StorageMaterial('graphite', storage_rho, storage_cp, storage_tcx, label='graphite block')
+        if name == BASE_STORAGE:
+            mat = StorageMaterial(BASE_STORAGE, storage_rho, storage_cp, storage_tcx, label='carbon block')
         elif name == 'iso_graphite':
             mat = StorageMaterial('iso_graphite', lambda T: _vprop_any(gr_rho, T)[()], gr_cp, gr_tcx,
                                   label='iso graphite block')

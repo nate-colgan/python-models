@@ -748,7 +748,7 @@ class TankResult:
             f"{hi / 1e6:.1f} M  = ${mid / e_th:.2f}/kWh_th"
             + (f", ${mid / e_e:.2f}/kWh_e" if np.isfinite(e_e) else ''),
             "  " + ', '.join(f"{k} ${v[1] / 1e6:.1f}M" for k, v in self.cost['groups'].items())
-            + f"; storage graphite (pass-through) ${self.cost['storage_graphite'][1] / 1e6:.1f}M",
+            + f"; storage carbon block (pass-through) ${self.cost['storage_graphite'][1] / 1e6:.1f}M",
             f"Lost heat: ${self.economics['annual_cost'] / 1e6:.2f}M/yr "
             f"({self.economics['annual_MWh']:,.0f} MWh_e/yr at ${self.cfg['economics']['elec_price']:.0f}/MWh)",
         ]

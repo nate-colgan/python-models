@@ -3,6 +3,9 @@ Batch summary report (Word): one document per batch of optimizer cases (thermal/
 
     path = write_batch_report('opt_runs/batch_<time>.log')     # -> opt_runs/batch_<time>_summary.docx
 
+Case labels: what every case shares is stated once (Overview); each case is named only by what varies (case
+facets: _facets / _vary / _label). Baseline wording: 'carbon block', 'full deposition'.
+
 Reads the batch log (the cases in order, their run folders, skipped and unreachable cases) and every run
 folder's optimum (thermal/rte_curve.load_optimum: optimum.json at detailed settings for RTE-target and
 maximum-RTE cases, else the best logged design). Sections:
@@ -17,6 +20,8 @@ maximum-RTE cases, else the best logged design). Sections:
     liner inner T at the target flux), with a to-scale plan / elevation of the mode's lowest-RTE, elbow and
     highest-RTE designs (_section_picks, _plant_geometry)
   - capex and opex breakdown side by side, one table per operating mode
+  - elbow designs by operating mode: one column per mode's elbow design (net RTE, breakeven electricity price,
+    capex total / per kWh / per kW, capex + O&M opex, capex breakdown with shares; _elbow_table)
 Terms: capex = the installed cost; opex = O&M (cell replacements, bare-area cleanings) + electricity (the energy
 lost at the price, standing losses included), present value at economics.discount_rate; net RTE = conversion only
 (heater supply, inverters, cells, stick non-cell area, parasitic loads); standing loss = every insulation and
@@ -32,11 +37,14 @@ import re
 
 import numpy as np
 
+from .properties import storage_key as _storage_key
+
 INCH = 0.0254
 SHORT = {'tank (containment, insulation, supports, foundation)': 'tank',
          'liners (grafoil walls, CFC floor)': 'liners',
          'shades (RGF vanes, axles, drives)': 'shades',
-         'storage graphite': 'storage medium', 'storage petcoke': 'storage medium',
+         'storage graphite': 'storage medium', 'storage carbon block': 'storage medium',
+         'storage petcoke': 'storage medium',
          'cavity walls (iso graphite)': 'cavity wall plates (petcoke bed)'}
 
 
@@ -120,6 +128,7 @@ def collect(log):
                     c['opt'] = (json.load(fh).get('opt') or None)
         c['target'] = _target_text(c['name'], c['opt'])
         c['setup'] = RC._setup_label(re.sub(r'\s*\$[\d.]+/MWh', '', c['name']))
+        c['facets'] = _facets(c)
         if c['b'] is not None:
             c['outcome'] = STATUS.get(c['b'].get('trim_status'), c['b'].get('trim_status') or 'best logged design')
         elif c['skipped']:
@@ -192,9 +201,16 @@ SWEEP_PARAMS = [
 ]
 
 
+def _sweep_keys(groups):
+    """The facets (besides the fixed variable) that tell the sweep lines apart."""
+    return [k for k in _vary([c for cs in groups.values() for c in cs]) if k != 'fix']
+
+
 def _sweep_labels(groups):
-    multi = len({lab.rsplit(': ', 1)[0] for (_, lab) in groups}) > 1
-    return {g: _objective_label(cs[0], multi, g[1]) for g, cs in groups.items()}
+    """Line label of each sweep group: what varies between the lines (e.g. 'clean cells', or '$250/MWh, clean
+    cells'); the objective when nothing else varies."""
+    keys = _sweep_keys(groups)
+    return {g: _label(cs[0], keys, _objective_label(cs[0])) for g, cs in groups.items()}
 
 
 def _sweep_overview(groups):
@@ -213,7 +229,9 @@ def _sweep_overview(groups):
             best = (f"lowest {'capex + O&M opex' if O.capex_modes(cs[i]['opt']) else 'lifetime cost'} "
                     f"${O.obj_cost(cs[i]['b']) / 1e6:,.1f}M at {x[i]:g}{unit} (net RTE {cs[i]['b']['RTE'] * 100:.2f}%)")
         rte = [c['b']['RTE'] * 100 for c in cs]
-        out.append(f"Sweep, {labels[(k, lab)]} ({lab.rsplit(': ', 1)[0]}), {what.lower()} {min(x):g} to {max(x):g}{unit}: "
+        obj = _objective_label(cs[0])
+        name = labels[(k, lab)] if labels[(k, lab)] != obj else ''
+        out.append(f"Sweep, {obj}" + (f", {name}" if name else '') + f", {what.lower()} {min(x):g} to {max(x):g}{unit}: "
                    f"{best}; net RTE {min(rte):.1f}% to {max(rte):.1f}% over the sweep.")
     return out
 
@@ -299,8 +317,9 @@ def _sweep_section(doc, groups, fig_no):
     buf = io.BytesIO()
     fig.savefig(buf, format='png', dpi=170, bbox_inches='tight')
     plt.close(fig)
+    each = ' / '.join(FACET_NAME[k] for k in _sweep_keys(groups)) or 'objective'
     doc.figure(buf.getvalue(), f"Net RTE, capex, standing loss and footprint of each run's optimum vs the "
-               f"{what}, one line per objective.", f'Figure {fig_no}')
+               f"{what}, one line per {each}.", f'Figure {fig_no}')
     doc.table([AXIS.get(var, var), 'net RTE %', 'capex $M', 'O&M opex $M', 'standing loss %/day',
                'footprint m2', 'tank dia x height m', 'sticks + heaters'], _sweep_table_rows(groups),
               widths=[1.0, 0.6, 0.75, 0.7, 0.75, 0.7, 0.9, doc.width - 5.4], size=7.5)
@@ -364,7 +383,7 @@ def _f(v, fmt):
         return '-'
 
 
-STORAGE_NAME = {'graphite': 'graphite block', 'petcoke_25mm': 'petcoke bed, 25 mm',
+STORAGE_NAME = {'carbon_block': 'carbon block', 'petcoke_25mm': 'petcoke bed, 25 mm',
                 'petcoke_mix': 'petcoke bed, 25 + 2 mm', 'iso_graphite': 'iso graphite block'}
 
 
@@ -399,6 +418,9 @@ def _design_rows(c):
         ('Electricity opex over the life [$M]', '-' if O.capex_modes(opt) else _f(b.get('loss_cost', np.nan) / 1e6, ',.1f')),
         ('Cell replacements / bare cleanings', f"{b.get('n_rep', '-')} / {b.get('n_clean', '-')}"),
         ('Energy lost over the life [GWh]', _f(b.get('E_lost_life_MWh', np.nan) / 1e3, ',.0f')),
+    ] + ([('Breakeven electricity price vs the next lower-RTE design [$/MWh]', _be_text(c['breakeven_prev'])),
+          ('Breakeven electricity price vs the cheapest design [$/MWh]', _be_text(c['breakeven_cheap']))]
+         if 'breakeven_prev' in c else []) + [
         (None, 'Plant'),
         ('Layout', str(b.get('layout') or d.get('layout') or '-')),
         ('Powersticks / heaters', f"{b.get('N_ps', '-')} / {b.get('N_h', '-')}"),
@@ -411,7 +433,7 @@ def _design_rows(c):
         ('Block swing [C]', _f(b.get('swing'), '.0f')),
         ('Insulation side / top [m]', f"{_f(d['t_side'], '.2f')} / {_f(d['t_top'], '.2f')}"),
         ('Bottom stack L_bot [m]', _f(d.get('L_bot'), '.2f')),
-        ('Storage medium', STORAGE_NAME.get(b.get('storage_material') or 'graphite', b.get('storage_material'))),
+        ('Storage medium', STORAGE_NAME.get(_storage_key(b.get('storage_material')), b.get('storage_material'))),
         ('Storage medium mass [t]', _f(b.get('m_storage_t'), ',.0f')),
         ('Shade thickness [in]', _f(d['shade_thickness'] / INCH, '.2f')),
         ('Heater power [kW each]', _f(hs.get('P_heater', np.nan) / 1e3, ',.0f')),
@@ -429,6 +451,108 @@ def _design_rows(c):
                  ('Lead loss weight lead_w [$/MWh]', _f(d.get('lead_w'), '.0f')),
                  ('Lead losses [MWh per cycle]', _f(b.get('E_lead_lost_MWh'), ',.1f'))]
     return rows
+
+
+def _breakeven(cs):
+    """Breakeven electricity price [$/MWh] of each design of one operating mode: the price at which its extra
+    capex + O&M opex (capex_total, the curve's own cost) over a lower-RTE design equals the electricity opex it
+    saves, (cost_B - cost_A) / (E_A - E_B), E = the energy lost (AC in - net AC out, every loss of the design
+    cycle, standing losses included: E_lost_life_MWh) per year x the annuity factor at economics.discount_rate over economics.lifetime_yr: the
+    discounted MWh the optimizer's electricity opex prices (undiscounted lifetime MWh at rate 0). Along the
+    mode's front: designs deduplicated (same RTE and cost), those another design beats on both RTE and cost
+    dropped, sorted by RTE. Sets c['breakeven_prev'] (vs the next lower-RTE front design) and
+    c['breakeven_cheap'] (vs the cheapest design): None for the cheapest design or without energy-lost data,
+    'dominated' off the front, 'no energy saved' when the higher-RTE design loses as much over the design cycle
+    (RTE is conversion only; a larger standing loss can outweigh it)."""
+    def key(b):
+        return round(float(b['RTE']), 5), round(float(b['capex_total']), -3)
+
+    def e_disc(c):
+        eco = (c.get('opt') or {}).get('economics') or {}
+        Y = float(eco.get('lifetime_yr') or 30.0)
+        r = float(eco.get('discount_rate') or 0.0)
+        return float(c['b']['E_lost_life_MWh']) / Y * ((1.0 - (1.0 + r) ** -Y) / r if r else Y)
+    pts = {}
+    for c in cs:
+        b = c['b']
+        if b.get('E_lost_life_MWh') is not None:
+            pts.setdefault(key(b), (float(b['RTE']), float(b['capex_total']), e_disc(c)))
+    front = sorted(p for k, p in pts.items()
+                   if not any(q != p and q[0] >= p[0] and q[1] <= p[1] for q in pts.values()))
+    fkeys = [(round(p[0], 5), round(p[1], -3)) for p in front]
+
+    def price(a, b):
+        dE = a[2] - b[2]
+        return (b[1] - a[1]) / dE if dE > 0 else 'no energy saved'
+    for c in cs:
+        c['breakeven_prev'] = c['breakeven_cheap'] = None
+        if c['b'].get('E_lost_life_MWh') is None:
+            continue
+        k = key(c['b'])
+        if k not in fkeys:
+            c['breakeven_prev'] = c['breakeven_cheap'] = 'dominated'
+            continue
+        i = fkeys.index(k)
+        if i > 0:
+            c['breakeven_prev'] = price(front[i - 1], front[i])
+            c['breakeven_cheap'] = price(front[0], front[i])
+
+
+def _be_text(v):
+    if v is None or isinstance(v, str):
+        return v or '-'
+    return _f(v, ',.0f')
+
+
+def _elbow_table(doc, elbows):
+    """One column per operating mode: its elbow design's net RTE (conversion only), standing loss, all-in RTE,
+    breakeven electricity prices, capex (installed: total, per kWh stored, per kW rated), O&M opex, capex + O&M
+    opex, and the installed capex breakdown ($M and share of the capex). elbows: {mode: (label, case)}
+    (_section_picks' middle design; breakeven from _breakeven)."""
+    from .report import DIM
+    cols = list(elbows.items())
+    items = list(dict.fromkeys(k for _, (_, c) in cols for k, _ in _capex_rows(c)))
+    items = [k for k in items if any(abs(dict(_capex_rows(c)).get(k, 0.0)) >= 0.05e6 for _, (_, c) in cols)]
+
+    def col(c, lab):
+        b, opt = c['b'], c['opt']
+        P = float(opt.get('P_rated') or 0.0)
+        dur = float(opt.get('duration_hr') or 0.0)
+        cap = float(b.get('capex0') or 0.0)
+        v = dict(_capex_rows(c))
+        return ([lab,
+                 _f(b['RTE'] * 100, '.2f'),
+                 _f(b.get('standing_pct_day', b.get('loss_pct_day')), '.2f'),
+                 _f(b.get('RTE_hold', np.nan) * 100, '.2f'),
+                 _be_text(c.get('breakeven_prev')),
+                 _be_text(c.get('breakeven_cheap')),
+                 _f(cap / 1e6, ',.1f'),
+                 _f(cap / (P * dur / 1e3), ',.0f') if P and dur else '-',
+                 _f(cap / (P / 1e3), ',.0f') if P else '-',
+                 _f(_om(b) / 1e6, ',.1f'),
+                 _f(b['capex_total'] / 1e6, ',.1f'),
+                 '']
+                + [f"{_f(v[k] / 1e6, ',.1f')} ({_f(100 * v[k] / cap, '.0f')}%)" if k in v and cap else '-'
+                   for k in items])
+    labels = (['Elbow case (RTE target)', 'Net RTE, life average, conversion only [%]',
+               'Standing loss [%/day of the stored heat]',
+               'Net RTE with every loss of the design cycle [%]',
+               'Breakeven electricity price vs the next lower-RTE design [$/MWh]',
+               'Breakeven electricity price vs the cheapest design [$/MWh]',
+               'Capex, installed [$M]', 'Capex per kWh stored [$/kWh]', 'Capex per kW rated [$/kW]',
+               'O&M opex over the life [$M]', 'Capex + O&M opex [$M]',
+               ('Capex breakdown, installed [$M (share of capex)]', {'bold': True})] + items)
+    vals = [col(c, lab) for _, (lab, c) in cols]
+    rows = [[labels[i]] + [v[i] for v in vals] for i in range(len(labels))]
+    label_w = 2.6
+    w = (doc.width - label_w) / len(cols)
+    doc.table([''] + [s for s, _ in cols], rows, widths=[label_w] + [w] * len(cols), size=8)
+    doc.para("Elbow: the design of each operating mode farthest below the straight line from its lowest- to its "
+             "highest-RTE point on the capex + O&M opex vs RTE curve (both axes scaled to that line; the middle "
+             "design of the plant figures). Capex: installed, incl. soft costs; per kWh stored = / (rated power x "
+             "discharge duration). O&M opex: cell replacements and bare cleanings over the life, present value at "
+             "the setup's discount rate. Items under $0.05M in every column are not shown. Breakeven electricity "
+             "price: see Optimal designs.", size=8.5, color=DIM)
 
 
 def _capex_rows(c):
@@ -450,14 +574,14 @@ def _opex_rows(c):
 
 
 def _storage(c):
-    """A case's storage medium (batch case key storage, else the run's overrides, else the case name; 'graphite'
-    when none)."""
+    """A case's storage medium (batch case key storage, else the run's overrides, else the case name;
+    'carbon_block' when none; the old name 'graphite' read as 'carbon_block')."""
     s = ((c.get('inp') or {}).get('case_setup') or {}).get('storage')
     s = s or (((c.get('opt') or {}).get('overrides') or {}).get('storage') or {}).get('material')
     if not s:
         from . import batch as B
         s = next((k for k, (lab, _) in B.STORAGE_LABEL.items() if ' ' + lab in (c.get('name') or '')), None)
-    return str(s or 'graphite').lower()
+    return _storage_key(s)
 
 
 def _deposition(c):
@@ -476,52 +600,102 @@ def _variant(c):
     return _storage(c), _deposition(c)
 
 
-REFERENCE = ('graphite', 'all')        # the variant the others are compared with
+REFERENCE = ('carbon_block', 'all')       # the variant the others are compared with: carbon block, full deposition
+DEPOSITION_NAME = {'all': 'full deposition', 'bare': 'clean cells', 'none': 'no deposition'}
+
+# A case's description, part by part (_facets). The report states the parts every case shares once (Overview,
+# _common_text) and names each case only by the parts that vary (_vary, _label): over the batch in the case
+# table, within a table in its column headings, over a group in its heading (_group_head). MODE_FACETS: the
+# operating mode; each mode gets its own tables and figures.
+FACETS = ('plant', 'tag', 'storage', 'deposition', 'cells', 'fix', 'cycle', 'charge', 'discharge', 'ratio', 'objective')
+MODE_FACETS = ('plant', 'cycle', 'charge', 'discharge', 'ratio')
+FACET_NAME = {'plant': 'plant', 'tag': 'case tag', 'storage': 'storage medium', 'deposition': 'deposition',
+              'cells': 'cell cost', 'fix': 'fixed design variable', 'cycle': 'cycle length', 'charge': 'charge time',
+              'discharge': 'discharge time', 'ratio': 'charge:discharge', 'objective': 'objective'}
+
+
+def _facets(c):
+    """{facet: text} of a case (FACETS; '' where the case does not give it): plant 'NOAK 25 MW', tag (the batch
+    case tag), storage ('carbon block', ...), deposition ('full deposition' / 'clean cells' / 'no deposition'),
+    cells (a cell-cost override), fix ('flux 10 W/cm2'), cycle / charge / discharge / ratio, objective ('$25/MWh',
+    'RTE 44%', 'RTE max (standing <= 1%/day)')."""
+    from . import batch as B
+    n = c.get('name') or ''
+    f = dict.fromkeys(FACETS, '')
+    m = re.match(r'(\S+) ([\d.]+) MW', n)
+    f['plant'] = m.group(0) if m else ''
+    m = re.search(r'standing <= ([\d.]+)%/day', n)
+    f['objective'] = (c.get('target') or '') + (f" (standing <= {m.group(1)}%/day)" if m else '')
+    for k, pat in (('cycle', r'[\d.]+ h cycle'), ('charge', r'[\d.]+ h charge(?!:)'),
+                   ('discharge', r'[\d.]+ h discharge'), ('ratio', r'charge:discharge [\d.]+:1')):
+        m = re.search(pat, n)
+        f[k] = m.group(0) if m else ''
+    f['storage'] = STORAGE_NAME.get(_storage(c), _storage(c))
+    f['deposition'] = DEPOSITION_NAME.get(_deposition(c), _deposition(c))
+    fx = B.fix_text(_fixed(c)).strip()
+    for lab, unit in ([] if fx else getattr(B, 'FIX_LABEL', {}).values()):
+        m = re.search(rf"\b{re.escape(lab)} [\d.]+" + (rf" {re.escape(unit)}" if unit else ''), n)
+        if m:
+            fx = m.group(0)
+            break
+    f['fix'] = fx
+    cc = (((c.get('opt') or {}).get('overrides') or {}).get('costs') or {}).get('cell_per_cm2')
+    f['cells'] = f"cells ${float(cc):g}/cm2" if cc is not None else ''
+    m = re.search(r'\[([^\]]+)\]', n)
+    f['tag'] = m.group(1) if m else ''
+    return f
+
+
+def _vary(cases, keys=FACETS):
+    """The facets (FACETS order) whose text differs among the cases."""
+    return [k for k in keys if len({c['facets'][k] for c in cases}) > 1]
+
+
+def _label(c, keys, empty=''):
+    """A case named by the given facets (those it has), joined by commas; `empty` when none."""
+    return ', '.join(c['facets'][k] for k in keys if c['facets'][k]) or empty
+
+
+def _common_text(cases):
+    """The parts of the case description every case shares (stated once, in the Overview)."""
+    v = set(_vary(cases))
+    return _label(cases[0], [k for k in FACETS if k not in v]) if cases else ''
+
+
+def _group_head(cs, all_cases):
+    """Heading of a group of cases (an operating mode): the facets that vary over all_cases but not within the
+    group ('' when none)."""
+    inner = set(_vary(cs))
+    return _label(cs[0], [k for k in _vary(all_cases) if k not in inner])
+
+
+def _cap1(t):
+    return t[:1].upper() + t[1:]
 
 
 def _medium(c):
-    """'graphite block' / 'petcoke bed, 25 mm' / 'graphite block, clean cells' / ... of a case."""
-    from . import batch as B
-    dep = _deposition(c)
-    return (STORAGE_NAME.get(_storage(c), _storage(c))
-            + (f", {B.DEPOSITION_LABEL[dep][0]}" if dep in B.DEPOSITION_LABEL else ''))
+    """'carbon block, full deposition' / 'petcoke bed, 25 mm, clean cells' / ... of a case."""
+    return _label(c, ('storage', 'deposition'))
 
 
 def _mode(c):
-    """A case's setup without its fixed design variables and its storage medium (one operating mode: one table /
-    figure, so the media sit side by side)."""
-    from . import batch as B
-    s = c['setup'].replace(B.fix_text(_fixed(c)), '')
-    for st in (B.storage_text(_storage(c)), B.deposition_text(_deposition(c))):
-        s = s.replace(st, '') if st else s
-    return s.strip()
-
-
-def _col_head(c, multi, media=False):
-    """Column heading of a case: its target (+ the fixed value, + the storage medium when the cases compare media),
-    with the setup when the table mixes setups."""
-    from . import batch as B
-    t = c['target'] + (f",{B.fix_text(_fixed(c))}" if _fixed(c) else '') + (f", {_medium(c)}" if media else '')
-    return f"{_mode(c)}: {t}" if multi else t
-
-
-def _pretty(text):
-    """A setup / mode text with commas between its parts: 'NOAK 25 MW, 168 h cycle, 50 h discharge, ...'."""
-    return re.sub(r' (?=\d[\d.]* h (?:cycle|discharge|charge|hold)\b|charge:discharge|petcoke|clean cells|'
-                  r'no deposition|standing <=)', ', ', text)
+    """Key of a case's operating mode (MODE_FACETS): the cases of one mode share its tables and figures. In a batch
+    without RTE-target cases (no capex vs RTE curves: price and maximum-RTE cases, sweeps) every case is one group,
+    so a sweep over e.g. the charge ratio sits in one table (c['mode_key'], set by write_batch_report)."""
+    return c.get('mode_key', ' | '.join(c['facets'][k] for k in MODE_FACETS))
 
 
 def _any_bed(cases):
-    """True when any case is another variant than the graphite block with deposition on (another storage medium or
-    deposition setting): then every case is named by its variant."""
+    """True when any case is another variant than the carbon block with full deposition (another storage medium
+    or deposition setting)."""
     return any(_variant(c) != REFERENCE for c in cases)
 
 
 def _side_by_side(doc, cases, rows_of, label_w=2.1, max_cols=6, size=7.5):
     """Tables with one column per case (chunks of max_cols): rows_of(case) -> [(label, text)], None label = group
-    heading. Rows are matched by label: every row any case has, in order, '-' where a case lacks it."""
-    multi = len({_mode(c) for c in cases}) > 1
-    media = _any_bed(cases)
+    heading. Rows are matched by label: every row any case has, in order, '-' where a case lacks it. Column
+    headings: the case facets that vary within the table."""
+    keys = _vary(cases)
     for k in range(0, len(cases), max_cols):
         part = cases[k:k + max_cols]
         cols = [rows_of(c) for c in part]
@@ -539,7 +713,8 @@ def _side_by_side(doc, cases, rows_of, label_w=2.1, max_cols=6, size=7.5):
             rows.append([(lab, {'bold': True})] + [''] * len(part) if head
                         else [lab] + [v.get(lab, '-') for v in vals])
         w = (doc.width - label_w) / len(part)
-        doc.table([''] + [_col_head(c, multi, media) for c in part], rows, widths=[label_w] + [w] * len(part), size=size)
+        doc.table([''] + [_label(c, keys, c['target']) for c in part], rows, widths=[label_w] + [w] * len(part),
+                  size=size)
 
 
 def _liner_T_C(c):
@@ -613,10 +788,12 @@ def _media_picks(cs):
         pool = [c for c in ok if O.objective_mode(c['opt']) == 'max_rte'] or ok
         what = 'the highest-RTE design'
     picks = []
+    keys = [k for k in _vary(ok) if k != 'objective']
     for m in media:
         c = next((c for c in pool if _variant(c) == m), None)
         if c is not None:
-            picks.append((f"{_medium(c)}\n{c['target']} optimum" if price else f"{_medium(c)}\nhighest RTE", c))
+            lab = _label(c, keys, _medium(c))
+            picks.append((f"{lab}\n{c['target']} optimum" if price else f"{lab}\nhighest RTE", c))
     return picks, what
 
 
@@ -720,10 +897,10 @@ def _plant_figure(items):
         else:
             ap.set_ylabel('[m]', fontsize=8)
             ae.set_ylabel('height [m]', fontsize=8)
-    bed = any(_storage(c) != 'graphite' for _, c, _ in items)
-    leg = [Patch(fc=col['graphite'], ec='k', label='storage medium (graphite block or petcoke bed)' if bed
-                 else 'graphite block'),
-           Patch(fc=col['ins'], ec='k', label='insulation (side, top; hot zone outside the graphite)'),
+    bed = any(_storage(c) != 'carbon_block' for _, c, _ in items)
+    leg = [Patch(fc=col['graphite'], ec='k', label='storage medium (carbon block or petcoke bed)' if bed
+                 else 'carbon block'),
+           Patch(fc=col['ins'], ec='k', label='insulation (side, top; hot zone outside the storage medium)'),
            Patch(fc=col['stick'], label='stick cavity / powerstick'),
            Patch(fc=col['heater'], label='heater cavity'),
            Patch(fc=col['bottom'], ec='k', label='bottom stack'),
@@ -754,7 +931,7 @@ def _plant_section_figure(doc, picks, fig_no, caption):
     return fig_no
 
 
-PLANT_CAPTION = ("Top: plan (tank shell, side insulation, hot-zone circle, graphite outline, stick cavities blue, "
+PLANT_CAPTION = ("Top: plan (tank shell, side insulation, hot-zone circle, carbon block outline, stick cavities blue, "
                  "heater cavities red); the dashed line is the elevation cut, through the row of cavities nearest the "
                  "center. Bottom: elevation along that cut (bottom stack, block with the cavities the row cuts, "
                  "powersticks of length L hanging from the block top, top insulation, headspace up to the tank "
@@ -763,8 +940,8 @@ PLANT_CAPTION = ("Top: plan (tank shell, side insulation, hot-zone circle, graph
 
 def _setup_overview(s, cs, all_cases, nf, base):
     """One overview bullet of a setup: its lowest-lifetime-cost optimum at each price, its RTE-target range (with
-    the cost of each step in RTE), its highest RTE; base {target: graphite optimum} adds the difference to the
-    graphite block for a petcoke setup."""
+    the cost of each step in RTE), its highest RTE; base {target: optimum of the reference variant (carbon
+    block, full deposition)} adds the difference to it for another storage medium / deposition setting."""
     from . import optimize as O
     done = [c for c in cs if c['b'] is not None and not _fixed(c)]
 
@@ -773,7 +950,7 @@ def _setup_overview(s, cs, all_cases, nf, base):
         if g is None or _variant(c) == REFERENCE:
             return ''
         key = 'capex_total' if O.capex_modes(c['opt']) else 'lifetime_cost'
-        ref = 'the graphite block' if _deposition(c) == 'all' else 'deposition on the whole stick'
+        ref = 'the carbon block' if _deposition(c) == 'all' else 'full deposition'
         return (f" ({_signed_M(c['b'][key] - g[key])} {'capex + O&M opex' if key == 'capex_total' else 'lifetime cost'}, "
                 f"{(c['b']['RTE'] - g['RTE']) * 100:+.2f} pt RTE vs {ref})")
     parts = []
@@ -805,13 +982,23 @@ def _setup_overview(s, cs, all_cases, nf, base):
 
 
 def _overview(doc, cases, meta):
-    """Overview section: outcome counts and sweeps, then per operating mode one bullet per setup (storage medium)."""
+    """Overview section: what every case shares (stated once) and what varies, outcome counts and sweeps, then per
+    operating mode one bullet per setup (named by what varies within the mode)."""
     done = [c for c in cases if c['b'] is not None]
     nf = [c for c in cases if c['b'] is None and c['run'] and not c['skipped']]
     sk = [c for c in cases if c['skipped']]
-    doc.bullets([f"{len(cases)} cases: {len(done)} with an optimum, {len(nf)} with no feasible design, {len(sk)} skipped"
-                 + (f"; batch run time {meta['hours']:.1f} h." if meta.get('hours') is not None else '.')]
-                + _sweep_overview(sweep_groups(cases)))
+    vary = _vary(cases)
+    lines = []
+    common = _common_text(cases)
+    if common:
+        lines.append(f"Common to every case: {common}.")
+    if vary:
+        lines.append("The cases differ only in " + '; '.join(
+            f"{FACET_NAME[k]} ({', '.join(dict.fromkeys(c['facets'][k] or 'none' for c in cases))})" for k in vary)
+            + ". Every case below is named by these alone.")
+    lines.append(f"{len(cases)} cases: {len(done)} with an optimum, {len(nf)} with no feasible design, {len(sk)} skipped"
+                 + (f"; batch run time {meta['hours']:.1f} h." if meta.get('hours') is not None else '.'))
+    doc.bullets(lines + _sweep_overview(sweep_groups(cases)))
     modes = {}
     for c in cases:
         modes.setdefault(_mode(c), []).append(c)
@@ -821,14 +1008,18 @@ def _overview(doc, cases, meta):
         for c in cs:
             if media and c['b'] is not None and _variant(c) == REFERENCE and not _fixed(c):
                 base.setdefault(c['target'], c['b'])
+        vk = [k for k in _vary(cs) if k != 'objective']
         items = []
         for s in dict.fromkeys(c['setup'] for c in cs):
             sc = [c for c in cs if c['setup'] == s]
             txt = _setup_overview(s, sc, cases, nf, base)
             if txt:
-                items.append((f"{_medium(sc[0])}: " if media else '') + txt + '.')
+                lab = _label(sc[0], vk)
+                items.append((f"{lab}: " if lab else '') + txt + '.')
         if items:
-            doc.para('', bold_prefix=_pretty(mode))
+            head = _group_head(cs, cases)
+            if head and len(modes) > 1:
+                doc.para('', bold_prefix=head)
             doc.bullets(items)
 
 
@@ -855,7 +1046,7 @@ def _flat(d, pre=''):
 
 def _setup_rows(opt, media=None, deposition=None):
     """Setup table of a case's inputs; media: the storage media of the mode's cases (shown when not only the
-    graphite block). Case overrides shown in other rows (cycle, discharge / charge time, storage) are left out."""
+    carbon block). Case overrides shown in other rows (cycle, discharge / charge time, storage) are left out."""
     from . import optimize as O
     eco = opt.get('economics') or {}
     cyc = eco.get('cycles_per_year')
@@ -868,9 +1059,10 @@ def _setup_rows(opt, media=None, deposition=None):
                                                 f"{float(eco.get('discount_rate', 0) or 0) * 100:g}% real (opex)"),
             ('Cell model', _cell_model(opt.get('cells') or {})),
             ('Layouts searched', str((opt.get('layout') or {}).get('pattern', '-')))]
-    if media and set(media) != {'graphite'}:
+    if media and set(media) != {'carbon_block'}:
         rows.append(('Storage media', '; '.join(STORAGE_NAME.get(m, m) for m in media)))
-    dep_txt = {'all': 'cells and bare area', 'bare': 'bare area only (cells clean)', 'none': 'none (switched off)'}
+    dep_txt = {'all': 'full deposition (cells and bare area)', 'bare': 'clean cells (bare area only)',
+               'none': 'no deposition (switched off)'}
     rows.append(('Carbon deposition on the stick', '; '.join(dep_txt[d] for d in (deposition or [O.deposition_surfaces(opt)]))))
     shown = {'economics.cycles_per_year', 'duration_hr', 'charge_hr', 'storage.material', 'deposition.surfaces'}
     ov = {k: v for k, v in _flat(opt.get('overrides')).items() if k not in shown}
@@ -886,6 +1078,9 @@ def write_batch_report(log, out_path=None):
     from . import rte_curve as RC
     from .report import _Doc, _git, DIM, WARN
     cases, meta = collect(log)
+    curves = any(c['opt'] and O.objective_mode(c['opt']) == 'min_capex' for c in cases)
+    for c in cases:
+        c['mode_key'] = ' | '.join(c['facets'][k] for k in MODE_FACETS) if curves else ''
     out_path = out_path or re.sub(r'\.log$', '', log) + '_summary.docx'
     stamp = re.search(r'batch_(\d{8})_(\d{6})', os.path.basename(log))
     when = (_dt.datetime.strptime(''.join(stamp.groups()), '%Y%m%d%H%M%S').strftime('%Y-%m-%d %H:%M')
@@ -917,14 +1112,13 @@ def write_batch_report(log, out_path=None):
         for c in priced:
             ax.plot(c['b']['RTE'] * 100, c['b']['capex_total'] / 1e6, 's', mfc=RC.COLORS[setups.index(c['setup'])],
                     mec='#fcfcfb', ms=8, mew=1.5, zorder=3)
-        # legend: the storage medium only, when the lines differ only in it (the mode goes in the caption)
+        # legend: each line (setup) named by what varies between the lines (the rest is in the Overview)
         of = {c['setup']: c for c in cases}
-        fig_modes = list(dict.fromkeys(_mode(of[s]) for s in setups if s in of))
-        short = len(fig_modes) == 1 and _any_bed([of[s] for s in setups if s in of])
+        lkeys = [k for k in _vary([of[s] for s in setups if s in of]) if k != 'objective']
         leg = ax.get_legend()
         hs = list(getattr(leg, 'legend_handles', None) or leg.legendHandles)
         labs = [t.get_text() for t in leg.get_texts()]
-        labs = [_medium(of[t]) if short and t in of else t for t in labs]
+        labs = [_label(of[t], lkeys, 'optimum at each RTE target') if t in of else t for t in labs]
         if priced:
             from matplotlib.lines import Line2D
             hs.append(Line2D([], [], ls='none', marker='s', mfc=RC.TEXT2, mec='#fcfcfb', ms=8))
@@ -947,8 +1141,8 @@ def write_batch_report(log, out_path=None):
         plt.close(fig)
         st = [r['status'] for r in tab]
         cap = ["Minimum capex + O&M opex (installed cost + cell replacements + cleanings over the life, incl. soft "
-               "costs; no electricity) vs net RTE (conversion only), one line per setup"
-               + (f" ({_pretty(fig_modes[0])}, one per storage medium / deposition setting)." if short else '.')]
+               "costs; no electricity) vs net RTE (conversion only)"
+               + (f", one line per {' / '.join(FACET_NAME[k] for k in lkeys)}." if lkeys else '.')]
         if any(RC.limiting(v) for v in st):
             cap.append("Filled circles: an RTE target limits the design (trimmed into the target band at detailed "
                        "settings).")
@@ -979,16 +1173,13 @@ def write_batch_report(log, out_path=None):
 
     # case outcomes
     doc.h1('Cases')
-    case_modes = list(dict.fromkeys(_mode(c) for c in cases))
-    if len(case_modes) == 1:
-        doc.para(f"All cases: {_pretty(case_modes[0])}.", size=9)
-    media = _any_bed(cases)
+    keys = _vary(cases)
     rows = []
     for c in cases:
         b = c['b']
         col = None if b is not None else (DIM if c['skipped'] else WARN)
         cell = (lambda t: (t, {'color': col}) if col else t)
-        rows.append([cell(_col_head(c, len(case_modes) > 1, media)), cell(c['outcome']),
+        rows.append([cell(_label(c, keys, c['target'])), cell(c['outcome']),
                      _f(b['RTE'] * 100, '.2f') if b else '-',
                      _f(b.get('capex0', np.nan) / 1e6, ',.1f') if b else '-',
                      _f(b['capex_total'] / 1e6 if O.capex_modes(c['opt']) else b.get('lifetime_cost', np.nan) / 1e6,
@@ -1011,29 +1202,49 @@ def write_batch_report(log, out_path=None):
         for c in done:
             modes.setdefault(_mode(c), []).append(c)
         doc.h1('Optimal designs')
+        elbows = {}                                  # mode heading -> its elbow design (capex vs RTE curves only)
+        heads = {s: _group_head(cs, done) for s, cs in modes.items()}
         for s, cs in modes.items():
-            doc.h2(_pretty(s))
+            head = heads[s]
+            if head and len(modes) > 1:
+                doc.h2(head)
+            if not all(_fixed(c) for c in cs):       # a capex vs RTE curve (not a fixed-variable sweep)
+                _breakeven(cs)
             _side_by_side(doc, cs, _design_rows)
             if all(_fixed(c) for c in cs):           # a sweep: its plant figures are in the sweep section
                 continue
             mp = _media_picks(cs)
             if mp and len(mp[0]) >= 2:
-                bed = any(_storage(c) not in ('graphite', 'iso_graphite') for _, c in mp[0])
-                fig_no = _plant_section_figure(doc, mp[0], fig_no, f"{_pretty(s)}: {mp[1]} of each storage medium / "
-                                               "deposition setting. "
-                                               + (PLANT_CAPTION.replace('graphite outline', 'outline of the storage '
-                                                                        'medium (graphite block or petcoke bed)')
-                                                  if bed else PLANT_CAPTION))
+                bed = any(_storage(c) not in ('carbon_block', 'iso_graphite') for _, c in mp[0])
+                each = ' / '.join(FACET_NAME[k] for k in _vary([c for _, c in mp[0]]) if k != 'objective')
+                fig_no = _plant_section_figure(doc, mp[0], fig_no, _cap1(
+                    (f"{head}: " if head else '') + f"{mp[1]} of each {each or 'variant'}. "
+                    + (PLANT_CAPTION.replace('carbon block outline', 'outline of the storage medium (carbon block '
+                                             'or petcoke bed)') if bed else PLANT_CAPTION)))
                 continue
             picks = _section_picks(cs)
+            if len(picks) == 3:
+                elbows[head or 'all cases'] = picks[1]
             if len(picks) >= 2:
-                fig_no = _plant_section_figure(doc, picks, fig_no, f"{_pretty(s)}: the lowest-RTE, elbow and highest-RTE "
+                fig_no = _plant_section_figure(doc, picks, fig_no, (f"{head}: t" if head else 'T') + "he lowest-RTE, elbow and highest-RTE "
                                                "designs (elbow: the design farthest below the straight line from the "
                                                "lowest- to the highest-RTE point of the capex vs RTE curve, both axes "
                                                "scaled to that line). " + PLANT_CAPTION)
         doc.para("Liner inner T at the target flux: the liner inner-face temperature at which the design's clean cells "
                  "absorb the cell flux target (for bandgap-optimized cells designed for the target flux, the design "
                  "emitter temperature).", size=8.5, color=DIM)
+        if any('breakeven_prev' in c for c in done):
+            doc.para("Breakeven electricity price: the price of electricity at which a design's extra capex + O&M "
+                     "opex over a lower-RTE design of the same operating mode is paid back by the electricity it "
+                     "saves: (capex + O&M opex difference) / (energy lost difference), energy lost = AC in - net AC "
+                     "out over the design cycle (conversion and standing losses), one price for charge and discharge, discounted as "
+                     "the electricity opex (an equal yearly cost at the setup's discount rate). Above this price the "
+                     "higher-RTE design has the lower capex + opex. 'Next lower-RTE design': the step from the "
+                     "previous distinct design on the curve (the marginal price); 'cheapest design': from the mode's "
+                     "cheapest design. Only designs on the mode's front count (no other design has both a higher "
+                     "RTE and a lower capex + O&M opex); 'dominated': another design beats this one on both; 'no energy "
+                     "saved': the higher conversion RTE is offset by a larger standing loss.",
+                     size=8.5, color=DIM)
         doc.h1('Capex and opex breakdown')
         items = list(dict.fromkeys(k for c in done for k, _ in _capex_rows(c)))
         oitems = list(dict.fromkeys(k for c in done for k, _ in _opex_rows(c)))
@@ -1054,7 +1265,8 @@ def write_batch_report(log, out_path=None):
                         + [('opex', _f(sum(o.values()) / 1e6, ',.1f'))]
                         + ([('capex + opex (lifetime cost)', _f(b['lifetime_cost'] / 1e6, ',.1f')
                              if not O.capex_modes(c['opt']) else '-')] if priced else []))
-            doc.h2(_pretty(s))
+            if heads[s] and len(modes) > 1:
+                doc.h2(heads[s])
             _side_by_side(doc, cs, capex_rows, label_w=1.9)
         doc.para("$M incl. soft costs. Opex: every cell replacement and bare cleaning over the life, and (price cases) "
                  "the electricity bought to cover the energy lost over the life (every loss of the design cycle, "
@@ -1063,19 +1275,25 @@ def write_batch_report(log, out_path=None):
                  "electricity as an equal yearly cost). '-': the item does not apply to that design."
                  + (f" Under $0.05M in every case (not shown): {', '.join(sorted(small))}." if small else ''),
                  size=8.5, color=DIM)
+        if elbows:
+            doc.h1('Elbow designs by operating mode')
+            _elbow_table(doc, elbows)
 
     # setup and bounds
     from . import batch as B
-    setups, media_of = {}, {}
+    setups, media_of, mode_cases = {}, {}, {}
     for c in cases:                     # one per operating mode (a sweep's fixed values, the storage media: one setup)
         s = _mode(c)
         media_of.setdefault(s, []).append(_variant(c))
+        mode_cases.setdefault(s, []).append(c)
         if c['opt'] and s not in setups:
             setups[s] = c['opt']
     if setups:
         doc.h1('Setup and search bounds')
         for s, opt in setups.items():
-            doc.h2(_pretty(s))
+            head = _group_head(mode_cases[s], cases)
+            if head and len(setups) > 1:
+                doc.h2(head)
             doc.kv(_setup_rows(opt, list(dict.fromkeys(m for m, _ in media_of[s])),
                                list(dict.fromkeys(d for _, d in media_of[s]))), w0=2.4)
         opt = next(iter(setups.values()))

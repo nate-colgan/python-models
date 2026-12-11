@@ -81,9 +81,9 @@ NOTES = {
     'pilot': "Pilot (2027): eta_in / eta_out 0.95; heater supply 60 V; heat rejection 1/30 kWe per kWth; cell efficiency the quadratic fit; cells $36.5/cm2 all-in module cost (cells push the optimum "
              "toward high flux: consider raising the avg_flux bound).",
     'foak': "FOAK (2028 Phase 1): heater supply 80 V; heat rejection 1/50 kWe per kWth; 2-junction tandem cells on the contractor's model (2J_SS, Sylvia "
-            "Spruytte Dec 2026, designed for the emitter temperature at the target flux). Storage 'graphite' at $0.75/kg is baked anode-type carbon: a different "
+            "Spruytte Dec 2026, designed for the emitter temperature at the target flux). Storage carbon block at $0.75/kg is baked anode-type carbon: a different "
             "material (density, conductivity, purity), priced here only.",
     'noak': "NOAK (2034 Phase 3): heater supply 100 V; heat rejection 1/50 kWe per kWth; 2-junction tandem cells on the contractor's model (2J_SS, Sylvia "
-            "Spruytte Dec 2026, designed for the emitter temperature at the target flux). Storage 'graphite' at $0.50/kg is baked anode-type carbon: a different "
+            "Spruytte Dec 2026, designed for the emitter temperature at the target flux). Storage carbon block at $0.50/kg is baked anode-type carbon: a different "
             "material (density, conductivity, purity), priced here only.",
 }
