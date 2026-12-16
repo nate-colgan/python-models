@@ -198,7 +198,8 @@ class GraphiteBlock:
 
 
 class PowerStick:
-    def __init__(self, axial_steps: int, width: float, height: float, cooling_temp: float, f_bare: float, f_active: float, liner_bool: bool, liner_width: float = None, emissivity_table: list = None):
+    def __init__(self, axial_steps: int, width: float, height: float, cooling_temp: float, f_bare: float, f_active: float, liner_bool: bool, liner_width: float = None, emissivity_table: list = None,
+                 f_gap: float = 0.0, eps_gap: float = 1.0):
         """
         Initialize the PowerStick object with its physical properties.
 
@@ -211,6 +212,9 @@ class PowerStick:
         liner_bool (bool): Whether a tungsten liner is present.
         liner_width (float): Square side length of the tungsten liner [m]; r_liner = 2*liner_width/pi.
         emissivity_table (list): List of tuples containing wavelength ranges and corresponding emissivities.
+        f_gap (float): Fraction of powerstick area that is gas-director curtain gap (thermal/gas_curtain.py; 0 = no
+            gas director). Cell-covered fraction f_cov = 1 - f_bare - f_gap.
+        eps_gap (float): Curtain-gap emissivity, every band, constant (not in the table: never darkens).
         """
         self.num_ax_steps = axial_steps
         self.width = width
@@ -221,8 +225,33 @@ class PowerStick:
         self.emissivity_table = emissivity_table if emissivity_table is not None else []
         self.f_bare = f_bare
         self.f_active = f_active
+        self.f_gap = float(f_gap or 0.0)
+        self.eps_gap = float(eps_gap)
+        if not 0.0 < self.f_cov <= 1.0:
+            raise ValueError(f"PowerStick: f_bare {f_bare:g} + f_gap {self.f_gap:g} leave no cell-covered area")
         self.liner_bool = liner_bool
         self.liner_width = liner_width
+
+    @property
+    def f_cov(self):
+        """Cell-covered fraction of the stick face: 1 - f_bare - f_gap."""
+        return 1.0 - self.f_bare - self.f_gap
+
+    @property
+    def f_cell(self):
+        """Active-cell fraction of the stick face: f_cov x f_active."""
+        return self.f_cov * self.f_active
+
+    @property
+    def f_inact(self):
+        """Inactive (covered, not generating) fraction of the stick face: f_cov x (1 - f_active)."""
+        return self.f_cov * (1.0 - self.f_active)
+
+    def band_emissivity(self, e_act, e_bare, e_inact):
+        """Area-weighted stick emissivity in a band and the shares of the absorbed power: (eps_bar, active-cell
+        share, curtain-gap share). Bare + inactive share = 1 - the other two."""
+        ep = (self.f_bare * e_bare + self.f_gap * self.eps_gap + self.f_cell * e_act + self.f_inact * e_inact)
+        return ep, self.f_cell * e_act / ep, self.f_gap * self.eps_gap / ep
 
     def update_emissivity_table(self, new_emissivity_table):
         self.emissivity_table = new_emissivity_table
@@ -255,18 +284,18 @@ class PowerStick:
         V_panel = 1  #voltage on panel, update
 
         for i, (wavelength_range, emis_active, emis_bare, emis_inactive) in enumerate(self.emissivity_table):
-            avg_panel_emis = self.f_bare * emis_bare + (1 - self.f_bare) * self.f_active * emis_active + (1 - self.f_bare) * (1 - self.f_active) * emis_inactive
-            absorbed_energy_bare += incident_energy_bins[wavelength_range] * self.f_bare * emis_bare / avg_panel_emis
-            absorbed_energy_inactive += incident_energy_bins[wavelength_range] * (1 - self.f_bare) * (1 - self.f_active) * emis_inactive / avg_panel_emis
+            avg_panel_emis = self.band_emissivity(emis_active, emis_bare, emis_inactive)[0]
+            absorbed_energy_bare += incident_energy_bins[wavelength_range] * (self.f_bare * emis_bare + self.f_gap * self.eps_gap) / avg_panel_emis
+            absorbed_energy_inactive += incident_energy_bins[wavelength_range] * self.f_inact * emis_inactive / avg_panel_emis
             if i == 0:  # First bin is below the bandgap
-                absorbed_energy_below_bandgap += incident_energy_bins[wavelength_range] * (1 - self.f_bare) * self.f_active * emis_active / avg_panel_emis
+                absorbed_energy_below_bandgap += incident_energy_bins[wavelength_range] * self.f_cell * emis_active / avg_panel_emis
                 elec_flux += incident_photon_bins[wavelength_range] * P_collect * e_charge * V_panel
             elif i == 1:  # Second bin is above the bandgap
-                absorbed_energy_above_bandgap += incident_energy_bins[wavelength_range] * (1 - self.f_bare) * self.f_active * emis_active / avg_panel_emis
+                absorbed_energy_above_bandgap += incident_energy_bins[wavelength_range] * self.f_cell * emis_active / avg_panel_emis
 
         absorbed_heat = (absorbed_energy_below_bandgap + absorbed_energy_above_bandgap + absorbed_energy_bare + absorbed_energy_inactive) * self.A_step
         cell_flux = (absorbed_energy_below_bandgap + absorbed_energy_above_bandgap) * self.A_step
-        flux_wcm2 = cell_flux / (self.A_step * (1 - self.f_bare) * self.f_active * 1e4)
+        flux_wcm2 = cell_flux / (self.A_step * self.f_cell * 1e4)
         eff = panel_efficiency(bandgap, T_emitter, flux=flux_wcm2)
         electricity = cell_flux * eff
         waste_heat = absorbed_heat - electricity
@@ -314,7 +343,7 @@ class PowerStick:
 
             for (wavelength_range, emis_active, emis_bare, emis_inactive) in self.emissivity_table:
                 if wavelength_range[0] <= wavelength < wavelength_range[1]:
-                    avg_panel_emis = self.f_bare * emis_bare + (1 - self.f_bare) * self.f_active * emis_active + (1 - self.f_bare) * (1 - self.f_active) * emis_inactive
+                    avg_panel_emis = self.band_emissivity(emis_active, emis_bare, emis_inactive)[0]
                     incident_energy_bins[tuple(wavelength_range)] += (
                         spectral_radiance[i] * (band_width) / (view_factor *
                                     (1 - emitter_emis) / emitter_emis + 1 + (1 - avg_panel_emis) / avg_panel_emis)

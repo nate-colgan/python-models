@@ -52,7 +52,7 @@ def run_discharge(cfg, print_interval=0, dt_scale=1.0, dt_at_shade_limit=None, d
 def cell_flux(m, r):
     """Cell flux on the active area [W/cm2] per recorded step (as the shade controller)."""
     ps = m.powerstick
-    A_act = 4 * ps.width * ps.height * (1 - ps.f_bare) * ps.f_active * 1e4
+    A_act = 4 * ps.width * ps.height * getattr(ps, "f_cov", 1.0 - ps.f_bare) * ps.f_active * 1e4
     return np.asarray(r['Q_cell'], float) / A_act
 
 

@@ -54,7 +54,7 @@ heater:
   wall_ratio: 0.1          # tube wall / OD
   legs: 1                  # strips in series
   density: 1850.0          # kg/m3 element graphite
-  max_temperature: 2873    # K  heater surface limit (2600 C)
+  max_temperature: 2973    # K  heater surface limit (2700 C; Nate 2026-12-11 for the 2600 C block case, was 2600 C)
   max_power_per_m: 53900   # W/m power cap per m of heater (= block height)
   emissivity: null         # null -> graphite gray model (graphite_emissivity.gray) at the element T; a number = gray constant
   area_ratio: 2.81         # cavity / element diameter: fallback only if a cycle check's heater search fails

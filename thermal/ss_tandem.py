@@ -8,13 +8,20 @@ revises her model: edit the parameter file, rerun the generator (new file name),
 No refitting by hand.
 
 Model (per cm2 of cell; her figure titles):
-  - incident spectrum: hemispherical blackbody at the emitter temperature, view factor 1;
-  - every photon above a junction's gap is absorbed (a_above = 1), 10 % of them make no current (f_parasitic:
-    front grid, contact layers, uncollected carriers; their energy stays in the cell as heat);
+  - incident spectrum: hemispherical blackbody (emitter 'blackbody') or gray body of the given emissivity
+    (emitter 'gray', emissivity) at the emitter temperature, view factor 1;
+  - a fraction a_above of the photons above the bottom gap is absorbed (the rest reflected / shaded: in the plant
+    model it goes back to the emitter); 10 % of the absorbed ones make no current (f_parasitic: free-carrier and
+    doping absorption, alloy disorder, dislocations; their energy stays in the cell as heat);
   - below the bottom gap 98 % is reflected back to the emitter (R_sub), the rest is absorbed as heat;
-  - series-connected junctions, top first; each Voc = Eg/q - W_oc (0.2 V) at 25 C, -2 mV/K per junction;
-  - diode n = 1 maximum power point, no series resistance;
+  - series-connected junctions, top first; each Voc = Eg/q - W_oc at 25 C, -2 mV/K per junction;
+  - power: diode n = 1 maximum power point, no series resistance (fill_factor absent / 0), or a fixed fill
+    factor: P = Jsc x sum Voc x FF, Jsc = the smallest junction photocurrent (fill_factor, e.g. 0.85);
   - cell temperature = 25 C sink + R_th (0.5 K cm2/W) x cell heat flux (fixed point).
+Versions (parameter files in data/; Nate 2026-12-11):
+  'bull' = her Dec 7 model (ss_tandem_params.json: blackbody, a_above 1, W_oc 0.2 V, diode MPP; ss_tandem_2J.npz)
+  'bear' = her v4 of Dec 9 (ss_tandem_params_bear.json: gray 0.88, 10 % above-gap reflection / shading,
+           W_oc 0.3 V, FF 0.85; ss_tandem_2J_bear.npz)
 eta_inband = P_max / Q_above (Q_above includes the 10 % lost in the cell) is what the optimizer multiplies by
 its own above-gap absorbed power; the table stores it.
 
@@ -43,11 +50,14 @@ GENERATOR_VERSION = '1.0'
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PARAMS_FILE = os.path.join(REPO, 'data', 'ss_tandem_params.json')
 TABLE_FILE = os.path.join(REPO, 'data', 'ss_tandem_2J.npz')
+PARAMS_FILE_BEAR = os.path.join(REPO, 'data', 'ss_tandem_params_bear.json')
+TABLE_FILE_BEAR = os.path.join(REPO, 'data', 'ss_tandem_2J_bear.npz')
 
 # parameter-file key -> SSParams field
 _KEYS = {'n_junctions': 'n_junctions', 'R_sub': 'R_sub', 'a_above': 'a_above', 'f_parasitic': 'f_parasitic',
          'W_oc_V': 'W_oc', 'T_ref_C': 'T_ref_C', 'dVoc_dT_V_per_K': 'dVoc_dT', 'n_ideal': 'n_ideal',
-         'Rs_ohm_cm2': 'Rs', 'R_th_K_cm2_per_W': 'R_th', 'T_sink_C': 'T_sink_C'}
+         'Rs_ohm_cm2': 'Rs', 'R_th_K_cm2_per_W': 'R_th', 'T_sink_C': 'T_sink_C', 'emissivity': 'emissivity',
+         'fill_factor': 'ff'}
 
 
 @dataclass(frozen=True)
@@ -64,13 +74,22 @@ class SSParams:
     Rs: float = 0.0
     R_th: float = 0.5
     T_sink_C: float = 25.0
+    emissivity: float = 1.0      # emitter: 1 = blackbody, < 1 = gray body
+    ff: float = 0.0              # fixed fill factor (P = Jsc x Voc x FF); 0 = diode maximum power point
 
     @classmethod
     def from_dict(cls, d):
-        """From the parameter-file dict (its key names). Only a blackbody emitter with view factor 1 is modeled."""
-        if str(d.get('emitter', 'blackbody')).lower() != 'blackbody' or float(d.get('view_factor', 1.0)) != 1.0:
-            raise ValueError("ss_tandem: only emitter 'blackbody' with view_factor 1 is modeled")
-        return cls(**{f: (int(d[k]) if f == 'n_junctions' else float(d[k])) for k, f in _KEYS.items() if k in d})
+        """From the parameter-file dict (its key names). Emitter 'blackbody' (emissivity 1) or 'gray' (with its
+        emissivity), view factor 1."""
+        em = str(d.get('emitter', 'blackbody')).lower()
+        if em not in ('blackbody', 'gray') or float(d.get('view_factor', 1.0)) != 1.0:
+            raise ValueError("ss_tandem: emitter 'blackbody' or 'gray' with view_factor 1 only")
+        if em == 'blackbody' and float(d.get('emissivity', 1.0)) != 1.0:
+            raise ValueError("ss_tandem: a blackbody emitter has emissivity 1 (use emitter 'gray')")
+        if em == 'gray' and 'emissivity' not in d:
+            raise ValueError("ss_tandem: emitter 'gray' needs its emissivity")
+        return cls(**{f: (int(d[k]) if f == 'n_junctions' else float(d[k] or 0.0)) for k, f in _KEYS.items()
+                      if k in d})
 
     def to_file_dict(self):
         inv = {f: k for k, f in _KEYS.items()}
@@ -90,16 +109,18 @@ def _cum(y):
 
 
 @functools.lru_cache(maxsize=512)
-def _spectra(T_e_C):
+def _spectra(T_e_C, emissivity=1.0):
     T = T_e_C + 273.15
     with np.errstate(over='ignore'):
         phi = CPH * E ** 2 / np.expm1(E / (KB * T)) / 1e4        # photons / (s cm2 eV)
+    if emissivity != 1.0:
+        phi = emissivity * phi                                   # gray body
     return _cum(phi), _cum(phi * E * Q)                          # (photons/s/cm2, W/cm2) from E = 0
 
 
-def spectra(T_e_C):
-    """Cumulative photon flux and power from E = 0 (blackbody, VF = 1), cached by temperature."""
-    return _spectra(float(T_e_C))
+def spectra(T_e_C, emissivity=1.0):
+    """Cumulative photon flux and power from E = 0 (gray body of this emissivity, 1 = blackbody; VF = 1), cached."""
+    return _spectra(float(T_e_C), float(emissivity))
 
 
 def _at(c, e):
@@ -109,7 +130,7 @@ def _at(c, e):
 def performance(T_e_C, gaps, p=SSParams()):
     """Cell of the given gaps [eV] (any number of series junctions) under a blackbody emitter at T_e_C ->
     dict(P_max, J_mp, Jph, Voc, Q_above, Q_below, T_cell_C, eta_total, eta_inband, gaps). Fluxes per cm2 of cell."""
-    F, P = spectra(T_e_C)
+    F, P = spectra(T_e_C, p.emissivity)
     g = np.sort(np.asarray(gaps, float))[::-1]                  # top junction first
     edges = np.concatenate([[np.inf], g])
     Jph = np.array([Q * p.a_above * (1 - p.f_parasitic) * (_at(F, edges[i]) - _at(F, edges[i + 1]))
@@ -121,13 +142,17 @@ def performance(T_e_C, gaps, p=SSParams()):
     for _ in range(60):                                         # cell temperature fixed point
         Vt = p.n_ideal * KB * (Tc + 273.15)
         Voc = g - p.W_oc + p.dVoc_dT * (Tc - p.T_ref_C)         # per junction
-        J0 = Jph / np.expm1(Voc / Vt)
+        if p.ff:                                                # fixed fill factor (her v4): P = Jsc Voc FF
+            J_mp = float(Jph.min())                             # series: the smallest photocurrent (Jsc)
+            P_max = J_mp * float(np.sum(Voc)) * p.ff
+        else:                                                   # diode maximum power point
+            J0 = Jph / np.expm1(Voc / Vt)
 
-        def negP(J):
-            return -J * (np.sum(Vt * np.log1p((Jph - J) / J0)) - J * p.Rs)
-        r = minimize_scalar(negP, bounds=(1e-9 * Jph.min(), Jph.min() * (1 - 1e-12)),
-                            method='bounded', options={'xatol': 1e-11 * Jph.min()})
-        P_max, J_mp = -r.fun, r.x
+            def negP(J):
+                return -J * (np.sum(Vt * np.log1p((Jph - J) / J0)) - J * p.Rs)
+            r = minimize_scalar(negP, bounds=(1e-9 * Jph.min(), Jph.min() * (1 - 1e-12)),
+                                method='bounded', options={'xatol': 1e-11 * Jph.min()})
+            P_max, J_mp = -r.fun, r.x
         Tc_new = p.T_sink_C + p.R_th * (Q_abs - P_max)
         if abs(Tc_new - Tc) < 1e-7:
             Tc = Tc_new
@@ -252,9 +277,12 @@ def map_grid(p=SSParams(), T=None, Eb=None):
 
 
 def _title(p):
-    return (f"VF = 1, {p.R_sub * 100:g}% sub-gap reflectance, {p.f_parasitic * 100:g}% parasitic above-gap absorption, "
-            f"Voc = Eg/q - {p.W_oc:g} V at {p.T_ref_C:g} C, {p.dVoc_dT * 1e3:g} mV/C per junction, n = {p.n_ideal:g}, "
-            f"Rs = {p.Rs:g} ohm cm2, R_th = {p.R_th:g} C cm2/W, {p.T_sink_C:g} C sink")
+    em = 'blackbody' if p.emissivity == 1.0 else f"gray emitter eps = {p.emissivity:g}"
+    pw = f"FF = {p.ff:g}" if p.ff else f"n = {p.n_ideal:g} diode MPP, Rs = {p.Rs:g} ohm cm2"
+    return (f"{em}, VF = 1, above-gap refl./shading {(1 - p.a_above) * 100:g}%, {p.R_sub * 100:g}% sub-gap "
+            f"reflectance, {p.f_parasitic * 100:g}% parasitic above-gap absorption, Voc = Eg/q - {p.W_oc:g} V at "
+            f"{p.T_ref_C:g} C, {p.dVoc_dT * 1e3:g} mV/C per junction, {pw}, R_th = {p.R_th:g} C cm2/W, "
+            f"{p.T_sink_C:g} C sink")
 
 
 def plot_maps(p=SSParams(), out_dir='.', label='SS', T=None, Eb=None, grid=None):

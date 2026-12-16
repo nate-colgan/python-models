@@ -64,6 +64,9 @@ DESC = {
     'objective.mode': ('', 1, "'lifetime_cost': capex + opex (O&M + energy lost at elec_price); 'min_capex': capex + "
                               "O&M opex at an RTE target; 'max_rte': the highest RTE (capex reported)"),
     'deposition.surfaces': ('', 1, "where carbon deposits on the stick: 'all', 'bare' (cells clean) or 'none'"),
+    'gas_curtain.enabled': ('', 1, 'gas director on the stick (thermal/gas_curtain.py): more bare area, a curtain gap, '
+                                   'blowers while discharging, less deposit on the cells'),
+    'gas_curtain.cell_deposition_factor': ('-', 1, 'gas director: deposit on the cells / without it (bare area unchanged)'),
     'objective.rte_target': ('-', 1, 'min_capex mode: net RTE target (the design must reach it)'),
     'objective.rte_tol': ('-', 1, 'min_capex mode: the optimum is trimmed to RTE in [target, target + rte_tol] at detailed settings'),
     'costs.cell_per_cm2': ('$/cm2', 1, 'cells, per cm2 of cell-covered stick face (also each replacement)'),
@@ -621,7 +624,9 @@ def _design(doc, b):
         ('AC sold per cycle', f"{b['E_out_MWh']:,.0f} MWh gross, {b['E_net_MWh']:,.0f} MWh net of parasitic loads"),
         ('Fans per cycle (in the RTE)', f"floor cooling {b['E_floor_fan_MWh']:.1f} MWh (charge + discharge), heat "
                                         f"rejection {b['E_rej_fan_MWh']:.1f} MWh"
-                                        + (' (sticks)' if 'E_rej_lead_MWh' in b else '')),
+                                        + (' (sticks)' if 'E_rej_lead_MWh' in b else '')
+                                        + (f", gas-director blowers {b['E_blower_MWh']:.1f} MWh (discharge)"
+                                           if b.get('gas_director') else '')),
         ('Cycle', f"charge {b['t_charge_hr']:.1f} h, hold {b['t_hold_hr']:.1f} h, discharge {b['t_discharge_hr']:.1f} h "
                   f"clean / {b['t_discharge_deg_hr']:.1f} h at 2x life-mean wear"),
         ('Energy vs target (clean)', f"{b['energy_mismatch'] * 100:+.1f}%"),
@@ -640,6 +645,21 @@ def _design(doc, b):
         ('Wear state of the averaging run', f"D_cell {b['D_cell_end']:.4f}, D_bare {b['D_bare_end']:.4f} "
                                             f"(2x the life-mean)"),
     ])
+    gd = b.get('gas_director')
+    if gd:                                       # gas director on the stick (thermal/gas_curtain.py)
+        doc.h2('Gas director')
+        doc.kv([
+            ('Stick area', f"bare {gd['f_bare']:.3f}, curtain gap {gd['f_gap']:.3f} (emissivity {gd['eps_gap']:g}, "
+                           f"constant), active cells {gd['f_cell']:.3f}, inactive {gd['f_inact']:.3f}"),
+            ('Heat on the curtain gap', f"{gd['Q_gap_kW']:,.1f} kW per stick while discharging, "
+                                        f"{gd['gap_pct_of_cell']:.1f}% of the heat on the active cells "
+                                        f"(to the stick cooling water: in the heat rejection, against RTE)"),
+            ('Blowers', f"{gd['P_blower_kW']:,.2f} kW per stick ({gd['V_dot_m3s']:.3f} m3/s, supply slot "
+                        f"{gd['w_slot_mm']:.2f} mm), {gd['P_blower_plant_kW']:,.0f} kW plant, "
+                        f"{gd['E_blower_MWh']:,.1f} MWh per cycle (discharge only, in the RTE)"),
+            ('Cell deposition', f"x {gd['cell_factor_applied']:g}: {gd['d_cells_nm'] * 1e3:.3f} pm per cycle on the "
+                                f"cells, {gd['d_nm'] * 1e3:.3f} pm on the bare area"),
+        ])
     lab = {'flux_target': 'target [W_t/cm2]', 'frac_above': 'time above target band', 'frac_band': 'time in target band',
            'frac_below': 'time below target band', 'flux_std': 'flux std [W_t/cm2]',
            'flux_rms': 'rms about target [W_t/cm2]', 'flux_max': 'max flux [W_t/cm2]', 'flux_end': 'flux at end [W_t/cm2]'}
@@ -1357,18 +1377,23 @@ def _opt_cells(doc, case_name, cy, cfg, out_dir):
     except Exception:                                  # noqa: BLE001
         info = None
     doc.h2('Cell efficiency in this run')
-    if case.name == '2J_SS':
-        pf = case.table.meta['params']
-        doc.para(f"This run uses the 2J_SS cells: series-connected 2-junction tandems on the cell contractor's model "
-                 f"({case.source}; table {case.label}, thermal/ss_tandem.py), designed for one emitter (liner "
-                 f"inner-face) temperature T_design. Her assumptions: blackbody emitter, view factor 1, "
-                 f"{pf['R_sub'] * 100:g}% sub-gap reflectance, {pf['f_parasitic'] * 100:g}% of the absorbed above-gap "
-                 f"photons make no current (lost as heat in the cell), Voc = Eg/q - {pf['W_oc_V']:g} V at "
-                 f"{pf['T_ref_C']:g} C and {pf['dVoc_dT_V_per_K'] * 1e3:g} mV/C per junction, an ideal diode (n = "
-                 f"{pf['n_ideal']:g}), cells at a {pf['T_sink_C']:g} C sink + {pf['R_th_K_cm2_per_W']:g} K cm2/W. The "
+    if CELLS.is_ss(case):
+        p = case.table.params
+        emit = 'blackbody emitter' if p.emissivity == 1.0 else f"gray emitter of emissivity {p.emissivity:g}"
+        refl = (f", {(1 - p.a_above) * 100:.3g}% of the above-gap light reflected or shaded (back to the emitter)"
+                if p.a_above < 1.0 else '')
+        power = (f"a fixed fill factor of {p.ff:g} (P = Jsc x Voc x FF)" if p.ff
+                 else f"an ideal diode (n = {p.n_ideal:g}) at its maximum power point")
+        doc.para(f"This run uses the {case.name} cells: series-connected 2-junction tandems on the cell contractor's "
+                 f"model ({case.source}; table {case.label}, thermal/ss_tandem.py), designed for one emitter (liner "
+                 f"inner-face) temperature T_design. Her assumptions: {emit}, view factor 1{refl}, "
+                 f"{p.R_sub * 100:g}% sub-gap reflectance, {p.f_parasitic * 100:.3g}% of the absorbed above-gap "
+                 f"photons make no current (lost as heat in the cell), Voc = Eg/q - {p.W_oc:g} V at "
+                 f"{p.T_ref_C:g} C and {p.dVoc_dT * 1e3:g} mV/C per junction, {power}, cells at a {p.T_sink_C:g} C "
+                 f"sink + {p.R_th:g} K cm2/W. The "
                  f"bottom bandgap maximizes the total efficiency at T_design" + (f", lowered by {-case.dEg:.2f} eV for "
                  f"more power per cm2" if case.dEg else '') + f"; the top gap maximizes power for it. The bottom gap "
-                 f"sets the cell bin edge; absorptance {case.abs_above:g} above the gap (the {pf['f_parasitic'] * 100:g}% "
+                 f"sets the cell bin edge; absorptance {case.abs_above:g} above the gap (the {p.f_parasitic * 100:.3g}% "
                  f"loss is inside the efficiency) and {case.abs_below:g} below it. The efficiency applies to the power "
                  f"absorbed ABOVE the gap, eta_inband(T_emitter, T_design), with both gaps fixed away from T_design; "
                  f"all below-gap absorption is heat. The 'DC / absorbed' efficiency in this report (eta_total) therefore "

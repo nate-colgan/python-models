@@ -110,13 +110,12 @@ class LinerTable:
         tab = ps.emissivity_table
         wl, bw = sim._spectral_grid(tab)
         wl_m = wl * 1e-6
-        f_bare, f_active = ps.f_bare, ps.f_active
-        avg, act = np.zeros(wl.size), np.zeros(wl.size)
+        # stick: bare, gas-director curtain gap (constant emissivity, thermal/gas_curtain.py), active and
+        # inactive cells, lumped per node; act / gap = the active cells' / the gap's share of the absorbed power
+        avg, act, gap = np.zeros(wl.size), np.zeros(wl.size), np.zeros(wl.size)
         for (rng, e_act, e_bare, e_inact) in tab:
             m = (wl >= rng[0]) & (wl < rng[1])
-            ep = f_bare * e_bare + (1 - f_bare) * f_active * e_act + (1 - f_bare) * (1 - f_active) * e_inact
-            avg[m] = ep
-            act[m] = (1 - f_bare) * f_active * e_act / ep
+            avg[m], act[m], gap[m] = ps.band_emissivity(e_act, e_bare, e_inact)
         T = np.arange(350.0, 3600.0, 2.0) if T_in_grid is None else np.asarray(T_in_grid, float)
         Tc = T[:, None]
         with np.errstate(over='ignore'):
@@ -130,6 +129,7 @@ class LinerTable:
         denom = (r_ps / r_l) * (1 - eps_in) / eps_in + 1 + (1 - avg) / avg
         q_ps = (B * bw / denom).sum(1)                 # per unit stick area
         q_cell = (B * bw * act / denom).sum(1)
+        q_gap = (B * bw * gap / denom).sum(1)          # absorbed by the curtain gap (0 without a gas director)
         above = wl < tab[0][0][1]                      # nodes above the cell gap (first band)
         q_above = (B * bw * act * above / denom).sum(1)
         ratio = (4 * ps.width) / (2 * np.pi * r_l)     # stick area / liner outer area
@@ -148,10 +148,11 @@ class LinerTable:
             raise RuntimeError("liner table: T_out(T_in) not monotone")
         self.T_out, self.T_in = T_o, T
         self.q_out, self.q_cell = q_out, q_c
+        self.q_gap = q_gap * ratio                     # per unit liner outer area
         self.dq_out = np.gradient(q_out, T_o)
         self.dq_cell = np.gradient(q_c, T_o)
         self.band_gap = tab[0][0][1]
-        self.f_cell_area = (1 - f_bare) * f_active
+        self.f_cell_area = ps.f_cell
         self.ratio = ratio
         # spectral data kept for the liner-bottom model (per quadrature node)
         e_bare = np.zeros(wl.size)
@@ -179,6 +180,11 @@ class LinerTable:
         if self.material in LINER_GRAY:
             return np.zeros(np.shape(T))
         return _dgr_emis(T, self._gray)
+
+    def q_gap_at(self, T_out):
+        """Heat absorbed by the gas-director curtain gap per unit liner outer area at liner outer-face T_out
+        (0 without a gas director)."""
+        return np.interp(T_out, self.T_out, self.q_gap)
 
     def above_frac(self, T_out):
         """Above-gap share of the heat absorbed by the active cells, at liner outer-face T_out."""
@@ -400,7 +406,7 @@ class AxialRadiation:
         self.A_L = A[self.iL]
         self.A_B = A[self.iB]
         ps = sim.powerstick
-        self.A_cell_cm2_seg = ps.A_step * (1 - ps.f_bare) * ps.f_active * 1e4
+        self.A_cell_cm2_seg = ps.A_step * ps.f_cov * ps.f_active * 1e4
         self.A_cell_cm2 = self.A_cell_cm2_seg * na
         self._x = None
         self._f = None
@@ -716,6 +722,7 @@ class AxialRadiation:
         Q_elec = electric_power(self.sim, self.liner, Q_cell, sol['T_liner_in'], sol['T_liner_out'],
                                 self.A_cell_cm2_seg)
         Q_waste = sol['Q_ps'] - Q_elec
+        self.sim._step_Q_gap = float((self.liner.q_gap_at(sol['T_liner_out']) * self.A_L).sum())   # curtain gap
         nanv = np.full(self.n, np.nan)
         self.sim._step_temps = {
             'T_liner_out': sol['T_liner_out'],
@@ -951,6 +958,7 @@ class VaneHybridRadiation:
         Q_cell = sol['Q_cell']
         Q_elec = electric_power(self.sim, self.liner, Q_cell, sol['T_liner_in'], sol['T_liner_out'],
                                 self.A_cell_cm2_seg)
+        self.sim._step_Q_gap = float((self.liner.q_gap_at(sol['T_liner_out']) * self.A_L).sum())   # curtain gap
         self.sim._step_temps = {
             'T_liner_out': sol['T_liner_out'],
             'T_foil_inner': np.full(self.n_act, np.nan),

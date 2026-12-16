@@ -26,6 +26,10 @@ Cases (YAML powerstick.cell_case / optimizer cells.case; a flat powerstick.cell_
                 cm2 at some efficiency. T_design must lie on the table's axis (1300-2200 C): a flux target that
                 needs a T_design outside it raises CellDesignOutOfRange (the optimizer: infeasible). Off-design
                 beyond the table's +-400 C: clamped, with a warning. About 2-3 points below 2J_opt.
+  '2J_SS_bull'  = '2J_SS': her Dec 7 model (data/ss_tandem_2J.npz). Nate 2026-12-11.
+  '2J_SS_bear'  her v4 model of Dec 9 (data/ss_tandem_2J_bear.npz from ss_tandem_params_bear.json: gray 0.88
+                emitter, 10 % above-gap reflection / shading -> absorptance 0.90 above the gap, Voc = Eg/q - 0.3 V,
+                FF 0.85). Same use as 2J_SS. A cells.table given with either name wins over its default table.
 
 Cell basis of the _opt cases ("moderate"): sub-bandgap reflectance 98 %, above-gap absorptance 0.95, IQE 0.98;
 Voc 70 mV above the radiative limit per junction (record cells ~85 mV); series resistance 15 mOhm cm2, series
@@ -44,6 +48,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .properties import cell_efficiency
+from . import gas_curtain as GC
 
 C2K = 273.15
 HC_EV_UM = 1.239841984                 # h c [eV um]
@@ -113,11 +118,11 @@ class SSCase:
     basis = 'above_gap'
     strict_range = True
 
-    def __init__(self, table=None, dEg=0.0):
+    def __init__(self, table=None, dEg=0.0, name='2J_SS'):
         from . import ss_tandem as SS
-        self.table = SS.load_table(os.path.abspath(table or SS.TABLE_FILE))
+        self.table = SS.load_table(os.path.abspath(table or SS_TABLES[name.lower()]()))
         t, pf = self.table, self.table.meta['params']
-        self.name = '2J_SS'
+        self.name = name
         self.label = t.meta.get('label')
         self.source = t.meta.get('source')
         self.abs_above = float(pf['a_above'])
@@ -180,9 +185,29 @@ class SSCase:
 _SS_CACHE = {}
 
 
+def _ss_table(attr):
+    def f():
+        from . import ss_tandem as SS
+        return getattr(SS, attr)
+    return f
+
+
+# 2J_SS case names (lower case) -> their default table file; '2J_SS' = '2J_SS_bull' (Nate 2026-12-11)
+SS_TABLES = {'2j_ss': _ss_table('TABLE_FILE'), '2j_ss_bull': _ss_table('TABLE_FILE'),
+             '2j_ss_bear': _ss_table('TABLE_FILE_BEAR')}
+SS_NAMES = {'2j_ss': '2J_SS', '2j_ss_bull': '2J_SS_bull', '2j_ss_bear': '2J_SS_bear'}
+
+
+def is_ss(case):
+    """True for a 2J_SS-family case object or name ('2J_SS', '2J_SS_bull', '2J_SS_bear')."""
+    n = case if isinstance(case, str) or case is None else getattr(case, 'name', '')
+    return str(n).lower() in SS_TABLES
+
+
 def get_case(name, dEg=0.0, table=None, **kw):
-    """Cell case object for '2J_opt' / '3J_opt' / '2J_SS'; None for None / 'fit' (the quadratic fit, or a flat
-    efficiency). dEg [eV] and table (a 2J_SS table file, default data/ss_tandem_2J.npz): 2J_SS only."""
+    """Cell case object for '2J_opt' / '3J_opt' / '2J_SS' ('2J_SS_bull', '2J_SS_bear'); None for None / 'fit' (the
+    quadratic fit, or a flat efficiency). dEg [eV] and table (a 2J_SS table file, default per name: bull / 2J_SS
+    data/ss_tandem_2J.npz, bear data/ss_tandem_2J_bear.npz): 2J_SS family only."""
     if 'R_sub' in kw:
         raise ValueError("2J_SS: R_sub comes from the table's parameter file; edit data/ss_tandem_params.json and "
                          "regenerate the table (tools/generate_ss_tandem_table.py)")
@@ -190,17 +215,18 @@ def get_case(name, dEg=0.0, table=None, **kw):
         raise TypeError(f"get_case: unexpected arguments {sorted(kw)}")
     if name is None or str(name).lower() in ('fit', 'none', ''):
         return None
-    if str(name).lower() == '2j_ss':
-        key = (os.path.abspath(table) if table else None, round(float(dEg or 0.0), 9))
+    nl = str(name).lower()
+    if nl in SS_TABLES:
+        key = (nl, os.path.abspath(table) if table else None, round(float(dEg or 0.0), 9))
         if key not in _SS_CACHE:
-            _SS_CACHE[key] = SSCase(table, dEg)
+            _SS_CACHE[key] = SSCase(table, dEg, name=SS_NAMES[nl])
         return _SS_CACHE[key]
     if float(dEg or 0.0) != 0.0:
         raise ValueError(f"cell case {name}: the bottom-gap offset dEg applies to 2J_SS only")
     for k, v in OPT_CASES.items():
-        if str(name).lower() == k.lower():
+        if nl == k.lower():
             return v
-    raise ValueError(f"unknown cell case {name!r}: None / 'fit' or one of {list(OPT_CASES) + ['2J_SS']}")
+    raise ValueError(f"unknown cell case {name!r}: None / 'fit' or one of {list(OPT_CASES) + list(SS_NAMES.values())}")
 
 
 def case_from_cfg(p):
@@ -222,15 +248,23 @@ def spectral_grid(table, m=10):
     return np.concatenate(wl), np.concatenate(w)
 
 
-def stick_bands(table, wl, f_bare, f_active):
+def stick_bands(table, wl, f_bare, f_active, f_gap=0.0, eps_gap=1.0, gap_share=False):
     """Per node: area-averaged stick emissivity, the active cells' share of it, and whether the node is above
-    the gap (wavelength < the first band's upper edge)."""
-    avg, act = np.zeros(wl.size), np.zeros(wl.size)
+    the gap (wavelength < the first band's upper edge). Four stick area types: bare f_bare, gas-director curtain
+    gap f_gap (emissivity eps_gap in every band; thermal/gas_curtain.py), and the cell-covered rest
+    f_cov = 1 - f_bare - f_gap, of which f_active active cells. gap_share: also return the curtain gap's share
+    of the absorbed power per node (4th value)."""
+    f_cov = 1.0 - f_bare - f_gap
+    f_cell, f_inact = f_cov * f_active, f_cov * (1.0 - f_active)
+    avg, act, gap = np.zeros(wl.size), np.zeros(wl.size), np.zeros(wl.size)
     for (rng, e_act, e_bare, e_inact) in table:
         m = (wl >= rng[0]) & (wl < rng[1])
-        ep = f_bare * e_bare + (1 - f_bare) * f_active * e_act + (1 - f_bare) * (1 - f_active) * e_inact
+        ep = f_bare * e_bare + f_gap * eps_gap + f_cell * e_act + f_inact * e_inact
         avg[m] = ep
-        act[m] = (1 - f_bare) * f_active * e_act / ep
+        act[m] = f_cell * e_act / ep
+        gap[m] = f_gap * eps_gap / ep
+    if gap_share:
+        return avg, act, wl < table[0][0][1], gap
     return avg, act, wl < table[0][0][1]
 
 
@@ -264,25 +298,28 @@ def opt_table(case, base_table, T_design_C):
     return [((lo, lam_g), case.abs_above, float(b0), float(i0)), ((lam_g, hi), case.abs_below, float(b1), float(i1))]
 
 
-def cell_flux(table, T_in, f_bare, f_active, r_ratio, eps_in_fn, m=10):
+def cell_flux(table, T_in, f_bare, f_active, r_ratio, eps_in_fn, m=10, f_gap=0.0, eps_gap=1.0):
     """Flux absorbed by the active cells [W/cm2 of cell] from a liner inner face at T_in [K] (array ok),
-    and its above-gap part."""
+    and its above-gap part. f_gap / eps_gap: gas-director curtain gap (see stick_bands)."""
     wl, bw = spectral_grid(table, m)
-    avg, act, above = stick_bands(table, wl, f_bare, f_active)
+    avg, act, above = stick_bands(table, wl, f_bare, f_active, f_gap, eps_gap)
     T = np.atleast_1d(np.asarray(T_in, float))[:, None]
     _, qc, qa = stick_exchange(planck(wl, T) * bw, eps_in_fn(wl, T), avg, act, above, r_ratio)
-    f_cell = (1 - f_bare) * f_active
+    f_cell = (1.0 - f_bare - f_gap) * f_active
     return qc / f_cell / 1e4, qa / f_cell / 1e4
 
 
-def design_temperature(case, base_table, f_bare, f_active, r_ratio, eps_in_fn, flux_wcm2, m=10):
+def design_temperature(case, base_table, f_bare, f_active, r_ratio, eps_in_fn, flux_wcm2, m=10, f_gap=0.0,
+                       eps_gap=1.0):
     """T_design [K]: the liner inner-face temperature at which clean cells of the case absorb flux_wcm2, with the
-    bin edge of that same temperature (self-consistent). eps_in_fn(wl_um, T) = liner inner-face emissivity."""
+    bin edge of that same temperature (self-consistent). eps_in_fn(wl_um, T) = liner inner-face emissivity.
+    f_gap / eps_gap: gas-director curtain gap (see stick_bands)."""
     from scipy.optimize import brentq
 
     def T_needed(T_d):
         tab = opt_table(case, base_table, T_d - C2K)
-        return brentq(lambda T: cell_flux(tab, T, f_bare, f_active, r_ratio, eps_in_fn, m)[0][0] - flux_wcm2,
+        return brentq(lambda T: cell_flux(tab, T, f_bare, f_active, r_ratio, eps_in_fn, m, f_gap, eps_gap)[0][0]
+                      - flux_wcm2,
                       400.0, 5000.0, xtol=1e-6)
     lo, hi = getattr(case, 'design_bracket_K', (1000.0, 3600.0))   # bin-edge temperatures the case covers
     g = lambda T_d: T_needed(T_d) - T_d                              # noqa: E731
@@ -315,8 +352,9 @@ def design_from_cfg(cfg, base_table=None, eps_in_fn=None):
     T_d = p.get('cell_design_T')
     src = 'powerstick.cell_design_T'
     if T_d is None:
-        T_d = design_temperature(case, base_table, p['f_bare'], p['f_active'], p['side_len'] / p['liner_side_len'],
-                                 eps_in_fn, cfg['storage']['avg_flux'])
+        fr = GC.fractions(cfg)                       # stick area fractions (gas director: bare / curtain gap)
+        T_d = design_temperature(case, base_table, fr['f_bare'], fr['f_active'], p['side_len'] / p['liner_side_len'],
+                                 eps_in_fn, cfg['storage']['avg_flux'], f_gap=fr['f_gap'], eps_gap=fr['eps_gap'])
         src = f"liner inner face at the {cfg['storage']['avg_flux']:g} W/cm2 target flux"
     try:
         T_d = float(T_d)
@@ -355,14 +393,16 @@ def liner_T_at_flux(cfg, base_table=None, eps_in_fn=None):
         mat = cfg.get('liner_material', 'tac')
         eps_in_fn = lambda wl, T: liner_eps_in(mat, wl, T, em)          # noqa: E731
     r_ratio = p['side_len'] / p['liner_side_len']
+    fr = GC.fractions(cfg)                           # stick area fractions (gas director: bare / curtain gap)
+    fb, fa, fg, eg = fr['f_bare'], fr['f_active'], fr['f_gap'], fr['eps_gap']
     case = None if p.get('cell_efficiency') is not None else case_from_cfg(p)
     table = base_table
     if case is not None:
         T_d = p.get('cell_design_T')
         if T_d is None:
-            return float(design_temperature(case, base_table, p['f_bare'], p['f_active'], r_ratio, eps_in_fn, flux))
+            return float(design_temperature(case, base_table, fb, fa, r_ratio, eps_in_fn, flux, f_gap=fg, eps_gap=eg))
         table = opt_table(case, base_table, float(T_d) - C2K)
-    return float(brentq(lambda T: cell_flux(table, T, p['f_bare'], p['f_active'], r_ratio, eps_in_fn)[0][0] - flux,
+    return float(brentq(lambda T: cell_flux(table, T, fb, fa, r_ratio, eps_in_fn, f_gap=fg, eps_gap=eg)[0][0] - flux,
                         400.0, 5000.0, xtol=1e-6))
 
 

@@ -363,7 +363,7 @@ class TinlessSimulation:
             raise NotImplementedError("optimized cell cases (cells.py) need the axial radiation model "
                                       "(radiation.axial: true)")
         band_gap   = ps.emissivity_table[0][0][1]
-        A_cell_cm2 = ps.A_step * (1 - ps.f_bare) * ps.f_active * 1e4
+        A_cell_cm2 = ps.A_step * ps.f_cov * ps.f_active * 1e4
         Q_rad       = np.zeros(n_ax)
         Q_elec      = np.zeros(n_ax)
         Q_cell      = np.zeros(n_ax)
@@ -399,7 +399,7 @@ class TinlessSimulation:
 
     def _compute_f_shade(self, T_dist):
         ps = self.powerstick
-        A_cell_cm2 = 4 * ps.width * ps.height * (1 - ps.f_bare) * ps.f_active * 1e4
+        A_cell_cm2 = 4 * ps.width * ps.height * ps.f_cov * ps.f_active * 1e4
 
         def _flux(fs):
             _, _, Q_cell, _, _ = self._step_calc(T_dist, f_shade=fs)
@@ -420,8 +420,12 @@ class TinlessSimulation:
         """f_shade search + radiation for one step. Local per-segment model, or the
         full-height enclosure model when build_tinless attached sim.axial_model."""
         ax = getattr(self, 'axial_model', None)
+        self._step_Q_gap = 0.0                 # heat on the gas-director curtain gap (the axial model sets it)
         if ax is not None:
             return ax.step(T_dist, control=use_shade)
+        if getattr(self.powerstick, 'f_gap', 0.0) > 0:
+            raise NotImplementedError("the gas director (gas_curtain.enabled) needs the axial radiation model "
+                                      "(radiation.axial: true)")
         f_shade = self._compute_f_shade(T_dist) if use_shade else 0.0
         return f_shade, self._step_calc(T_dist, f_shade=f_shade)
 
@@ -502,6 +506,7 @@ class TinlessSimulation:
         time_arr        = [0.0]
         Q_arr           = [Q0.sum()]
         Q_cell_arr      = [Q_cell0.sum()]
+        Q_gap_arr       = [self._step_Q_gap]   # absorbed by the gas-director curtain gap (0 without one)
         Q_elec_arr      = [Q_elec0.sum()]
         T_avg_arr       = [_Tavg(T)]
         T_inner_arr     = [float(T[:, 0] @ _wz)]
@@ -597,6 +602,7 @@ class TinlessSimulation:
                 Q_rad   = np.zeros(n_ax)
                 Q_elec  = np.zeros(n_ax)
                 Q_cell  = np.zeros(n_ax)
+                self._step_Q_gap = 0.0
                 T_liner = T[:, 0].copy()   # equilibrated with block inner wall
                 _st     = {k: np.full(n_ax, np.nan)
                            for k in ('T_liner_out', 'T_foil_inner', 'T_sh_in', 'T_sh_out')}
@@ -630,6 +636,7 @@ class TinlessSimulation:
             Q_sink_arr.append(0.0 if _Qs is None else float(_Qs.sum()))
             Q_arr.append(Q_rad.sum())
             Q_cell_arr.append(Q_cell.sum())
+            Q_gap_arr.append(self._step_Q_gap)
             Q_elec_arr.append(Q_elec.sum())
             T_avg_arr.append(_Tavg(T_new))
             T_inner_arr.append(float(T_new[:, 0] @ _wz))
@@ -693,6 +700,7 @@ class TinlessSimulation:
             'time':           np.array(time_arr),
             'Q_rad':          np.array(Q_arr),
             'Q_cell':         np.array(Q_cell_arr),
+            'Q_gap':          np.array(Q_gap_arr),      # gas-director curtain gap
             'P_elec':         np.array(Q_elec_arr),
             'T_avg':          np.array(T_avg_arr),
             'T_inner':        np.array(T_inner_arr),

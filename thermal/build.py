@@ -26,6 +26,7 @@ from .components import GraphiteBlock, Pipe, StorageModule, PowerStick
 from .properties import storage_rho, storage_cp, graphite_emissivity, storage_material
 from . import bed as BED
 from . import cells as CELLS
+from . import gas_curtain as GC
 from .heater import heater_max_power, element as heater_element  # noqa: F401 (heater_max_power re-exported)
 from .tinless import TinlessSimulation, HeatingElement
 from .viewfactors import axial_mesh, cavity_view_factors, porous_shade_view_factors, DEFAULT_RAYS
@@ -163,7 +164,11 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
     ce_cfg = cfg.get('cavity_ends', {}) or {}
 
     side_len, area_ratio = p['side_len'], p.get('area_ratio')    # area_ratio: only without a shade
-    f_bare, f_active, T_ps = p['f_bare'], p['f_active'], p['cooling_temp']
+    T_ps = p['cooling_temp']
+    # stick area: bare / gas-director curtain gap / cell-covered (active + inactive) (thermal/gas_curtain.py; the
+    # gas director off: powerstick.f_bare, no gap)
+    fr = GC.fractions(cfg)
+    f_bare, f_active, f_gap, eps_gap = fr['f_bare'], fr['f_active'], fr['f_gap'], fr['eps_gap']
     # bare stick areas and the bottom cap run bare_temp_rise [K] above the coolant (cells sit at the coolant).
     # Fixed offset for now; a thermal resistance from the coolant could replace it later. Only the bottom cap
     # uses it today (the stick's own emission is neglected); deposition is on the cells, at T_ps.
@@ -216,14 +221,13 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
     A_ps = 4 * side_len * L
     T_max = T_min + block_temp_range
     T_avg_ = T_min + block_temp_range / 2
-    f_cell = (1.0 - f_bare) * f_active
-    f_inact = (1.0 - f_bare) * (1.0 - f_active)
     ps_tmp = PowerStick(axial_steps=1, width=side_len, height=L, cooling_temp=T_ps,
                         f_bare=f_bare, f_active=f_active, liner_bool=liner_bool,
-                        liner_width=liner_side_len, emissivity_table=emissivity_table)
+                        liner_width=liner_side_len, emissivity_table=emissivity_table, f_gap=f_gap, eps_gap=eps_gap)
+    f_cell = ps_tmp.f_cell
     inc_bins, _, _ = ps_tmp.incident_energy(T_min - 100, 1 / area_ratio)
     inc_tot = sum(inc_bins.values())
-    f_Q = sum(inc_bins[r[0]] / inc_tot * f_cell * r[1] / (f_bare * r[2] + f_cell * r[1] + f_inact * r[3])
+    f_Q = sum(inc_bins[r[0]] / inc_tot * f_cell * r[1] / ps_tmp.band_emissivity(r[1], r[2], r[3])[0]
               for r in emissivity_table)
     E_req = avg_flux * 1e4 * A_ps * f_cell / f_Q * duration_hr * 3600
     mat = storage_material(cfg)                     # storage medium (storage.material; default the carbon block)
@@ -328,7 +332,7 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
             f"(bed pressure {wall['p'] / 1e3:.1f} kPa, stick walls only)")
     powerstick = PowerStick(axial_steps=n_act, width=side_len, height=L, cooling_temp=T_ps,
                             f_bare=f_bare, f_active=f_active, liner_bool=liner_bool,
-                            liner_width=liner_side_len, emissivity_table=emis_run)
+                            liner_width=liner_side_len, emissivity_table=emis_run, f_gap=f_gap, eps_gap=eps_gap)
     # Liner bottom + RGF pad (axial model only). Disabled: pad underside reradiating
     # (adiabatic liner bottom).
     pad = None
@@ -411,4 +415,5 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
         T_min=T_min, T_max=T_max, E_req=E_req, V_block=V_block, f_Q=f_Q, A_ps=A_ps,
         avg_flux=avg_flux, degradation=dict(cell=D_c, bare=D_b),
         cells=cells, graphite_emissivity=gr_models.names, storage_material=mat.name, wall=wall,
+        gas_curtain=GC.curtain_state(cfg, side_len, L), stick_fractions=fr,
     )

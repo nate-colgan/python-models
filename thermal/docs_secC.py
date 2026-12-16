@@ -95,7 +95,7 @@ def _nl(doc, items):
 
 def _A_act_cm2(m):
     ps = m.powerstick
-    return 4 * ps.width * ps.height * (1 - ps.f_bare) * ps.f_active * 1e4
+    return 4 * ps.width * ps.height * ps.f_cov * ps.f_active * 1e4
 
 
 # ==========================================================================

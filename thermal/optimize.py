@@ -83,6 +83,7 @@ from .sizing import run_discharge, shade_open_resize, FluxUnreachable
 from .cells import CellDesignOutOfRange
 from .properties import storage_rho, storage_cp, BASE_STORAGE
 from . import tank as tk
+from . import gas_curtain as GC
 
 C2K = 273.15
 # Model physics revision, recorded in each batch run's inputs.json: the batch reuses an earlier run only when it
@@ -597,6 +598,9 @@ def case_cfg(base_cfg, opt):
     V = supply_voltage(cfg, opt)
     if V:
         cfg.setdefault('heater', {})['voltage'] = V
+    gc = (opt or {}).get('gas_curtain')          # gas director (thermal/gas_curtain.py): the run's overrides
+    if gc:
+        cfg['gas_curtain'] = merge(cfg.get('gas_curtain') or {}, gc)
     return cfg
 
 
@@ -682,6 +686,38 @@ def deposition_surfaces(opt):
     if v not in DEPOSITION_SURFACES:
         raise ValueError(f"deposition.surfaces must be one of {DEPOSITION_SURFACES}, not {v!r}")
     return v
+
+
+def deposition_schedule(dep_life, d_rep, d_cln, cell_factor=1.0):
+    """Cell replacements, bare-area cleanings and the life-mean deposits of one stick slot.
+    dep_life [nm]: bare-area deposit over the life with no resets (the rate model's); cells get cell_factor x it
+    (gas director, thermal/gas_curtain.py; 1 = none) and are replaced at d_rep of their own deposit; the bare area
+    is cleaned at d_cln and at every replacement, the cleanings counting from the last replacement. Counted in
+    bare-area deposit, a replacement comes every d_rep_b = d_rep / cell_factor. -> dict(d_rep_b, n_rep,
+    clean_at (bare-area deposit [nm] at each cleaning alone, not at a replacement), n_clean, Dc_mean, Db_mean [nm],
+    clean_ks: when the replacements fall on cleanings (or there are none), the cleanings as multiples k of d_cln,
+    else None)"""
+    d_rep_b = d_rep / cell_factor if cell_factor > 0 else np.inf
+    n_rep = _n_events(dep_life, d_rep_b)
+    ratio = d_rep_b / d_cln if d_cln > 0 else np.inf
+    clean_ks = None
+    if not np.isfinite(ratio) or abs(ratio - round(ratio)) < 1e-6:     # replacements on cleanings (or none)
+        n_reset = _n_events(dep_life, d_cln)                   # bare resets, incl. at replacements
+        clean_ks = [k for k in range(1, n_reset + 1)             # cleanings alone (not at a replacement)
+                    if not np.isfinite(d_rep_b) or abs(k * d_cln / d_rep_b - round(k * d_cln / d_rep_b)) > 1e-6]
+        clean_at = [k * d_cln for k in clean_ks]
+    else:                                                      # gas director: cleanings restart at each replacement
+        clean_at = []
+        for j in range(n_rep + 1):
+            s0 = j * d_rep_b
+            end = min(s0 + d_rep_b, dep_life)
+            k = 1
+            while s0 + k * d_cln < end - 1e-9 * d_cln:
+                clean_at.append(s0 + k * d_cln)
+                k += 1
+    Dc_mean, Db_mean = lifetime_mean_D(dep_life, d_rep_b, d_cln)
+    return dict(d_rep_b=d_rep_b, n_rep=n_rep, clean_ks=clean_ks, clean_at=clean_at, n_clean=len(clean_at),
+                Dc_mean=Dc_mean * cell_factor, Db_mean=Db_mean)
 
 
 def lifetime_mean_D(dep_life, d_rep, d_cln, n=200001):
@@ -943,24 +979,26 @@ def discharge_metrics(m, r, opt):
     P_el = np.asarray(r['P_elec'][1:], float)
     Q_rej = np.asarray(r['Q_rad'][1:], float) - P_el      # heat into the stick not converted
     ps = m.powerstick
-    A_act = 4 * ps.width * ps.height * (1 - ps.f_bare) * ps.f_active * 1e4
+    A_act = 4 * ps.width * ps.height * getattr(ps, "f_cov", 1.0 - ps.f_bare) * ps.f_active * 1e4
     q = np.asarray(r['Q_cell'][1:], float) / A_act
     q_t = float(m.avg_flux)
     E_rad = float((w * np.asarray(r['Q_rad'][1:], float)).sum())       # heat into the stick
     E_sink = float((w * np.asarray(r['Q_sink'][1:], float)).sum())     # roof + floor losses, stick in
     if T_on <= 0:
         return dict(Q_rej_peak=0.0, E_rej=0.0, P_elec_peak=0.0, t_on_hr=0.0, E_rad=0.0, E_sink=0.0,
-                    E_released=0.0, E_cell=0.0, E_el=0.0)
+                    E_released=0.0, E_cell=0.0, E_el=0.0, E_gap=0.0)
     tol = opt.get('flux_band_tol', 0.005)
     above, below = q > q_t * (1 + tol), q < q_t * (1 - tol)
     band = ~above & ~below
     E_el = float((w * P_el).sum())                                      # DC
     E_cell = float((w * np.asarray(r['Q_cell'][1:], float)).sum())     # absorbed by the active cells
+    Q_gap = r.get('Q_gap')                                             # gas-director curtain gap
+    E_gap = float((w * np.asarray(Q_gap[1:], float)).sum()) if Q_gap is not None and len(Q_gap) == len(t) else 0.0
     mean = float((w * q).sum() / T_on)
     return dict(
         Q_rej_peak=float(Q_rej[on].max()), E_rej=float((w * Q_rej).sum()), P_elec_peak=float(P_el[on].max()),
         t_on_hr=T_on / 3600, flux_target=q_t, E_rad=E_rad, E_sink=E_sink, E_released=E_rad + E_sink,
-        E_cell=E_cell, E_el=E_el,
+        E_cell=E_cell, E_el=E_el, E_gap=E_gap,
         frac_above=float((w * above).sum() / T_on), frac_band=float((w * band).sum() / T_on),
         frac_below=float((w * below).sum() / T_on),
         E_frac_above=float((w * P_el * above).sum() / E_el), E_frac_below=float((w * P_el * below).sum() / E_el),
@@ -968,6 +1006,24 @@ def discharge_metrics(m, r, opt):
         flux_rms_dev=float(np.sqrt((w * (q - q_t) ** 2).sum() / T_on)),   # about the target
         flux_max=float(q[on].max()), flux_end=float(q[on][-1]), P_elec_end=float(P_el[on][-1]),
     )
+
+
+def gas_director_info(m, gcs, mf, md, N, E_blower, dep_nm, f_dep_c, surf):
+    """The gas director of an evaluated design (run report and batch columns), or None when it is off.
+    Gap heat: per stick, life average (clean and worn runs), while the stick is in."""
+    if not gcs.get('enabled'):
+        return None
+    ps = m.powerstick
+    E_gap = 0.5 * (mf.get('E_gap', 0.0) + md.get('E_gap', 0.0))
+    E_cell = 0.5 * (mf.get('E_cell', 0.0) + md.get('E_cell', 0.0))
+    T_on = 0.5 * (mf.get('t_on_hr', 0.0) + md.get('t_on_hr', 0.0)) * 3600
+    return dict(f_bare=ps.f_bare, f_gap=ps.f_gap, f_cell=ps.f_cell, f_inact=ps.f_inact, f_cov=ps.f_cov,
+                eps_gap=ps.eps_gap, Q_gap_kW=E_gap / T_on / 1e3 if T_on > 0 else 0.0,
+                gap_pct_of_cell=E_gap / E_cell * 100 if E_cell else 0.0, E_gap_MWh=N * E_gap / 3.6e9,
+                w_slot_mm=gcs['w_slot'] * 1e3, V_dot_m3s=gcs['V_dot'], P_blower_kW=gcs['P_blower_W'] / 1e3,
+                P_blower_plant_kW=N * gcs['P_blower_W'] / 1e3, E_blower_MWh=E_blower / 3.6e9,
+                cell_deposition_factor=gcs['cell_deposition_factor'], cell_factor_applied=f_dep_c,
+                d_nm=dep_nm, d_cells_nm=dep_nm * f_dep_c if surf == 'all' else 0.0)
 
 
 def _n_events(total, step):
@@ -1085,18 +1141,20 @@ def evaluate_design(d, base_cfg, opt):
     dep_nm = float(r_f.get('dep_total_nm', 0.0)) if surf != 'none' else 0.0
     cyc_life = eco['cycles_per_year'] * eco['lifetime_yr']
     dep_life = dep_nm * cyc_life                               # nm on one stick slot over the life
+    # gas director (thermal/gas_curtain.py): deposit on the cells = cell_deposition_factor x the rate model's,
+    # bare area unchanged. Everything below counts in bare-area deposit: the cells reach their replacement
+    # deposit d_rep after d_rep / factor of it
+    gcs = GC.curtain_state(cfg0, m.powerstick.width, m.L)
+    f_dep_c = gcs['cell_deposition_factor'] if surf == 'all' else 1.0
     d_rep = dep['cell_replace_D'] * dep['d_dead_nm'] if surf == 'all' else np.inf
     d_cln = dep['bare_clean_D'] * dep['d_dead_nm']
-    n_rep = _n_events(dep_life, d_rep)
-    n_reset = _n_events(dep_life, d_cln)                       # bare resets, incl. at replacements
-    clean_ks = [k for k in range(1, n_reset + 1)                 # cleanings alone (not at a replacement)
-                if not np.isfinite(d_rep) or abs(k * d_cln / d_rep - round(k * d_cln / d_rep)) > 1e-6]
-    n_clean = len(clean_ks)
     # Performance over the life = the average over every cycle. Deposition grows linearly with
     # cycles; cell D saw-tooths (reset at replacements), bare D too (reset at cleanings and at
     # replacements), with a partial last interval. Performance ~linear in D, so the clean run
     # averaged with one run at TWICE the lifetime-mean D's gives the lifetime average exactly.
-    Dc_mean, Db_mean = lifetime_mean_D(dep_life, d_rep, d_cln)
+    sch = deposition_schedule(dep_life, d_rep, d_cln, f_dep_c)
+    d_rep_b, n_rep, n_clean = sch['d_rep_b'], sch['n_rep'], sch['n_clean']
+    Dc_mean, Db_mean = sch['Dc_mean'], sch['Db_mean']
     if surf != 'all':                                          # clean cells
         Dc_mean = 0.0
     D_c = 2 * Dc_mean / dep['d_dead_nm']
@@ -1239,10 +1297,12 @@ def evaluate_design(d, base_cfg, opt):
         E_rej_stick = w_rej * N * 0.5 * (mf['E_rej'] + md['E_rej'])         # fans on the sticks' heat
         E_rej_lead = w_rej * (E_lead_rej + P_lead_rej_idle * t_hold_s)      # fans on the leads' heat, whole cycle
         E_floor_hold = P_floor_fan * t_hold_s
+        # gas-director blowers: N sticks while discharging (an electric parasitic, like the floor fans)
+        E_blower = N * gcs['P_blower_W'] * t_dis * 3600
         # RTE: the heat the sticks take (side + edge share off, as the output) bought through the heater supply
         Q_stick = N * (1 - pf) * 0.5 * (mf['E_rad'] + md['E_rad'])
         E_in = Q_stick / ei
-        E_net = E_out - E_floor_fan - E_rej_stick
+        E_net = E_out - E_floor_fan - E_rej_stick - E_blower
         RTE, RTE_gross = E_net / E_in, E_out / E_in
         # standing loss per design cycle: heat lost through the insulation and the leads (Joule heat included),
         # bought through the heater supply, + the fans on the leads' heat + the floor fans during the hold
@@ -1268,7 +1328,7 @@ def evaluate_design(d, base_cfg, opt):
             viol['standing'] = standing_pct_day / float(s_max) - 1
         # capex
         ps = m.powerstick
-        A_cell_cm2 = 4 * ps.width * m.L * (1 - ps.f_bare) * 1e4
+        A_cell_cm2 = 4 * ps.width * m.L * ps.f_cov * 1e4         # cell-covered area (gas director: less)
         cell_cost = cost['cell_per_cm2'] * A_cell_cm2
         stick_cost = cell_cost + cost['stick_per_m'] * m.L + cost['stick_fixed']
         ls = liner_shade_costs(m, cfg['tank']['t_top'], cost)
@@ -1329,8 +1389,9 @@ def evaluate_design(d, base_cfg, opt):
         Y = float(eco['lifetime_yr'])
         annuity = (1.0 - (1.0 + r_disc) ** -Y) / r_disc if r_disc else Y
         opex_om_nom = n_rep * rep_cost + n_clean * clean_cost
-        opex_om = (rep_cost * sum(pv(k * per_yr(d_rep)) for k in range(1, n_rep + 1))
-                   + clean_cost * sum(pv(k * per_yr(d_cln)) for k in clean_ks))
+        opex_om = (rep_cost * sum(pv(k * per_yr(d_rep_b)) for k in range(1, n_rep + 1))
+                   + clean_cost * (sum(pv(k * per_yr(d_cln)) for k in sch['clean_ks']) if sch['clean_ks'] is not None
+                                   else sum(pv(per_yr(x)) for x in sch['clean_at'])))
         capex_total = capex0 + opex_om
         # electricity: the whole design cycle's loss (conversion + standing), $ per year
         loss_yr = eco['elec_price'] * (E_in_all - E_net_all) / 3.6e9 * eco['cycles_per_year']
@@ -1347,7 +1408,7 @@ def evaluate_design(d, base_cfg, opt):
             opex_elec_standing=loss_cost * f_std, opex_elec_conversion=loss_cost * (1 - f_std),
             E_lost_life_MWh=(E_in_all - E_net_all) * MWh * cyc_life, rte_floor=rte_min, objective_mode=objective_mode(opt),
             capex_total=capex_total, capex0=capex0, capex_lines=lines,
-            rep_cost=rep_cost, n_rep=n_rep, rep_interval_yr=per_yr(d_rep), n_clean=n_clean,
+            rep_cost=rep_cost, n_rep=n_rep, rep_interval_yr=per_yr(d_rep_b), n_clean=n_clean,
             clean_interval_yr=per_yr(d_cln), clean_cost=clean_cost, D_cell_end=D_c, D_bare_end=D_b,
             RTE=RTE, RTE_gross=RTE_gross, eta_cell=eta_cell, RTE_frac_cell=RTE / eta_cell, RTE_hold=RTE_hold,
             P_standby_kW=P_standby / 1e3, E_standby_MWh_day=P_standby * 86400 / 3.6e9,
@@ -1365,6 +1426,8 @@ def evaluate_design(d, base_cfg, opt):
             E_hold_MWh=(E_hold_heat / eco['eta_in'] + E_hold_par) * MWh, E_floor_fan_MWh=E_floor_fan * MWh,
             E_rej_fan_MWh=E_rej_stick * MWh, E_rej_lead_MWh=E_rej_lead * MWh, E_floor_hold_MWh=E_floor_hold * MWh,
             P_floor_fan_kW=P_floor_fan / 1e3,
+            gas_director=gas_director_info(m, gcs, mf, md, N, E_blower, dep_nm, f_dep_c, surf),
+            E_blower_MWh=E_blower * MWh,
             N_ps=N, N_h=N_h, D_hot=hz.D_hot, D_tank=geo.D_tank, H_tank=geo.H_tank,
             energy_mismatch=hz.energy_mismatch, dep_nm_per_cycle=dep_nm,
             E_stick_fresh_kWh=st_f.E_stick_e / 3.6e6, E_stick_deg_kWh=st_d.E_stick_e / 3.6e6,

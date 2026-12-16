@@ -137,6 +137,8 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
     dt_d = np.diff(rd['time'])
     E_rad = float(np.sum((rd['Q_rad'][1:] * dt_d)[on]))      # heat into the stick
     E_cell = float(np.sum((rd['Q_cell'][1:] * dt_d)[on]))    # absorbed by the active cells
+    Q_gap = rd.get('Q_gap')                                   # absorbed by the gas-director curtain gap
+    E_gap = float(np.sum((np.asarray(Q_gap[1:], float) * dt_d)[on])) if Q_gap is not None else 0.0
     E_e = st.E_stick_e                                        # DC
     # charge window: charge_hr, or what the cycle leaves after the discharge when that is shorter (as the optimizer)
     if charge_hr:
@@ -247,7 +249,9 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
     E_rej, E_rej_l = w_rej * N * md['E_rej'], w_rej * (E_lr + E_lr_h)
     E_floor = L_hot['P_fan'] * (t_ch + t_dis)
     E_floor_h = L_hot['P_fan'] * max(cycle_hr * 3600 - t_ch - t_dis, 0.0)
-    net_rte = DC * eo - E_floor - E_rej              # conversion only
+    gcs = getattr(m, 'gas_curtain', None) or {}      # gas director (thermal/gas_curtain.py)
+    E_blower = N * float(gcs.get('P_blower_W', 0.0)) * t_dis    # blowers, discharge only
+    net_rte = DC * eo - E_floor - E_rej - E_blower   # conversion only
     net = net_rte - E_floor_h - E_rej_l              # with every loss of the cycle
     P_standby = (L_hot['Q_total'] + P_ld_idle) / ei + L_hot['P_fan'] + w_rej * P_lr_idle
     rows = [
@@ -267,13 +271,15 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
         ('insulation: hold', 'floor', E_hold['Q_bot']),
         ('insulation: discharge', 'roof + floor (cell losses)', N * st.E_sink),
         ('insulation: discharge', 'side + edges', N * E_side_dis),
-        ('stick', 'absorbed on bare + inactive area', N * k * (E_rad - E_cell)),
+        ('stick', 'absorbed on bare + inactive area', N * k * (E_rad - E_cell - E_gap)),
+    ] + ([('stick', 'absorbed in curtain gap', N * k * E_gap)] if gcs.get('enabled') else []) + [
         ('stick', 'cell conversion loss', N * k * (E_cell - E_e)),
         ('power electronics', 'inverter (1 - eta_out)', DC * (1 - eo)),
         ('parasitics', 'floor-cooling fans (charge + discharge)', E_floor),
         ('parasitics', 'floor-cooling fans (hold)', E_floor_h),
         ('parasitics', 'heat-rejection fans + pumps (sticks)', E_rej),
-    ] + ([('parasitics', 'heat-rejection fans (heater leads)', E_rej_l)] if lead else []) + [
+    ] + ([('parasitics', 'gas-curtain blowers (discharge)', E_blower)] if gcs.get('enabled') else []) + (
+        [('parasitics', 'heat-rejection fans (heater leads)', E_rej_l)] if lead else []) + [
         ('output', 'net AC out', net),
     ]
     resid = AC_in - sum(r[2] for r in rows)
@@ -299,7 +305,7 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
         charge_done=ch['done'], m=m, hm=hm, r_dis=rd, r_chg=rc, stick=st, tank=tank, flux=md,
         T_min_C=T_min_C, T_max_C=T_max_C, hold_loss_W=L_hot['Q_total'], P_floor_fan=L_hot['P_fan'], opt=opt,
         left_in_block=st.E_stick_th - E_released, E_released=E_released, cfg=c, sizing=so, heater_sizing=hs,
-        pitch=pitch, webs=webs, lead=lead,
+        pitch=pitch, webs=webs, lead=lead, gas_curtain=gcs, E_gap=N * k * E_gap, E_blower=E_blower,
         T_end_vol=st.T_avg[-1] if len(st.T_avg) else np.nan)
     if verbose:
         print(report(res))

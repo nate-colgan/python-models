@@ -446,6 +446,19 @@ def _design_rows(c):
                  ('Wall plate stick / heater cavity [mm]', f"{_f(w['t_s'] * 1e3, '.0f')} / {_f(w['t_h'] * 1e3, '.0f')}"),
                  ('Bed pressure on the walls [kPa]', _f(w['p'] / 1e3, '.1f')),
                  ('Wall plates [t] (cost $M)', f"{_f(w['m_t'], ',.0f')} ({_f(w['cost'] / 1e6, ',.2f')})")]
+    gd = b.get('gas_director')
+    if gd:                                           # gas director on the stick (thermal/gas_curtain.py)
+        rows += [(None, 'Gas director'),
+                 ('Stick area bare / curtain gap / active / inactive',
+                  f"{gd['f_bare']:.3f} / {gd['f_gap']:.3f} / {gd['f_cell']:.3f} / {gd['f_inact']:.3f}"),
+                 ('Curtain-gap heat [kW per stick] (% of the cell heat)',
+                  f"{_f(gd['Q_gap_kW'], ',.1f')} ({_f(gd['gap_pct_of_cell'], '.1f')})"),
+                 ('Supply slot width [mm]', _f(gd['w_slot_mm'], '.2f')),
+                 ('Blower [kW per stick / kW plant]', f"{_f(gd['P_blower_kW'], ',.2f')} / {_f(gd['P_blower_plant_kW'], ',.0f')}"),
+                 ('Blower energy [MWh per cycle]', _f(gd['E_blower_MWh'], ',.1f')),
+                 ('Cell deposition factor', _f(gd['cell_factor_applied'], 'g')),
+                 ('Deposit per cycle, bare / cells [pm]',
+                  f"{_f(gd['d_nm'] * 1e3, '.3f')} / {_f(gd['d_cells_nm'] * 1e3, '.3f')}")]
     if 'lead_w' in d or b.get('E_lead_lost_MWh') is not None:
         rows += [(None, 'Heater leads'),
                  ('Lead loss weight lead_w [$/MWh]', _f(d.get('lead_w'), '.0f')),
@@ -603,6 +616,17 @@ def _variant(c):
 REFERENCE = ('carbon_block', 'all')       # the variant the others are compared with: carbon block, full deposition
 DEPOSITION_NAME = {'all': 'full deposition', 'bare': 'clean cells', 'none': 'no deposition'}
 
+
+def _dep_name(d):
+    """'full deposition' / 'clean cells' / 'no deposition' / 'gas director (cell deposit x0.1)' of a setting."""
+    from . import batch as B
+    if d in DEPOSITION_NAME:
+        return DEPOSITION_NAME[d]
+    try:
+        return B.deposition_label(d)[0]
+    except (ValueError, TypeError):
+        return str(d)
+
 # A case's description, part by part (_facets). The report states the parts every case shares once (Overview,
 # _common_text) and names each case only by the parts that vary (_vary, _label): over the batch in the case
 # table, within a table in its column headings, over a group in its heading (_group_head). MODE_FACETS: the
@@ -631,7 +655,7 @@ def _facets(c):
         m = re.search(pat, n)
         f[k] = m.group(0) if m else ''
     f['storage'] = STORAGE_NAME.get(_storage(c), _storage(c))
-    f['deposition'] = DEPOSITION_NAME.get(_deposition(c), _deposition(c))
+    f['deposition'] = _dep_name(_deposition(c))
     fx = B.fix_text(_fixed(c)).strip()
     for lab, unit in ([] if fx else getattr(B, 'FIX_LABEL', {}).values()):
         m = re.search(rf"\b{re.escape(lab)} [\d.]+" + (rf" {re.escape(unit)}" if unit else ''), n)
@@ -1063,8 +1087,11 @@ def _setup_rows(opt, media=None, deposition=None):
         rows.append(('Storage media', '; '.join(STORAGE_NAME.get(m, m) for m in media)))
     dep_txt = {'all': 'full deposition (cells and bare area)', 'bare': 'clean cells (bare area only)',
                'none': 'no deposition (switched off)'}
-    rows.append(('Carbon deposition on the stick', '; '.join(dep_txt[d] for d in (deposition or [O.deposition_surfaces(opt)]))))
-    shown = {'economics.cycles_per_year', 'duration_hr', 'charge_hr', 'storage.material', 'deposition.surfaces'}
+    rows.append(('Carbon deposition on the stick', '; '.join(
+        dep_txt.get(d) or f"{_dep_name(d)} (full deposition on the bare area, gas director on the stick)"
+        for d in (deposition or [O.deposition_surfaces(opt)]))))
+    shown = {'economics.cycles_per_year', 'duration_hr', 'charge_hr', 'storage.material', 'deposition.surfaces',
+             'gas_curtain.enabled', 'gas_curtain.cell_deposition_factor'}
     ov = {k: v for k, v in _flat(opt.get('overrides')).items() if k not in shown}
     rows.append(('Other case overrides', ', '.join(f"{k} = {v:g}" if isinstance(v, float) else f"{k} = {v}"
                                                    for k, v in ov.items()) or 'none'))

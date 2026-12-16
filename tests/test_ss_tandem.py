@@ -193,3 +193,44 @@ def test_figure_power():
         assert abs(T_hit - T) < 3
     for T, Eb, Tc in ((1400, 0.61, 29.97), (2000, 1.22, 30.05), (1600, 0.60, 34.99)):
         assert abs(reopt(T, Eb)['T_cell_C'] - Tc) < 0.05
+
+
+# ---- bull / bear versions (Nate 2026-12-11: her Dec 7 model = bull, her v4 of Dec 9 = bear) --------------------
+def test_bull_is_2J_SS_and_bear_has_its_own_table():
+    bull, ss, bear = CL.get_case('2J_SS_bull'), CL.get_case('2J_SS'), CL.get_case('2J_SS_bear')
+    assert bull.name == '2J_SS_bull' and ss.name == '2J_SS' and bear.name == '2J_SS_bear'
+    assert bull.table.path == ss.table.path == os.path.abspath(S.TABLE_FILE)
+    assert bear.table.path == os.path.abspath(S.TABLE_FILE_BEAR)
+    assert bull.abs_above == 1.0 and bear.abs_above == pytest.approx(0.90) and bear.abs_below == pytest.approx(0.02)
+    assert all(CL.is_ss(c) for c in (bull, ss, bear, '2J_SS_BEAR')) and not CL.is_ss('3J_opt') and not CL.is_ss(None)
+    # the bear cell converts less of what it absorbs (0.3 V loss, FF 0.85, more parasitic absorption)
+    assert bear.eta_inband_pct(1600.0, 1600.0) < bull.eta_inband_pct(1600.0, 1600.0) - 5
+
+
+def test_bear_matches_her_v4_headline():
+    """Her note (Dec 9): 1600 C emitter, emissivity 0.88 -> highest efficiency ~41% at a bottom gap ~0.9-1 eV,
+    3-4 W/cm2; her figure: the max-power bottom gap 0.48 eV at 1400 C -> 0.61 eV at 2000 C."""
+    p, _ = S.load_params(S.PARAMS_FILE_BEAR)
+    assert p.emissivity == 0.88 and p.ff == 0.85 and p.W_oc == 0.3
+    eb = S.Eb_opt(1600.0, p)
+    r = S.performance(1600.0, [S.top_gap_for(1600.0, eb, p), eb], p)
+    assert 0.90 < eb < 1.0 and 40.5 < r['eta_total'] * 100 < 42.5 and 3.0 < r['P_max'] < 4.0
+    assert abs(S.max_power_point(1400.0, p)[0] - 0.48) < 0.02 and abs(S.max_power_point(2000.0, p)[0] - 0.61) < 0.02
+
+
+def test_fixed_fill_factor_power():
+    """FF path: P = min(Jph) x sum(Voc) x FF, Voc at the cell temperature."""
+    p = S.SSParams(ff=0.85, W_oc=0.3)
+    r = S.performance(1600.0, [1.13, 0.98], p)
+    Voc = np.array([1.13, 0.98]) - 0.3 - 0.002 * (r['T_cell_C'] - 25.0)
+    assert np.allclose(r['Voc'], Voc) and r['P_max'] == pytest.approx(r['Jph'].min() * Voc.sum() * 0.85)
+
+
+def test_gray_emitter_scales_the_spectrum():
+    F1, P1 = S.spectra(1600.0)
+    F2, P2 = S.spectra(1600.0, 0.88)
+    assert np.allclose(F2, 0.88 * F1) and np.allclose(P2, 0.88 * P1)
+    with pytest.raises(ValueError):
+        S.SSParams.from_dict({'emitter': 'blackbody', 'emissivity': 0.88})
+    with pytest.raises(ValueError):
+        S.SSParams.from_dict({'emitter': 'gray'})

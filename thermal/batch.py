@@ -112,17 +112,65 @@ def storage_text(name):
 # where carbon deposits on the stick (setup key 'deposition' -> optimizer deposition.surfaces): case-name label and
 # run-folder tag; 'all' (cells and bare area) is the default and gets neither
 DEPOSITION_LABEL = {'bare': ('clean cells', 'cleancells'), 'none': ('no deposition', 'nodep')}
+# gas director on the stick (thermal/gas_curtain.py): deposition 'gas_director:<factor>' = full deposition with the
+# gas director on and the deposit on the cells x factor (bare area unchanged); 'gas_director' alone = the input
+# file's gas_curtain.cell_deposition_factor
+GAS_DIRECTOR = 'gas_director'
+
+
+def gas_director(factor=None):
+    """The deposition setting of a gas-director case: gas_director(0.1) -> 'gas_director:0.1' (cell deposit x 0.1;
+    None: the input file's factor)."""
+    if factor is None:
+        return GAS_DIRECTOR
+    f = float(factor)
+    if f < 0:
+        raise ValueError(f"gas director: cell deposition factor must be >= 0, not {f:g}")
+    return f"{GAS_DIRECTOR}:{f:g}"
+
+
+def deposition_key(v):
+    """A case's deposition setting, normalized: 'all' | 'bare' | 'none' | 'gas_director' | 'gas_director:<factor>'.
+    Also accepted: ('gas_director', 0.1), 'gas_director(0.1)', 'gas director 0.1'."""
+    if isinstance(v, (tuple, list)):
+        if len(v) == 2 and str(v[0]).strip().lower().replace(' ', '_') == GAS_DIRECTOR:
+            return gas_director(v[1])
+        raise ValueError(f"deposition {v!r}: a pair must be ('gas_director', factor)")
+    n = str(v or 'all').strip().lower()
+    m = re.fullmatch(r'gas[ _]director\s*(?:[:(]?\s*([0-9.eE+-]+)\s*\)?)?', n)
+    if m:
+        return gas_director(float(m.group(1)) if m.group(1) else None)
+    if n in ('all', 'bare', 'none'):
+        return n
+    raise ValueError(f"deposition must be 'all', 'bare' (no deposit on the cells), 'none' (none on the stick) or "
+                     f"'gas_director:<factor>' (gas director, cell deposit x factor), not {v!r}")
+
+
+def gas_director_factor(v):
+    """(on, factor) of a deposition setting: on = gas director; factor None = the input file's."""
+    k = deposition_key(v)
+    if not k.startswith(GAS_DIRECTOR):
+        return False, None
+    f = k.partition(':')[2]
+    return True, (float(f) if f else None)
+
+
+def deposition_label(v):
+    """(case-name label, run-folder tag) of a deposition setting; None for 'all' (the default, neither)."""
+    k = deposition_key(v)
+    if k == 'all':
+        return None
+    if k in DEPOSITION_LABEL:
+        return DEPOSITION_LABEL[k]
+    f = k.partition(':')[2]
+    return (f"gas director (cell deposit x{f})" if f else 'gas director'), 'gd' + f
 
 
 def deposition_text(v):
-    """' clean cells' / ' no deposition' for a case's deposition setting (empty for 'all' / none)."""
-    n = str(v or 'all').lower()
-    if n == 'all':
-        return ''
-    if n not in DEPOSITION_LABEL:
-        raise ValueError(f"deposition must be 'all', 'bare' (no deposit on the cells) or 'none' (none on the "
-                         f"stick), not {v!r}")
-    return ' ' + DEPOSITION_LABEL[n][0]
+    """' clean cells' / ' no deposition' / ' gas director (cell deposit x0.1)' for a case's deposition setting
+    (empty for 'all' / none)."""
+    lab = deposition_label(v)
+    return ' ' + lab[0] if lab else ''
 
 
 def standing_text(v):
@@ -239,7 +287,10 @@ def as_case(c):
       storage      storage medium: 'carbon_block' (default; 'graphite' accepted) | 'petcoke_25mm' | 'petcoke_mix' |
                    'iso_graphite'
       deposition   where carbon deposits on the stick: 'all' (default) | 'bare' (none on the cells: no cell wear or
-                   replacements, 'clean cells' in the case name) | 'none' (none on the stick, 'no deposition')
+                   replacements, 'clean cells' in the case name) | 'none' (none on the stick, 'no deposition') |
+                   'gas_director:<factor>' (gas director on the stick, thermal/gas_curtain.py: more bare area, a
+                   curtain gap, blowers while discharging, deposit on the cells x factor; gas_director(0.1) makes
+                   the string; 'gas director (cell deposit x0.1)' in the case name, '_gd0.1' in the run folder)
       standing_max cap on the standing loss (insulation + heater leads), % of the stored heat per day
                    (objective.standing_max; 'standing <= 1%/day' in the case name, '_sl1' in the run folder); wins
                    over the inputs cell's value. RTE leaves those losses out, so RTE-target and maximum-RTE cases
@@ -256,9 +307,12 @@ def as_case(c):
 def case_setup(c):
     """The setup keys of a case (dict); storage 'carbon_block' (the default medium) is left out, so such a case
     matches one without the key (seeding, reuse of earlier runs)."""
-    return {k: c[k] for k in SETUP_KEYS if c.get(k) not in (None, '', {})
+    out = {k: c[k] for k in SETUP_KEYS if c.get(k) not in (None, '', {})
             and not (k == 'storage' and storage_key(c[k]) == BASE_STORAGE)
-            and not (k == 'deposition' and str(c[k]).lower() == 'all')}
+            and not (k == 'deposition' and deposition_key(c[k]) == 'all')}
+    if 'deposition' in out:
+        out['deposition'] = deposition_key(out['deposition'])
+    return out
 
 
 def cycle_hours(c, opt_inputs):
@@ -499,8 +553,13 @@ def case_inputs(opt_inputs, scenario, price, P_rated, rte_target=None, setup=Non
         ov['charge_hr'] = float(setup['charge_ratio']) * dis
     if storage_key(setup.get('storage')) != BASE_STORAGE:   # storage medium (thermal/bed.py)
         ov = O.merge(ov, {'storage': {'material': storage_key(setup['storage'])}})
-    if str(setup.get('deposition') or 'all').lower() != 'all':      # deposition.surfaces
-        ov = O.merge(ov, {'deposition': {'surfaces': str(setup['deposition']).lower()}})
+    dk = deposition_key(setup.get('deposition'))
+    gd_on, gd_f = gas_director_factor(dk)
+    if gd_on:                                        # gas director: full deposition, cell deposit x factor
+        ov = O.merge(ov, {'gas_curtain': dict(enabled=True, **({} if gd_f is None else
+                                                                {'cell_deposition_factor': gd_f}))})
+    elif dk != 'all':                                # deposition.surfaces
+        ov = O.merge(ov, {'deposition': {'surfaces': dk}})
     if ov:
         inputs = O.merge(inputs, {'overrides': ov})
     if setup.get('standing_max'):                    # cap on the standing loss [%/day]
@@ -542,7 +601,7 @@ def _run_dir(opt, setup=None):
     if storage_text(setup.get('storage')):
         tail += '_' + STORAGE_LABEL[str(setup['storage']).lower()][1]
     if deposition_text(setup.get('deposition')):
-        tail += '_' + DEPOSITION_LABEL[str(setup['deposition']).lower()][1]
+        tail += '_' + deposition_label(setup['deposition'])[1]
     if setup.get('standing_max'):
         tail += f"_sl{float(setup['standing_max']):g}"
     tag = str(setup.get('tag') or '').strip()
@@ -621,7 +680,7 @@ def _figures(figs, opt, rows, best, base_cfg, say):
         cfg['storage']['volume_factor'] = r['volume_factor']
         m, run, _, fm = O._discharge(cfg, opt, deposition=False)
         ps = m.powerstick
-        A = 4 * ps.width * ps.height * (1 - ps.f_bare) * ps.f_active * 1e4
+        A = 4 * ps.width * ps.height * ps.f_cov * ps.f_active * 1e4
         t = run['time'] / 3600
         fig, ax = plt.subplots(1, 2, figsize=(14, 4))
         ax[0].plot(t, run['Q_cell'] / A, label='cell flux')

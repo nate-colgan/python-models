@@ -1,0 +1,25 @@
+{
+  "label": "SS_v4_2026-12-09_bear",
+  "source": "Sylvia Spruytte, tandem TPV efficiency and power-density maps v4, Dec 9 2026 (Nate: 2J_SS_bear)",
+  "n_junctions": 2,
+  "emitter": "gray",
+  "emissivity": 0.88,
+  "view_factor": 1.0,
+  "R_sub": 0.98,
+  "a_above": 0.90,
+  "f_parasitic": 0.1111111111,
+  "note": "Her subtitle: above-gap refl./shading 10%, parasitic above-gap abs. 10%. Read as shares of the incident above-gap light (10% reflected to the emitter, 10% absorbed without current, 80% generating): a_above 0.90 and f_parasitic = 0.10 / 0.90 of the absorbed. This reading matches her figures better than 0.9 x 0.9 (1600 C: 41.6% vs her ~41%; 44% first reached near 1950 C vs her 'near 2000 C'; max-efficiency bottom gap 0.89 -> 1.16 eV over 1400-2000 C vs her ~0.87 -> 1.14; max-power gap 0.48 -> 0.61 eV, as hers). P_abs = absorbed above-gap + absorbed below-gap.",
+  "W_oc_V": 0.300,
+  "T_ref_C": 25.0,
+  "dVoc_dT_V_per_K": -0.002,
+  "fill_factor": 0.85,
+  "n_ideal": 1.0,
+  "Rs_ohm_cm2": 0.0,
+  "R_th_K_cm2_per_W": 0.5,
+  "T_sink_C": 25.0,
+  "grid": {
+    "T_design_C":   [1300, 2200, 25],
+    "dEg_eV":       [-0.40, 0.0, 0.05],
+    "dT_emitter_C": [-400, 400, 25]
+  }
+}
