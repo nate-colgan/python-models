@@ -12,6 +12,12 @@ from . import tank as tk
 from .docs_base import flowchart
 from .report import _fmt
 
+
+def _code_ref(fname, pattern, nth=1):
+    """'file.py:N' of a code line (docs_secA.ref; `ref` in sec_tank is the reference plant)."""
+    from .docs_secA import ref
+    return ref(fname, pattern, nth)
+
 C2K = 273.15
 DIM = '666666'
 OPT_SET = {'t_side', 't_top', 'L_bot', 'P_rated', 'duration_hr', 'block_axial_losses', 'layout', 'elec_price',
@@ -53,7 +59,11 @@ DESC = {
                         'service temperature)', 'design_columns'),
     'columns.L_graphite': ('m', 'fixed graphite segment length (the joint temperature becomes an output); '
                                 'null -> joint at T1', 'design_columns'),
-    'columns.sigma_ox': ('Pa', 'oxide post allowable stress (same at every temperature)', 'design_columns'),
+    'columns.oxide': ('-', 'oxide post material: dense_alumina (dense sintered alumina) or high_al (high-alumina '
+                           'refractory, the earlier model); sets the oxide k(T)', 'k_oxide, psi_oxide'),
+    'columns.sigma_ox': ('Pa', 'oxide post allowable stress (same at every temperature up to T1)', 'design_columns'),
+    'columns.flare_angle': ('deg', 'graphite foot flare: each side at this angle from vertical, from the neck width '
+                                   'out to the oxide post width; null -> no flare', 'flare_geometry, design_columns'),
     'columns.rho_graphite': ('kg/m3', 'column graphite density (mass, cost)', 'costs'),
     'columns.rho_oxide': ('kg/m3', 'oxide post density', 'costs'),
     'columns.f_3D': ('-', 'multiplier on the 1-D column heat for 3-D effects, total bottom heat only '
@@ -315,18 +325,36 @@ def _fig_losses(res, c):
     return fig
 
 
+def cd_ox_name(col):
+    """Plain name of the oxide post material (columns.oxide)."""
+    return {'dense_alumina': 'dense sintered alumina', 'high_al': 'a high-alumina refractory'}.get(
+        col.get('oxide', 'dense_alumina'), str(col.get('oxide')))
+
+
 def _column_profile(cd, c, T_hot):
+    """Width and 1-D temperature against height for the design point (T_hot = the design T): oxide post, the
+    graphite flare (fixed linear shape) and the graded graphite section (width from the creep allowable)."""
+    from scipy.optimize import brentq
     col = c['columns']
+    t = col['thickness']
     Q1, Tj = tk.column_heat(cd, T_hot, cd.T_floor_design)
-    A_min = col['w_min'] * col['thickness']
-    Tg = np.linspace(Tj, T_hot, 600)
+    A_min = col['w_min'] * t
+    Tn = cd.T_neck if cd.L_flare > 0 else Tj
+    Tg = np.linspace(Tn, T_hot, 600)
     Ag = np.maximum(cd.F / tk.sigma_allow(Tg, col), A_min)
     kA = tk.k_graphite(Tg) * Ag
     zg = np.concatenate([[0.0], np.cumsum(0.5 * (kA[1:] + kA[:-1]) * np.diff(Tg))]) / Q1
+    if cd.L_flare > 0:
+        s = np.linspace(0.0, cd.L_flare, 60)             # up from the joint
+        A_s = cd.A_ox + (cd.A_neck - cd.A_ox) * s / cd.L_flare
+        S_s = np.where(s > 0, s * np.log(cd.A_ox / np.maximum(A_s, 1e-12)) / (cd.A_ox - cd.A_neck), 0.0)
+        Tf = np.array([Tj] + [brentq(lambda x: tk.psi_graphite(Tj, x) - Q1 * v, Tj, T_hot, xtol=1e-6)
+                              for v in S_s[1:]])
+        Tg, Ag = np.concatenate([Tf, Tg[1:]]), np.concatenate([A_s, Ag[1:]])
+        zg = np.concatenate([s, cd.L_flare + zg[1:]])
     To = np.linspace(cd.T_floor_design, Tj, 100)
-    zo = np.array([cd.A_ox * tk.psi_oxide(cd.T_floor_design, x) / Q1 for x in To])
-    return dict(Tg=Tg, wg=Ag / col['thickness'], yg=cd.L_ox + zg, To=To, wo=np.full_like(To, cd.A_ox / col['thickness']),
-                yo=zo, Tj=Tj, Q1=Q1)
+    zo = np.array([cd.A_ox * tk.psi_oxide(cd.T_floor_design, x, cd.oxide) / Q1 for x in To])
+    return dict(Tg=Tg, wg=Ag / t, yg=cd.L_ox + zg, To=To, wo=np.full_like(To, cd.A_ox / t), yo=zo, Tj=Tj, Q1=Q1)
 
 
 def _fig_columns(res, c, T_hot):
@@ -340,7 +368,7 @@ def _fig_columns(res, c, T_hot):
     A_min = col['w_min'] * col['thickness']
     for v, lab, ls, f in ((cd.F / cd.A_top / 1e6, f'F / A_top (w_max) = {cd.F / cd.A_top / 1e6:.2f} MPa', '--', 0.9),
                           (cd.F / A_min / 1e6, f'F / A_min (w_min) = {cd.F / A_min / 1e6:.1f} MPa', ':', 1.06),
-                          (col['sigma_ox'] / 1e6, f"sigma_ox = {col['sigma_ox'] / 1e6:.1f} MPa (oxide, any T)", '-.',
+                          (col['sigma_ox'] / 1e6, f"sigma_ox = {col['sigma_ox'] / 1e6:.1f} MPa (oxide, up to T1)", '-.',
                            1.06)):
         a1.axhline(v, ls=ls, lw=0.9, color='#2f5f9e')
         a1.text(1290, v * f, lab, fontsize=6.5, color='#2f5f9e', va='bottom' if f > 1 else 'top')
@@ -467,7 +495,9 @@ def _constants_table(doc):
         ['friction factor', 'Petukhov f = (0.79 ln Re - 1.64)^-2', 'floor_air'],
         ['Nusselt number', 'Gnielinski, valid 3e3 < Re < 5e6', 'floor_air'],
         ['fin efficiency', 'tanh(mH)/(mH), adiabatic tip', 'floor_air'],
-        ['oxide k(T)', '2.8 + 1000 / T[K]  W/m-K', 'k_oxide, psi_oxide'],
+        ['oxide k(T), dense_alumina', '5.5 + 34.5 exp(-0.0033 (T[C] - 20))  W/m-K (Munro 1997, dense sintered '
+                                      'alumina, 20-1400 C)', 'k_oxide, psi_oxide'],
+        ['oxide k(T), high_al', '2.8 + 1000 / T[K]  W/m-K (high-alumina refractory)', 'k_oxide, psi_oxide'],
         ['column graphite k(T)', f"table T[C]:k[W/m-K] = {kg}; held constant outside", 'k_graphite (Mersen 2020)'],
         ['Thermax k(T)', 'properties.thermax_tcx (section 7), exact Kirchhoff integral', 'k_thermax, phi_thermax'],
         ['storage carbon block rho, cp', 'properties.storage_rho / storage_cp (section 7) via the stick model',
@@ -553,8 +583,10 @@ def _summary_vals(res):
         ('tank D x H (H_wd)', 'm', f"{g.D_tank:.1f} x {g.H_tank:.1f} ({g.H_wd:.2f})"),
         ('column-grid load p_bear', 'kPa', f"{g.p_bear / 1e3:.0f}"),
         ('columns: number, pitch, load', '-, m, kN', f"{cd.N_col:.0f}, {cd.pitch:.2f}, {cd.F / 1e3:.0f}"),
-        ('graphite width top -> joint, length', 'mm, m',
-         f"{cd.A_top / t * 1e3:.0f} -> {cd.A_joint / t * 1e3:.0f}, {cd.L_g:.2f}"),
+        ('graphite width top -> neck (-> flare), length', 'mm, m',
+         f"{cd.A_top / t * 1e3:.0f} -> {cd.A_neck / t * 1e3:.0f}"
+         + (f" (-> {cd.A_joint / t * 1e3:.0f} over {cd.L_flare * 1e3:.0f} mm)" if cd.L_flare > 0 else '')
+         + f", {cd.L_g:.2f}"),
         ('oxide width, length', 'mm, m', f"{cd.A_ox / t * 1e3:.0f}, {cd.L_ox:.2f}"),
         ('peak loss: side / edges / roof', 'kW', f"{pk['Q_side'] / 1e3:.0f} / {pk['Q_edge'] / 1e3:.0f} / "
                                                  f"{pk['Q_top'] / 1e3:.0f}"),
@@ -892,7 +924,8 @@ def sec_tank(doc, ctx):
           "(ceramic) post at the cooler bottom, with a steel bearing plate on the floor. The cross-section has a "
           "constant thickness t_c. Its width follows the creep allowable at the local temperature: the column is "
           "only as wide as creep requires at each height, which keeps its cross-section, and so the heat it "
-          "conducts to the floor, small. The columns are sized for the peak hot-face temperature T_max with the "
+          "conducts to the floor, small. Where the oxide post is wider than the graphite above it, the graphite "
+          "flares out to meet it (below). The columns are sized for the peak hot-face temperature T_max with the "
           "design-day floor.")
     doc.p("Creep is slow, permanent deformation under a constant load at high temperature. The allowable stress "
           "for creep falls steeply as temperature rises, following an Arrhenius law (exponential in 1/T):")
@@ -911,7 +944,13 @@ def sec_tank(doc, ctx):
                  '(not rounded); F: load per column [N]. Setting columns.pitch overrides p_col.')
     doc.eq(r'A_g(T) = \max\left(F/\sigma_{allow}(T),\; w_{min} t_c\right),\qquad A_{ox} = F/\sigma_{ox}',
            where='A_g(T): graphite cross-section at temperature T, never narrower than w_min; A_ox: oxide post '
-                 'cross-section, at the oxide allowable sigma_ox (the same at every temperature).')
+                 'cross-section, at the oxide allowable sigma_ox (the same at every temperature up to T1), with '
+                 'the same thickness t_c as the graphite.')
+    doc.p(f"The oxide post is {cd_ox_name(col)}. Its allowable sigma_ox = {col['sigma_ox'] / 1e6:g} MPa is an "
+          "estimate for 30 years at up to T1, not yet backed by creep data. Dense alumina conducts several times "
+          "better than a high-alumina refractory (about 32 against 5.5 W/m-K at 100 C, 6.2 against 3.5 at 1200 C), "
+          "so the post's insulating value comes mostly from being small: at 3 MPa a dense-alumina post would be "
+          "about three times wider and the bottom loss about a quarter higher.")
     doc.p("The column's shape along its height then follows from 1-D heat conduction: the same heat Q flows "
           "through every cross-section. Fourier's law for a varying section, Q dz/A = -k dT, is exact, so each "
           "segment can be described by its shape integral S = int dz/A (length over area, for a uniform section):")
@@ -925,11 +964,24 @@ def sec_tank(doc, ctx):
            r'V_g = \frac{J(T_1)}{Q_{1D}},\quad I = \int_{T_1}^{T_h} k A_g\,dT,\quad J = \int_{T_1}^{T_h} k A_g^2\,dT',
            where='L_g, V_g: length and volume of the graphite segment; L_bot: total column height (graphite + '
                  'oxide).')
-    doc.p("Then L_ox = L_bot - L_g, V_ox = A_ox L_ox, S_g = Psi_g(T1, T_h)/Q_1D and S_ox = L_ox/A_ox, and the "
-          "geometry is frozen. For any other hot and cold face temperatures (the cycle history, the sink table), "
-          "column_heat finds the joint temperature from the equation above with a root solve (brentq). The design "
-          "stops with an error if T_max <= T1, and warns if L_ox <= 0. Graphite k(T) is the Mersen 2020 table (see "
-          "the constants table at the start of section 5); oxide k = 2.8 + 1000/T[K].")
+    fa = col.get('flare_angle')
+    doc.p("Flared foot (columns.flare_angle = " + (f"{fa:g} deg" if fa else "null: off") + "). Where the oxide "
+          "post is wider than the graphite neck (the graded section's width where it meets the flare), the graphite "
+          "widens linearly to the post's width, each side at flare_angle from vertical, so the graphite end bears on "
+          "the whole post. The flare has a fixed shape, so it enters as its own shape integral S_f, and the "
+          "temperature at its top, the neck temperature T_n, is solved together with the heat (root solve on T_n "
+          "between T1 and T_h). Without a flare, T_n = T1 and the equations above apply as written:")
+    doc.eq(r'L_f = \frac{w_{ox} - w_n}{2\tan\theta},\quad S_f = \frac{L_f \ln(A_{ox}/A_n)}{A_{ox} - A_n},\quad '
+           r'Q_{1D} = \frac{I(T_n) + A_{ox}\Psi_{ox}(T_f, T_1)}{L_{bot} - L_f},\quad Q_{1D} S_f = \Psi_g(T_1, T_n)',
+           where='w_n, A_n = A_g(T_n): neck width and area; w_ox = A_ox / t_c: oxide post width; theta: flare angle '
+                 'from vertical; L_f, S_f: flare length and shape integral. Then L_g = I(T_n)/Q_1D + L_f and V_g = '
+                 'J(T_n)/Q_1D + L_f (A_n + A_ox)/2, with I and J now taken from T_n.')
+    doc.p("Then L_ox = L_bot - L_g, V_ox = A_ox L_ox, S_g = Psi_g(T1, T_h)/Q_1D (graded section and flare together) "
+          "and S_ox = L_ox/A_ox, and the geometry is frozen. For any other hot and cold face temperatures (the cycle "
+          "history, the sink table), column_heat finds the joint temperature from the equation above with a root "
+          "solve (brentq). The design stops with an error if T_max <= T1 or the flare does not fit, and warns if "
+          "L_ox <= 0. Graphite k(T) is the Mersen 2020 table; oxide k(T) depends on columns.oxide (both in the "
+          "constants table at the start of section 5).")
     figc, pr = _fig_columns(ref, c, T_ref_max)
     doc.fig(figc, f"Left: creep allowable against temperature, with the section stresses. The graphite width shrinks "
                   f"from w_max at the hot face until it reaches w_min (where sigma_allow = F/A_min). Right: the "
@@ -955,8 +1007,10 @@ def sec_tank(doc, ctx):
     doc.review("Only creep at the hot face is checked. Not checked: buckling (the tapered foot is "
                f"{col['w_min'] * 1e3:.0f} x {col['thickness'] * 1e3:.0f} mm over ~{ref.cols.L_g:.1f} m; slenderness "
                f"about the weak axis L/r ~ {ref.cols.L_g / (col['w_min'] / math.sqrt(12)):.0f}); oxide creep, and "
-               f"oxide strength against temperature (sigma_ox is a constant {col['sigma_ox'] / 1e6:g} MPa up to T1); "
-               "contact stress at the joint and bearing plate; lateral and seismic loads; the tie grid (costed "
+               f"oxide strength against temperature (sigma_ox is a constant {col['sigma_ox'] / 1e6:g} MPa up to T1, "
+               f"an estimate for {cd_ox_name(col)} with no creep data behind it); "
+               "contact stress at the bearing plate (the flare spreads the graphite load over the oxide post, but "
+               "the post's own allowable is the estimate above); lateral and seismic loads; the tie grid (costed "
                "only); and differential thermal expansion of the ~35 m hot zone (graphite grows ~0.3 m in diameter "
                "at 2400 C). Creep is designed for T_max held for 30 years, which is conservative because the "
                "columns are at T_max for only part of each cycle. [confidence medium] (tank.py:449-507)")
@@ -1001,7 +1055,7 @@ def sec_tank(doc, ctx):
           "and P_fan depend only on the geometry and v_air. The fan runs at constant speed all cycle.")
     doc.p("Air speed sizing (floor.v_air_auto, default true since 2026-12-10). The pressure drop goes as v^2 and "
           "the air volume as v, so the fan power goes roughly as v^3, and any speed above what the floor needs is "
-          f"wasted. size_floor_air ({ref('tank.py', 'def size_floor_air')}) therefore picks, for each design, the "
+          f"wasted. size_floor_air ({_code_ref('tank.py', 'def size_floor_air')}) therefore picks, for each design, the "
           "lowest v_air between floor.v_air_min and floor.v_air_max that keeps max(T_f,max, T_f,col) at or below "
           "the floor design limit on the design day (T_air_design). It bisects on log(v_air) to 0.5% in speed, "
           "re-designing the columns (_design_bottom) at every trial speed, and keeps the feasible side. If even "

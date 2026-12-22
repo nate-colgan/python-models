@@ -20,7 +20,8 @@ C = T.merge_defaults({'columns': {'f_3D': 0.54}})
 def test_kirchhoff_integrals_exact():
     for a, b in ((20.0, 2400.0), (85.0, 1100.0), (1100.0, 2400.0), (1500.0, 2300.0)):
         assert abs(T.phi_thermax(a, b) / quad(lambda t: float(T.k_thermax(t)), a, b)[0] - 1) < 1e-9
-        assert abs(T.psi_oxide(a, b) / quad(lambda t: float(T.k_oxide(t)), a, b)[0] - 1) < 1e-9
+        for kind in T.OXIDES:
+            assert abs(T.psi_oxide(a, b, kind) / quad(lambda t: float(T.k_oxide(t, kind)), a, b)[0] - 1) < 1e-9
         ref = quad(lambda t: float(T.k_graphite(t)), a, b, points=list(T._KG_T[(T._KG_T > a) & (T._KG_T < b)]),
                    limit=200)[0]
         assert abs(T.psi_graphite(a, b) / ref - 1) < 1e-9
@@ -83,11 +84,71 @@ def test_fixed_graphite_length_option():
     assert 80 < Tj < 2400
 
 
+def test_dense_alumina_k():
+    """Munro 1997 evaluated fit for dense sintered alumina: ~40 W/m-K at room temperature, ~6 at 1200 C."""
+    assert abs(float(T.k_oxide(20.0)) - 40.0) < 1e-9
+    assert 5.9 < float(T.k_oxide(1200.0)) < 6.5 and float(T.k_oxide(1200.0, 'high_al')) < 3.6
+    with pytest.raises(ValueError):
+        T.k_oxide(500.0, 'zirconia')
+
+
+def _flare_case(**kw):
+    """A column with a clear flare: oxide at 3 MPa (452 mm wide vs the 135 mm neck)."""
+    col = dict(T.merge_defaults({})['columns'], sigma_ox=3.0e6, **kw)
+    return col, T.design_columns(858.0, 108e3, 2467.0, 54.0, 3.86, col)
+
+
+def test_flare_geometry_and_continuity():
+    """45 deg flare: length = half the width step; graphite + oxide = L_bot; volume and shape integral of the
+    linear taper; the built column reproduces the joint at T1 and the same 1-D heat at its design point."""
+    col, cd = _flare_case()
+    t = col['thickness']
+    assert abs(cd.A_neck / t - col['w_min']) < 1e-9 and abs(cd.A_joint - cd.A_ox) < 1e-12
+    assert abs(cd.L_flare - 0.5 * (cd.A_ox - cd.A_neck) / t) < 1e-12        # tan 45 = 1
+    assert abs(cd.L_g + cd.L_ox - 3.86) < 1e-9 and cd.T_neck > col['T1']
+    Q, Tj = T.column_heat(cd, 2467.0, 54.0)
+    assert abs(Tj - col['T1']) < 1e-3
+    # across the flare alone: Q S_f = Psi_g(T1, T_neck)
+    L_f, S_f, V_f = T.flare_geometry(cd.A_neck, cd.A_ox, col)
+    assert abs(Q * S_f / T.psi_graphite(col['T1'], cd.T_neck) - 1) < 1e-4
+    assert abs(V_f - L_f * 0.5 * (cd.A_neck + cd.A_ox)) < 1e-12
+    # steeper flare (60 deg from vertical) is shorter; no flare when the oxide is not wider than the neck
+    assert T.flare_geometry(cd.A_neck, cd.A_ox, dict(col, flare_angle=60.0))[0] < L_f
+    assert T.flare_geometry(cd.A_ox, cd.A_neck, col) == (0.0, 0.0, 0.0)
+
+
+def test_flare_off_reproduces_step_column():
+    """flare_angle None -> the earlier stepped column (joint at T1, closed-form heat)."""
+    col, cd = _flare_case(flare_angle=None, oxide='high_al')
+    assert cd.L_flare == 0.0 and cd.T_neck == col['T1'] and abs(cd.A_joint - cd.A_neck) < 1e-12
+    F, A_min = cd.F, col['w_min'] * col['thickness']
+    Tg = np.linspace(col['T1'], 2467.0, 20001)
+    kA = T.k_graphite(Tg) * np.maximum(F / T.sigma_allow(Tg, col), A_min)
+    I = float(np.sum(0.5 * (kA[1:] + kA[:-1]) * np.diff(Tg)))
+    Q_ref = (I + cd.A_ox * T.psi_oxide(54.0, col['T1'], 'high_al')) / 3.86
+    assert abs(T.column_heat(cd, 2467.0, 54.0)[0] / Q_ref - 1) < 1e-4
+    # the flare adds graphite and heat
+    _, cf = _flare_case(oxide='high_al')
+    assert cf.V_g > cd.V_g and T.column_heat(cf, 2467.0, 54.0)[0] > T.column_heat(cd, 2467.0, 54.0)[0]
+
+
+def test_flare_with_fixed_graphite_length():
+    """columns.L_graphite fixed: the flare is inside that length and the joint T is an output."""
+    col, cd = _flare_case(L_graphite=2.5)
+    assert abs(cd.L_g - 2.5) < 1e-12 and cd.L_flare > 0
+    Q, Tj = T.column_heat(cd, 2467.0, 54.0)
+    L_f, S_f, _ = T.flare_geometry(cd.A_neck, cd.A_ox, col)
+    assert abs(Q * S_f / T.psi_graphite(Tj, cd.T_neck) - 1) < 1e-4
+    assert abs(Q * cd.L_ox / cd.A_ox / T.psi_oxide(54.0, Tj) - 1) < 1e-4
+
+
 def test_reference_design_point():
     """Brief §7.2 v3 point, within ~±30% (sanity values, not targets). Uses the brief's
-    own column basis (pitch 1.5 m, sigma_ref 1.62 MPa, 0.15 m square minimum section)."""
+    own column basis (pitch 1.5 m, sigma_ref 1.62 MPa, 0.15 m square minimum section, high-Al oxide posts at
+    3 MPa, no flare)."""
     res = T.tank_system_reference({'columns': {'f_3D': 0.54, 'T1': 1150.0, 'pitch': 1.5, 'sigma_ref': 1.62e6,
-                                               'w_min': 0.0225 / 0.23},
+                                               'w_min': 0.0225 / 0.23, 'oxide': 'high_al', 'sigma_ox': 3.0e6,
+                                               'flare_angle': None, 'rho_oxide': 3000.0},
                                    't_side': 1.03, 't_top': 1.03,
                                    'floor': {'v_air_auto': False}})       # the brief's fixed 6 m/s floor air
     near = lambda v, ref, tol=0.30: abs(v / ref - 1) <= tol

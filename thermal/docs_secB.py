@@ -633,7 +633,7 @@ def sec_radiation(doc, ctx):
                'step the extracted heat therefore follows the wall temperature as if the vanes were frozen; '
                'radiation is only re-solved at the next step. Expected effect: a small systematic '
                'under-extraction during control. A run with half the time step would show its size. '
-               + _ref(AX, 'dQ_dTw=self._pw') + '.')
+               + _ref(AX, "dQ_dTw=self._bl(sols, lambda so, i: so['dQ_dTw']") + '.')
 
     # ---------------------------------------------------------------- gray vs spectral
     doc.h3('Gray cavity, spectral stick')
@@ -804,7 +804,8 @@ def sec_radiation(doc, ctx):
         "There is no control inside an anchor solve.",
         f"Target: Q_tgt = q_nom · A_cells = {m.sim.nominal_cell_flux:g} W_t/cm² × {A_cell:,.0f} cm² = "
         f"{Q_tgt / 1e3:.2f} kW, summed over all rings. There is no limit on individual rings. A_cells is the "
-        "active cell area, n_act · A_step · (1 − f_bare) · f_active (n_act: number of liner rings beside the "
+        "active cell area, n_act · A_step · f_cov · f_active (f_cov = 1 − f_bare, less the curtain gap with the gas "
+        "director; n_act: number of liner rings beside the "
         "stick; A_step: stick area per ring).",
         'If even fully open can\'t reach the target (ΣQ_cell(open) ≤ Q_tgt): s = 2, and the cells get less '
         'than the target. If even fully closed gives too much (ΣQ_cell(closed) ≥ Q_tgt): s = 0, and the cells '
@@ -909,7 +910,10 @@ def sec_radiation(doc, ctx):
            where=f"ε_a, ε_b, ε_ia: emissivity of active cells, bare stick and inactive cells (table below); "
                  f"f_b = f_bare = {ps.f_bare:g}, the bare fraction of the stick area; f_a = f_active = "
                  f"{ps.f_active:g}, the active fraction of the rest (section 4.5). Stick emission is neglected, "
-                 "because the stick is water-cooled (~323 K).")
+                 "because the stick is water-cooled (~300 K). With the gas director option (section 4.5) f_b is "
+                 "gas_curtain.f_bare, (1 - f_b) becomes 1 - f_b - f_gap, and a black curtain-gap term f_gap ε_gap is "
+                 "added to ε̄; its share of the absorbed power, f_gap ε_gap / ε̄, is kept as q_gap "
+                 f"({_ref(AX, 'q_gap = (B * bw * gap / denom).sum(1)')}) and goes to the stick cooling water.")
     bt = []
     for (rng, e_a, e_b, e_i) in ps.emissivity_table:
         msk = (tb.wl >= rng[0]) & (tb.wl < rng[1])
@@ -956,7 +960,7 @@ def sec_radiation(doc, ctx):
                '(option 1 of section 4.5) multiplies all of it, which is intended; the optimized cells convert '
                'only the above-gap part. The stick is lumped into one surface with an area-weighted ε, which '
                'assumes it is evenly irradiated. '
-               f"{_ref(AX, 'act[m] = (1 - f_bare)')}.")
+               f"{_ref(AX, 'avg[m], act[m], gap[m] = ps.band_emissivity')}.")
     doc.review('Liner conduction is a flat slab with k at the outer-face temperature, and the liner has no heat '
                'capacity. gr_tcx tabulates k against 20-2400 and is called with T in K; if the source data are '
                'in °C, k is read ~273 K off. The effect on the ΔT across the 5 mm liner is a few K. Low priority. '
@@ -1043,7 +1047,7 @@ def sec_radiation(doc, ctx):
              ['liner', 'LinerTable grid', f"T_Li {tb.T_in[0]:.0f}-{tb.T_in[-1]:.0f} K, step "
               f"{tb.T_in[1] - tb.T_in[0]:g} K ({tb.T_in.size} pts)", _ref(AX, 'np.arange(350.0, 3600.0, 2.0)')],
              ['liner', 'liner wall fixed point', '≤ 50 its, 1e-9 K', _ref(AX, 'for _ in range(50)')],
-             ['liner', 'emissivity floor', '1e-9', _ref(AX, 'np.maximum(eps_in, 1e-9)')],
+             ['liner', 'emissivity floor', '1e-9', _ref(PR, 'return np.maximum(e, 1e-9)')],
              ['liner bottom', 'T_LB solve', 'brentq xtol 1e-6 K; ±40 K warm bracket, else [250, max+100] K',
               _ref(AX, 'prev - 40.0')],
              ['liner bottom', 'pad sensitivity', 'central difference ±0.05 K', _ref(AX, 'def Q_and_dQ')]]

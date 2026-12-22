@@ -613,7 +613,7 @@ The NOAK runs `*_p87_noak_all`, `*_p150_noak_all` and `*_p250_noak_all` (2026-11
 | **RGF** (vanes, liner-bottom pad) | k in argon | 0.09 W/m·K to 400 °C, 0.176 at 800 °C, 0.35 at 1000 °C, 0.94 at 2000 °C, ~1.24 at 2500 °C | `ins_tcx` |
 | | ε | 0.9 | YAML |
 | **Columns** | graphite k | a separate copy of the Mersen table | `tank.k_graphite` |
-| | oxide k | 2.8 + 1000/T[K] | `tank.k_oxide` |
+| | oxide k | dense alumina 5.5 + 34.5 exp(-0.0033 (T[C] - 20)) (Munro 1997; `columns.oxide`, since 2026-12-22); high_al 2.8 + 1000/T[K] | `tank.k_oxide` |
 | **Heater element** | resistivity | Mersen 2020 data, extrapolated above 2002 °C | `heater_graphite_resistivity` |
 
 ### 12.2 What has to change before material studies make sense

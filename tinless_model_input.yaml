@@ -1,4 +1,3 @@
-
 # Tinless System Model - Simulation Input
 # Graphite storage block radiating directly to a central powerstick (no tin piping)
 
@@ -28,7 +27,7 @@ graphite_emissivity:
 # Use range format to allow time-varying tables (e.g. panels offline during charging)
 # Bands are in wavelength [um]. Light at wavelengths SHORTER than the bandgap wavelength (here 1.24 um) has
 # photons above the bandgap energy: that's the light the cells can convert.
-# powerstick.cell_case 2J_opt / 3J_opt replaces the bin edge and the active-cell absorptances (thermal/cells.py)
+# powerstick.cell_case 2J_SS / 2J_opt / 3J_opt replaces the bin edge and the active-cell absorptances (thermal/cells.py)
 emissivity_tables:
   - range: [0, end_time-1]
     value:
@@ -37,7 +36,7 @@ emissivity_tables:
 
 # -- Storage Block ------------------------------------------------------------
 storage:
-  avg_flux: 12.5            # average power density to extract [W/cm^2]
+  avg_flux: 12.5            # target cell flux: heat absorbed by the active cells [W_t/cm^2] (not electric)
   duration_hr: 50          # discharge duration [hr]
   T_min: 2113              # minimum (empty) block temperature [K]
   block_temp_range: 660    # operating temperature swing [K]
@@ -50,17 +49,20 @@ storage:
 powerstick:
   side_len: 0.233           # square cross-section side length [m]
   area_ratio: 10           # r_in / r_ps_eff. IGNORED when shade_bool: true (cavity = minimum that fits the shade around the liner)
-  cooling_temp: 323        # powerstick cooling temperature [K]
+  cooling_temp: 298.15     # powerstick coolant temperature [K] (25 C); the cells sit at it
+  bare_temp_rise: 25       # [K] bare stick areas + bottom cap run this much above the coolant
   f_bare: 0.05
   f_active: .9
   liner_side_len: 0.39     # square side length of liner [m]; r_liner = 2*side_len/pi
   liner_thickness: 0.005  # liner wall thickness [m] (grafoil: 0.0005; also the liner-bottom plate)
   tungsten_foil: false   # add W foil between TaC face and powerstick
   cell_case: 3J_opt        # TPV cells (thermal/cells.py): null = quadratic fit in the emitter T (this table) |
+                         #   2J_SS = the contractor's 2-junction model (data/ss_tandem_2J.npz; FOAK / NOAK) |
                          #   2J_opt / 3J_opt = bandgap-optimized 2- / 3-junction cells for the design emitter T
-  cell_design_T: null      # [K] the emitter temperature the 2J_opt / 3J_opt cells are designed for: a number in K,
+  cell_design_T: null      # [K] the emitter temperature the 2J_SS / 2J_opt / 3J_opt cells are designed for: a number in K,
                          #   or null -> the liner inner-face temperature at storage.avg_flux (usual choice).
                          #   Not a case name. Ignored when cell_case is null.
+  cell_dEg: 0.0          # [eV] 2J_SS only: bottom-gap offset from the efficiency optimum, -0.40..0 (lower = more power)
   cell_efficiency: null  # a number = flat cell efficiency (wins over cell_case)
 
 # -- Insulating Shade -------------------------------------------------------
@@ -89,7 +91,7 @@ liner_bottom:
   include_flux_to_cells_in_power: false  # LB -> lowest cell flux always reported; added to P only if true
 
 bottom_cap:
-  temperature: null         # [K]; null -> powerstick.cooling_temp. Emissivity = emis_bare (gas director)
+  temperature: null         # [K]; null -> powerstick.cooling_temp + bare_temp_rise. Emissivity = emis_bare (gas director)
 
 cavity_ends:                # floor + ceiling: thin graphite over Thermax, reradiating
   emissivity: null          # unused (reradiating surfaces)
@@ -159,9 +161,11 @@ tank:
     sigma_cap: 20.0e+6       # Pa allowable cap (strength fraction, ISO-68)
     T1: 1200.0              # C graphite -> oxide joint (oxide max service T when L_graphite is set)
     L_graphite: null        # m fixed graphite segment length (joint T then an output); null -> joint at T1
-    sigma_ox: 3.0e+6         # Pa oxide post allowable (pre-fired high-Al)
+    oxide: dense_alumina    # oxide post: dense_alumina (k: Munro 1997) | high_al (refractory, the earlier model)
+    sigma_ox: 10.0e+6       # Pa oxide post allowable (dense alumina <= T1, 30 yr: estimate, no creep data)
+    flare_angle: 45.0       # deg  graphite foot flares from the neck to the oxide width; null -> no flare
     rho_graphite: 1850.0    # kg/m3 column graphite (ISO-68)
-    rho_oxide: 3000.0       # kg/m3
+    rho_oxide: 3950.0       # kg/m3 (dense alumina)
     # f_3D: lateral (3-D) correction on 1-D column heat. 0.85 calibrated (calibrate_f3d) to
     # the v3 FEA point: 774 kW over 982 m2, pitch 1.70 m, L_bot 2.0 m, 2400 C hot face,
     # joint at T1 = 1100 C, floor pinned 85 C, Mersen graphite k(T), sigma_ref 2.81 MPa,
@@ -181,7 +185,12 @@ tank:
     fin_pitch: 0.14         # m
     channel_clearance: 0.05 # m channel height = fin_h + this
     v_air: 10.0             # m/s; single pass across the tank (L_flow = D_tank); the air warms along the
-                            #   path, so the floor max and column hot spot are checked at the outlet end
+                            #   path, so the floor max and column hot spot are checked at the outlet end.
+                            #   Used only with v_air_auto: false
+    v_air_auto: true        # size the air speed per design: the lowest in [v_air_min, v_air_max] that keeps the
+                            #   floor max and column spot at T_limit_design on the design day (fan power ~ v^3)
+    v_air_min: 1.0          # m/s
+    v_air_max: 20.0         # m/s
     K_minor: 3.0            # minor-loss coefficient
     eta_fan: 0.6
     T_limit_normal: 93.0    # C API 650 base

@@ -63,6 +63,14 @@ def S_(path, unit='', fmt='{:g}', inputs=True):
     return f
 
 
+def G_(key, unit=''):
+    """Gas director setting (input-file section gas_curtain, code defaults filled in)."""
+    def f(ctx):
+        from .gas_curtain import settings
+        return _f(settings(ctx['base_cfg'])[key], unit=unit)
+    return f
+
+
 def _D_(key, what):
     """Degradation level D with the deposit and the effect it stands for (D = deposit / d_dead, linear)."""
     def f(ctx):
@@ -107,11 +115,14 @@ PARAMS = [
     ('TPV cells and powerstick', [
         ('cell model', 'cell efficiency model per scenario',
          "Pilot: quadratic fit in emitter T with flux derate (John's 1eV current cell model); FOAK / NOAK: "
-         "Sylvia's optimized 2-junction tandem model (bear vs bull assumptions?)",
+         "Sylvia's optimized 2-junction tandem model: bull (her Dec 7 v3, the default) or bear (her Dec 9 v4, "
+         "cells.case 2J_SS_bear)",
          'John, Sylvia Spruytte', 5, 3),
         ('2J_SS parameters', 'tandem cell model inputs',
-         'view factor 1, R_sub 0.98, f_parasitic 0.10, Voc = Eg - 0.2 V, -2 mV/K, R_th 0.5 K cm2/W, 25 C sink',
-         'Sylvia spec, docs/tpv_ss_tandem_cell_spec.md', 5, 3),
+         'bull: blackbody emitter, view factor 1, R_sub 0.98, f_parasitic 0.10, Voc = Eg - 0.2 V, -2 mV/K, '
+         'diode maximum power point, R_th 0.5 K cm2/W, 25 C sink; bear: gray 0.88 emitter, 10% of the above-gap '
+         'light reflected, f_parasitic 0.10 / 0.90, Voc = Eg - 0.3 V, fill factor 0.85, otherwise as bull',
+         'Sylvia spec, docs/tpv_ss_tandem_cell_spec.md; v4: docs/Sylvia_v4_cell_model.md', 5, 3),
         ('cell emissivity table', 'absorptance per band: active / bare / inactive area',
          lambda c: '; '.join((f"{b[0][0]:g}-bandgap" if i == 0 else f"bandgap-{b[0][1]:g} um")
                              + f": {b[1]:g} / {b[2]:g} / {b[3]:g}"
@@ -154,6 +165,20 @@ PARAMS = [
         ('no deposition while retracted', 'stick out and door closed during charge and hold',
          'no deposit, no door heat loss modeled', 'assumption (door loss to be added later)', 3, 3),
     ]),
+    ('Gas director (option, off by default)', [
+        ('gas director f_bare', 'bare stick fraction with gas directors (replaces f_bare)', G_('f_bare'),
+         "Nate's gas director spec (docs/gas_director_implementation.md)", 4, 2),
+        ('f_gap', 'curtain gap (supply + return slots) fraction of the stick face', G_('f_gap'), 'Nate spec', 3, 2),
+        ('gap_emissivity', 'curtain gap absorptance, every band, never darkens', G_('gap_emissivity'),
+         'Nate spec (open slot taken as black)', 2, 3),
+        ('supply_fraction', 'share of the gap that is supply slot', G_('supply_fraction'), 'Nate spec', 1, 3),
+        ('velocity', 'argon velocity at the supply slot exit', G_('velocity', 'm/s'), 'Nate spec (CFD case)', 2, 2),
+        ('dp', 'blower pressure rise (slots, ducts, cooler, filter)', G_('dp', 'Pa'), 'Nate spec (assumption)', 2, 1),
+        ('eta_blower', 'blower efficiency', G_('eta_blower'), 'Nate spec', 1, 3),
+        ('cell_deposition_factor', 'deposit on the cells / without the gas director (bare area unchanged)',
+         lambda c: G_('cell_deposition_factor')(c) + '; deposition batch also 0.1 and 0.01',
+         'CFD estimate, 1 mm slots at 5 m/s (Nate spec); swept, not modeled', 5, 1),
+    ]),
     ('Radiation surfaces', [
         ('graphite emissivity, emitter', 'liner inner face the cells see', Y_('graphite_emissivity.emitter'),
          'measured IG210 spectral (Hi-TRACE, Zenodo 6033315), T-independent, 0.948 -> 0.526 over 1-20 um', 5, 4),
@@ -189,7 +214,9 @@ PARAMS = [
         ('petcoke fill', 'solid fraction of the bed', '25 mm spheres 0.62; 25 + 2 mm mix 0.80',
          'random packing of spheres; mix estimate', 3, 3),
         ('Janssen wall load', 'bed pressure on the cavity walls', 'mu 0.3, K 0.4', 'typical granular values (Claude)', 2, 2),
-        ('T_cap_C', 'block T_max cap', O_('geometry.T_cap_C', 'C', note='(heater max 2600 C)'), 'Nate, maybe not needed', 4, 3),
+        ('T_cap_C', 'block T_max cap',
+         lambda c: O_('geometry.T_cap_C', 'C')(c) + f" (heater max {_get(c['base_cfg'], 'heater.max_temperature') - 273.15:.0f} C)",
+         'Nate, maybe not needed', 4, 3),
         ('T_min_floor_C', 'lowest allowed T_min', O_('geometry.T_min_floor_C', 'C'), 'Nate, maybe not needed', 2, 3),
         ('swing limits', 'allowed T_max - T_min',
          lambda c: f"{c['opt']['geometry']['swing_min']:g}-{c['opt']['geometry']['swing_max']:g} C", 'Nate, maybe not needed', 2, 2),
@@ -245,9 +272,13 @@ PARAMS = [
         ('column geometry', 'graphite column thickness / hot-face width / foot width',
          lambda c: f"{_get(c['base_cfg'], 'tank.columns.thickness'):g} / {_get(c['base_cfg'], 'tank.columns.w_max'):g} / "
                    f"{_get(c['base_cfg'], 'tank.columns.w_min'):g} m", 'input file (v3 design)', 2, 3),
-        ('oxide posts', 'oxide allowable and graphite-oxide joint T',
-         lambda c: f"{_get(c['base_cfg'], 'tank.columns.sigma_ox') / 1e6:g} MPa, joint at {_get(c['base_cfg'], 'tank.columns.T1'):g} C",
-         'input file', 2, 2),
+        ('oxide posts', 'oxide material, allowable and graphite-oxide joint T; graphite flare',
+         lambda c: (f"{_get(c['base_cfg'], 'tank.columns.oxide', 'dense_alumina')}, "
+                    f"{_get(c['base_cfg'], 'tank.columns.sigma_ox') / 1e6:g} MPa, joint at "
+                    f"{_get(c['base_cfg'], 'tank.columns.T1'):g} C; flare "
+                    + (f"{_get(c['base_cfg'], 'tank.columns.flare_angle'):g} deg"
+                       if _get(c['base_cfg'], 'tank.columns.flare_angle', None) else 'off')),
+         'input file; dense alumina and 45 deg flare: Nate 2026-12-21; 10 MPa an estimate (no creep data)', 2, 2),
         ('floor limit', 'floor design temperature limit', Y_('tank.floor.T_limit_design', 'C', note='(API 650 Annex M: 200 C)'),
          'design choice under API 650. Headroom to allow for LOCA transient, maybe not needed', 3, 2),
         ('floor cooling', 'floor air velocity (sized per design: the lowest meeting the floor limit on the '

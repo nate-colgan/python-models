@@ -443,7 +443,7 @@ def _sec_deposition(doc, ctx, cfg, opt, cy):
            where=f"D_b, D_c: bare-area and cell degradation (0 to 1); e_end: emissivity of a fully coated surface, "
                  f"default {0.7} (carbon near room temperature, constant); eta: cell efficiency, multiplied by sim.cell_eff_factor = 1 - D_c in every "
                  f"radiation step ({_ref('build.py', 'sim.cell_eff_factor = 1.0 - D_deg')}, "
-                 f"{_ref('axial.py', 'cell_eff_factor', 2)}).")
+                 f"{_ref('cells.py', "eff = eff * getattr(sim, 'cell_eff_factor'")}).")
     em = cfg['emissivity_tables'][0]['value']
     ex_D = float(opt.get('deposition', {}).get('cell_replace_D', 0.1))
     e_end = float(opt.get('deposition', {}).get('emis_end', 0.7))
@@ -466,6 +466,16 @@ def _sec_deposition(doc, ctx, cfg, opt, cy):
           "stick: D_c = D_b = 0, no replacements or cleanings). The rate model above still runs; its result is "
           "just not applied. Use it to see what deposition costs, or for a stick design that keeps the cells "
           f"clean. This build: '{opt.get('deposition', {}).get('surfaces', 'all')}'.")
+    from . import gas_curtain as GC
+    _gf = GC.settings(cfg)['cell_deposition_factor']
+    doc.p(("Gas director. ", {'bold': True}),
+          "The batch deposition setting 'gas_director:<factor>' (section 9.8) puts the gas director on the stick "
+          "(section 4.5) and multiplies the deposit on the cell-covered area by the factor; the bare area gets the "
+          "rate model's deposit as before. The factor is an assumption to sweep, not a result of the rate model: "
+          f"the input-file default is gas_curtain.cell_deposition_factor = {_gf:g} (a CFD estimate for 1 mm slots "
+          "at 5 m/s), and the deposition batch runs 0.1 and 0.01. It applies with deposition.surfaces 'all' only. "
+          "A smaller cell deposit stretches the time between cell replacements by 1 / factor; how that changes the "
+          f"maintenance schedule is in section 9.4 ({_ref('optimize.py', 'def deposition_schedule')}).")
     doc.review("The rate is evaluated at the plain average liner temperature over the active rings "
                f"({_ref('tinless.py', '_T_e = self._dep_T_emitter')}). The rate rises exponentially with temperature "
                f"(about x2 per {np.log10(2) * 2100 ** 2 / B_C:.0f} K near 2100 K). So if the liner is hotter at one "
@@ -700,7 +710,7 @@ def sec_transient(doc, ctx):
                "Suggest one closed-cycle test.")
     doc.review("Quasi-steady radiation: the liner, vanes and liner-bottom pad have no heat capacity, and the vane "
                "position is frozen within a step. Inside the step, the wall heat follows the straight-line estimate "
-               f"for fixed vanes ({_ref('axial.py', 'dQ_dTw=self._pw(')}), not the controller. So the heat actually "
+               f"for fixed vanes ({_ref('axial.py', "dQ_dTw=self._bl(sols, lambda so, i: so['dQ_dTw']")}), not the controller. So the heat actually "
                "removed (storage.last_Q_wall) differs from the recorded start-of-step Q_rad, and the sum of "
                "Q_rad x dt (used for E_rad, eta_block and heat rejection) isn't exactly the block's energy loss. "
                "We estimate the difference is below 1% at the input-file steps, growing with dt_scale. "

@@ -169,6 +169,9 @@ def sec_inputs_geometry(doc, ctx):
         ['powerstick.area_ratio', 'ignored', 'With shades and a liner, the cavity is the smallest that fits the '
          'vanes, and area_ratio (cavity radius / stick radius) is recomputed as r_in / r_ps (section 3.3).',
          ref('build.py', 'area_ratio = r_in / r_ps_eff')],
+        ['powerstick.f_bare', 'replaced when the gas director is on', 'gas_curtain.f_bare takes its place, and the '
+         'curtain gap gas_curtain.f_gap is taken out of the cell-covered area (section 4.5). Used as given with the '
+         'gas director off (the default).', ref('gas_curtain.py', "f_bare, f_gap, eps_gap = float(g['f_bare'])")],
         ['shade.liner_to_shade_perimeter_ratio', 'overridden',
          'Sized the old porous shade. For vanes the size comes from the vane length l: shade_side_len = '
          'l(1+sqrt2), a quarter of the closed-vane octagon perimeter.',
@@ -382,7 +385,7 @@ def sec_inputs_geometry(doc, ctx):
         ['cell power at target flux', f"{s['avg_flux'] * 1e4 * m.A_ps * (1 - p['f_bare']) * p['f_active'] / 1e3:.1f} kW", ''],
         ['E_req', f"{m.E_req / 3.6e9:.3f} MWh(th)", ref('build.py', 'E_req = avg_flux')],
         ['rho c_p Delta T', f"{rho_:.0f} x {cp_:.0f} x {s['block_temp_range']} = {rho_ * cp_ * s['block_temp_range'] / 1e9:.3f} GJ/m3",
-         ref('build.py', 'e_dens = storage_rho')],
+         ref('build.py', 'e_dens = mat.rho(T_avg_)')],
         ['V_block (volume_factor 1)', f"{m.V_block:.3f} m3 ({m.V_block * rho_ / 1e3:.1f} t)", ref('build.py', 'V_block = E_req / e_dens')],
         ['r_in / r_out', f"{m.r_in:.4f} / {m.r_out:.4f} m", ref('build.py', 'r_out = np.sqrt(V_block / (np.pi * H_block)')],
     ], widths=[2.2, 3.0, 1.9], size=8.5)
@@ -578,7 +581,7 @@ def _sec_block(doc, ctx, m, hm):
     doc.eq(r'C_{ij} = \rho(T_{ij})\,c_p(T_{ij})\,\pi\,(r_{hi,j}^2 - r_{lo,j}^2)\,\Delta z_i,\qquad '
            r'r_{lo,j} = r_{in} + j\,\Delta r,\;\; r_{hi,j} = r_{lo,j} + \Delta r',
            where=f"r_lo,j and r_hi,j: inner and outer radii of ring j; Delta z_i: height of ring i "
-                 f"({ref('components.py', 'C = _vprop(storage_cp, T)')})")
+                 f"({ref('components.py', 'C = _vprop(mat.cp, T)')})")
     doc.eq(r'G^{r}_{i,j\rightarrow j+1} = \frac{2\pi\,k\,\Delta z_i}{\ln(r_{c,j+1}/r_{c,j})},\qquad '
            r'G^{z}_{i\rightarrow i+1,\,j} = \frac{k\,\pi\,(r_{hi,j}^2 - r_{lo,j}^2)}{(\Delta z_i + \Delta z_{i+1})/2}',
            where=f"radial (G^r): the exact steady-state conductance of a cylindrical shell between the two node "
@@ -594,10 +597,11 @@ def _sec_block(doc, ctx, m, hm):
     doc.review(f"The conduction scheme doesn't conserve energy when k varies with T. Each node uses its own k for "
                f"both the heat it receives and the heat it sends ({ref('components.py', 'hout_r[:, :-1] =')}, "
                f"{ref('components.py', 'hin_r[:, 1:] =')}), so the heat leaving one node isn't the heat arriving "
-               "at its neighbor. This has no effect today, because storage_tcx is a constant. It will create or "
-               "destroy energy if the k(T) table is switched back on. Fix: use one conductivity per face (the mean "
+               "at its neighbor. This has no effect for the carbon block, because its storage_tcx is a constant. It does "
+               "create or destroy energy with a storage medium whose k depends on T (the iso-graphite block and the "
+               "petcoke beds), and would with the carbon block's k(T) table switched back on. Fix: use one conductivity per face (the mean "
                "of the two nodes, or k at the face temperature), as _axial_diag already does "
-               f"({ref('tinless.py', 'k = np.asarray(storage_tcx(0.5')}). Confidence high.")
+               f"({ref('tinless.py', 'k = np.asarray(st.mat.k(0.5')}). Confidence high.")
     doc.h3('Explicit sub-stepping and stability')
     doc.p("Conduction is stepped forward explicitly (forward Euler: each new temperature is computed from the "
           "old temperatures only). Each time step dt is split into n_sub sub-steps of dt_s = dt / n_sub, and the "
@@ -894,7 +898,7 @@ def sec_stick(doc, ctx):
     doc.h2('4.5 Powerstick and cells')
     doc.p(f"The powerstick is a square, water-cooled tube of side s_ps = {ps.width * 1e3:.0f} mm and length "
           f"L = {ps.height} m, covered with PV (photovoltaic) cells. Not all of its surface makes electricity, so the model splits "
-          "it into three parts that absorb light differently:")
+          "it into three parts that absorb light differently (four with the gas director option, below):")
     doc.table(['part', 'area fraction', 'value', 'meaning'], [
         ['bare', 'f_bare', f"{f_b:g}", 'not covered by the cell assembly (SNGC); absorbs heat only'],
         ['active cells', '(1 - f_bare) f_active', f"{f_c:.3f}", 'covered and generating'],
@@ -959,6 +963,7 @@ def sec_stick(doc, ctx):
                  'eps_end); eps_end: emissivity of a fully degraded surface (default 0.7: carbon at the near-room temperature of the stick, a constant). The active-cell '
                  'absorptance is unchanged. Sizing (f_Q, E_req) always uses the clean table, so the geometry is '
                  'the same. How D is found from deposition: sections 4.7 and 9.4.')
+    rows += _sec_gas_director(doc, ctx, m) or []
     doc.h3('Legacy cell routines')
     doc.p(f"PowerStick.generate_electricity_step ({ref('components.py', 'def generate_electricity_step')}) belongs to "
           "the older tin-loop model and isn't used here. It assumes exactly two wavelength bands, uses the same "
@@ -973,6 +978,95 @@ def sec_stick(doc, ctx):
              ['stick / cells', 'liner wall fixed point', '50 iterations, tol 1e-9 K', ref('axial.py', 'T_new = T + q_out * t / liner_k')],
              ['stick / cells', 'emissivity floor', '1e-9', ref('properties.py', 'return np.maximum(e, 1e-9)')]]
     return rows
+
+
+def _sec_gas_director(doc, ctx, m):
+    """4.5 Gas director (gas curtain) option: stick areas, curtain gap, blower, what is left out. -> numerics rows"""
+    from . import gas_curtain as GC
+    cfg = ctx['base_cfg']
+    p = cfg['powerstick']
+    ps = m.powerstick
+    tab = m.emissivity_table
+    g = GC.settings(cfg)
+    on = GC.fractions(dict(cfg, gas_curtain=dict(g, enabled=True)))
+    off = GC.fractions(dict(cfg, gas_curtain=dict(g, enabled=False)))
+    b = GC.blower(ps.width, ps.height, on['f_gap'], g['supply_fraction'], g['velocity'], g['dp'], g['eta_blower'])
+    doc.h3('Gas director option (gas curtain)')
+    doc.p("A gas director blows argon across the face of the cells, a thin curtain from a supply slot to a return "
+          "slot on each of the four faces, to keep carbon vapor off the cells (section 4.7). How well it does that is "
+          "not modeled yet. The option is in the model so we can see how the plant optimum moves for an assumed "
+          "reduction in the deposit on the cells. It is off by default (input-file section gas_curtain, enabled "
+          f"false; {ref('gas_curtain.py', 'def curtain_state')}). The batch turns it on with the deposition setting "
+          "'gas_director:<factor>' (section 9.8). It changes three things:")
+    doc.bl([
+        "Stick area: the gas directors and slots take face area. The bare fraction rises to gas_curtain.f_bare "
+        "(replacing powerstick.f_bare) and the slots add a fourth area type, the curtain gap f_gap. The cells cover "
+        "what is left, f_cov = 1 - f_bare - f_gap, of which powerstick.f_active is active as before.",
+        "A blower per stick that runs while the stick discharges: an electric parasitic in the RTE.",
+        "The deposit on the cell-covered area is multiplied by gas_curtain.cell_deposition_factor (section 4.7). "
+        "The bare area gets the same deposit as without the gas director.",
+    ])
+    doc.table(['part', 'area fraction', 'off', 'on', 'emissivity'], [
+        ['bare', 'f_bare', f"{off['f_bare']:g}", f"{on['f_bare']:g}", 'eps_bare (table)'],
+        ['curtain gap', 'f_gap', '0', f"{on['f_gap']:g}", f"{on['eps_gap']:g} in every band, never darkens"],
+        ['active cells', 'f_cov f_active', f"{off['f_cell']:.3f}", f"{on['f_cell']:.3f}", 'eps_active (table)'],
+        ['inactive', 'f_cov (1 - f_active)', f"{off['f_inact']:.3f}", f"{on['f_inact']:.3f}", 'eps_inactive (table)'],
+    ], widths=[1.1, 1.5, 0.6, 0.6, 3.3], size=8.5)
+    doc.p("The curtain gap is the open slot: light that enters it is taken as fully absorbed (a black surface) on "
+          "the cold, water-cooled parts behind it. It makes no electricity and doesn't darken, so it is kept as a "
+          "constant on the PowerStick object (f_gap, eps_gap) and not as a column of the emissivity table, which the "
+          "degradation code edits. Its heat goes to the stick cooling water with the bare and inactive areas, and "
+          "so into the heat rejection. In the radiation (section 4.4) it is one more term in the stick's lumped "
+          f"emissivity ({ref('components.py', 'def band_emissivity')}):")
+    doc.eq(r'\bar{\varepsilon}_{ps} = f_{bare}\,\varepsilon_{bare} + f_{gap}\,\varepsilon_{gap} + f_{cell}\,'
+           r'\varepsilon_a + f_{inact}\,\varepsilon_{in},\qquad a = \frac{f_{cell}\,\varepsilon_a}{\bar{\varepsilon}_{ps}},'
+           r'\qquad a_{gap} = \frac{f_{gap}\,\varepsilon_{gap}}{\bar{\varepsilon}_{ps}}',
+           where='a_gap: the share of the stick\'s absorbed power that lands in the curtain gap. With the gas director '
+                 'off f_gap = 0 and the equation is the one above.')
+    rows_t = []
+    for bnd, ea, eb, ei in tab:
+        e0 = off['f_bare'] * eb + off['f_cell'] * ea + off['f_inact'] * ei
+        e1 = on['f_bare'] * eb + on['f_gap'] * on['eps_gap'] + on['f_cell'] * ea + on['f_inact'] * ei
+        rows_t.append([f"{bnd[0]:g} - {bnd[1]:g}", f"{e0:.4f} / {off['f_cell'] * ea / e0:.3f}",
+                       f"{e1:.4f} / {on['f_cell'] * ea / e1:.3f} / {on['f_gap'] * on['eps_gap'] / e1:.3f}"])
+    doc.table(['band [um]', 'off: eps_ps / a', 'on: eps_ps / a / a_gap'], rows_t, widths=[1.3, 2.2, 3.0], size=8.5)
+    doc.p("Example-case table. In the band below the bandgap the cells absorb little, so the black gap takes a "
+          "large share there even though it is only 1% of the face. Over a whole discharge the gap absorbs roughly "
+          "9% as much heat as the active cells (Dec 11 NOAK weekly design: 42.7 kW per stick, 9.1 % of the cell "
+          "heat), which matches the hand estimate in the gas director spec (docs/gas_director_implementation.md).")
+    doc.p(("Blower. ", {'bold': True}),
+          "Per stick, the gap area is split into supply and return slots, one of each per face. The argon leaves the "
+          "supply slot at the curtain velocity v, and the blower lifts it by the whole loop pressure drop "
+          f"({ref('gas_curtain.py', 'def blower')}):")
+    doc.eq(r'A_{gap} = f_{gap}\,4\,s_{ps}\,L,\qquad A_{flow} = f_{sup}\,A_{gap},\qquad \dot{V} = A_{flow}\,v,\qquad '
+           r'P_{blower} = \frac{\dot{V}\,\Delta p}{\eta_{blower}},\qquad w_{slot} = \frac{A_{flow}}{4L}',
+           where=f"s_ps, L: stick side and length; f_sup = supply_fraction = {g['supply_fraction']:g}; v = "
+                 f"{g['velocity']:g} m/s; Delta p = {g['dp']:g} Pa (slots, ducts, cooler and filter; an assumption); "
+                 f"eta_blower = {g['eta_blower']:g}; w_slot: the supply slot width this implies.")
+    doc.p(f"For the example-case stick (s_ps = {ps.width * 1e3:.0f} mm, L = {ps.height:g} m): A_gap = "
+          f"{b['A_gap']:.4f} m2, V_dot = {b['V_dot'] * 1e3:.1f} L/s, P_blower = {b['P_W'] / 1e3:.2f} kW per stick, "
+          f"w_slot = {b['w_slot'] * 1e3:.2f} mm. The blowers run only during the discharge (the sticks are out "
+          "during the charge and the hold), so the plant uses N P_blower t_dis per cycle (section 9.4). Like the "
+          "heat-rejection fans, they are a parasitic in the net RTE but are not added to the stick count sizing.")
+    doc.p(("Not modeled yet. ", {'bold': True}),
+          "The heat the curtain argon picks up from the liner and the cavity, the blower's own heat in the argon, "
+          "the extra carbon deposit on the gas directors themselves (CFD suggests 1.2-1.4x at 5 m/s), any cost for "
+          "the curtain hardware, and any link between the blower settings and the deposit factor. "
+          "gas_curtain.curtain_state() is the one place a later model (velocity and slot width as design "
+          "variables, a CFD table for the cell factor, a bare-area factor above 1, argon heat pickup) would go. "
+          "The gas director needs the full-height radiation model (radiation.axial true); the local model stops "
+          "with an error if it is on.")
+    doc.review(f"Gas director: the cell-deposit factor (default {g['cell_deposition_factor']:g}, swept at 0.1 and 0.01 "
+               "in the deposition batch) is an assumption, not a modeled result, and the blower power is not tied to "
+               "it. The curtain gap is taken as black and its heat as lost to the cooling water. Argon heat pickup, "
+               "blower heat, the extra deposit on the gas directors and the hardware cost are left out, all of which "
+               "would make the option look better than it is. On the Dec 11 NOAK weekly design it costs about 4.5 "
+               "points of RTE (43.75 % to 39.2 %, 103 to 116 sticks) and saves nothing, because that design never "
+               "replaces cells.")
+    return [['gas director', 'stick area (on)', f"bare {on['f_bare']:g}, gap {on['f_gap']:g}, cells "
+             f"{on['f_cov']:.2f} of the face", ref('gas_curtain.py', 'def fractions')],
+            ['gas director', 'blower', f"v {g['velocity']:g} m/s, dp {g['dp']:g} Pa, eta {g['eta_blower']:g}; "
+             "discharge only", ref('gas_curtain.py', 'def blower')]]
 
 
 def _planck_tail(lam_um, T):
@@ -1118,7 +1212,7 @@ def sec_properties(doc, ctx):
                f"{(np.interp(Tavg_C, tC, cp_tab) / P.storage_cp(T_lo) - 1) * 100:+.0f} %), k = {_f(P.storage_tcx(T_lo))} "
                f"(table {np.interp(Tavg_C, tC, k_tab):.1f}). The block volume, and so the graphite cost, is "
                f"inversely proportional to rho c_p: 1450 vs 1743 kg/m3 is a 20 % difference in volume "
-               f"({ref('build.py', 'e_dens = storage_rho')}). k = 20 is below the table, which is conservative for "
+               f"({ref('build.py', 'e_dens = mat.rho(T_avg_)')}). k = 20 is below the table, which is conservative for "
                "the discharge (a lower k makes it harder to draw heat out of the block). A graphite grade and a "
                "source for its properties should be chosen. Confidence high.")
 

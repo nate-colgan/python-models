@@ -108,8 +108,10 @@ def sec_cell_models(doc, ctx, m):
          'emitter temperature and the temperature the cells were designed for', 'only the power absorbed above the bandgap'],
         ['3. Bandgap-optimized cells: 3J_opt', ', '.join(who.get('3J_opt', [])) or 'none',
          'same', 'same'],
-        ['4. Contractor tandem cells: 2J_SS', ', '.join(who.get('2J_SS', [])) or 'none',
+        ['4. Contractor tandem cells: 2J_SS (= 2J_SS_bull)', ', '.join(who.get('2J_SS', [])) or 'none',
          'emitter temperature, design temperature, bottom-gap offset dEg', 'only the power absorbed above the bandgap'],
+        ['4. Contractor tandem cells: 2J_SS_bear', ', '.join(who.get('2J_SS_bear', [])) or 'selectable (cells.case)',
+         'same', 'same'],
     ], widths=[2.0, 0.9, 2.3, 1.9], size=8.5)
     doc.p("In all four, wear from carbon deposition (section 4.7) multiplies the efficiency by (1 - D_c), where D_c "
           "is the cell degradation (sim.cell_eff_factor = 1 - D_c). Everything the stick absorbs that doesn't come "
@@ -338,12 +340,66 @@ def _sec_ss(doc, cfg):
     doc.table(['target flux [W_t/cm2]', 'T_design [C]', 'E_b / E_t [eV]', 'lambda_g [um]', 'eta above gap [%]',
                'above-gap share [%]', 'eta [%]'], rows, widths=[0.9, 0.9, 1.1, 0.8, 0.9, 0.9, 0.7], size=8)
     doc.p("Same stick and liner as the table above, dEg = 0, clean cells at the design point.")
+    _sec_ss_bear(doc, cfg, p)
     doc.review(f"A target flux that needs cells designed below {case.T_design_range_C[0]:.0f} C or above "
                f"{case.T_design_range_C[1]:.0f} C is off the contractor's table. The design is then infeasible "
                "(optimizer violation cell_design) instead of extrapolated. On the example-case stick the low end is about "
                "4.6 W_t/cm2.")
     doc.review(f"Off design, the emitter is clamped to within {case.off_design_max_C:.0f} C of T_design (the "
                "table's range), with a warning once per run.")
+
+
+def _sec_ss_bear(doc, cfg, p_bull):
+    """Option 4, bull vs bear: the contractor's v3 (Dec 7) and v4 (Dec 9) parameter sets."""
+    from . import cells as CL
+    from . import ss_tandem as SS
+    pb, raw = SS.load_params(SS.PARAMS_FILE_BEAR)
+    doc.h3('Option 4: bull and bear versions of the contractor cells')
+    doc.p("The contractor has sent two versions of her model, and both are in the code (Nate, 2026-12-11). "
+          "2J_SS_bull is the Dec 7 model above (her v3; 2J_SS means the same and is the FOAK / NOAK default). "
+          "2J_SS_bear is her v4 of Dec 9 (data/ss_tandem_params_bear.json, notes in docs/Sylvia_v4_cell_model.md), "
+          "with less optimistic losses. Both are computed from her parameters through the same detailed-balance "
+          "code (thermal/ss_tandem.py) and tabulated the same way; her plots were used only to check the result. "
+          "A run picks one with the optimizer input cells.case (batch: overrides).")
+
+    def em(q):
+        return 'blackbody' if not q.emissivity or q.emissivity >= 1 else f"gray {q.emissivity:g}"
+
+    def ff(q):
+        return 'diode maximum power point' if not q.ff else f"fixed fill factor {q.ff:g}"
+    doc.table(['parameter', '2J_SS_bull (v3, Dec 7)', '2J_SS_bear (v4, Dec 9)'], [
+        ['emitter', em(p_bull), em(pb)],
+        ['above-gap light absorbed (a_above)', f"{p_bull.a_above:g}", f"{pb.a_above:g} (10% reflected or shaded)"],
+        ['parasitic absorption (share of absorbed above-gap)', f"{p_bull.f_parasitic:.3g}", f"{pb.f_parasitic:.3g}"],
+        ['below-gap reflectance R_sub', f"{p_bull.R_sub:g}", f"{pb.R_sub:g}"],
+        ['voltage offset W_oc (Voc = Eg/q - W_oc)', f"{p_bull.W_oc:g} V", f"{pb.W_oc:g} V"],
+        ['power point', ff(p_bull), ff(pb)],
+        ['cell temperature', f"{p_bull.T_sink_C:g} C + {p_bull.R_th:g} K cm2/W x heat flux",
+         f"{pb.T_sink_C:g} C + {pb.R_th:g} K cm2/W x heat flux"],
+    ], widths=[2.4, 2.3, 2.4], size=8)
+    doc.p("Her v4 subtitle gives 10% above-gap reflection / shading and 10% parasitic above-gap absorption. We read "
+          "both as shares of the incident above-gap light (10% reflected back to the emitter, 10% absorbed without "
+          "making current, 80% generating), so a_above = 0.90 and f_parasitic = 0.10 / 0.90 of what is absorbed. "
+          "This reading matches her figures better than 0.9 x 0.9 (at 1600 C: 41.6% against her ~41%).")
+    rows = []
+    for q in FLUXES:
+        r = [f"{q:g}"]
+        for name in ('2J_SS_bull', '2J_SS_bear'):
+            try:
+                d = _design_point(cfg, name, q)
+                r += [f"{d['T_dC']:.0f}", f"{d['eta_tot'] * 100:.1f}"]
+            except CL.CellDesignOutOfRange as e:
+                r += ['off the table', '-']
+                print(f"[docs_secF] {name} at {q}: {e}")
+        rows.append(r)
+    doc.table(['target flux [W_t/cm2]', 'bull: T_design [C]', 'bull: eta [%]', 'bear: T_design [C]',
+               'bear: eta [%]'], rows, widths=[1.3, 1.4, 1.1, 1.4, 1.1], size=8)
+    doc.p("Efficiency per all absorbed power at the design point, same stick and liner as above, dEg = 0, clean "
+          "cells. On the Dec 11 NOAK weekly comparison (capex vs RTE curves, batch_20261211_174134), with every loss "
+          "of the cycle counted, the bull optima reached 40.7-41.5% and the bear optima 33.6-34.7%.")
+    doc.review("Which contractor cell version is closer to a real cell is open: bear (v4) is about 7 points of "
+               "plant RTE below bull (v3). FOAK and NOAK use bull unless a run sets cells.case '2J_SS_bear'. The "
+               "reading of her 10% / 10% subtitle (shares of the incident above-gap light) is our interpretation.")
 
 
 def _fig_cells(cfg, pts, fit_pts):

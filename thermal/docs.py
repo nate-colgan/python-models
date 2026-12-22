@@ -17,6 +17,12 @@ import numpy as np
 from .docs_base import Doc, flowchart, yaml_with_comments, _fmt, DIM
 from .report import DESC as OPT_DESC, _flatten, _git, VAR_PHYS
 
+
+def _ref_code(fname, pattern, nth=1):
+    """'file.py:N' of the nth line of thermal/fname containing pattern (docs_secA.ref)."""
+    from .docs_secA import ref
+    return ref(fname, pattern, nth)
+
 C2K = 273.15
 INCH = 0.0254
 
@@ -192,7 +198,7 @@ def sec_optimizer(doc, opt):
            r'\sum_{k=1}^{n_{rep}} (1+r)^{-k\,\Delta t_{rep}} + C_{clean}\sum_{k} (1+r)^{-k\,\Delta t_{clean}}\right)',
            where='C_0: the capex lines (section 9.5); n_rep: cell replacements over the life, every Delta t_rep years; '
                  'the cleaning sum runs over the cleanings that are not at a replacement, every Delta t_clean years '
-                 '(section 9.4); f_soft: soft costs (tax, freight, etc.); r: the real discount rate.')
+                 '(counted from the last replacement; section 9.4); f_soft: soft costs (tax, freight, etc.); r: the real discount rate.')
     doc.eq(r'\mathrm{Opex_{el}} = p_e\,(E_{AC,in} - E_{AC,net})\,N_{cyc/yr}\;\frac{1 - (1+r)^{-Y}}{r}',
            where='E_AC,in, E_AC,net: section 9.4. The last factor is the present value of $1 a year for Y years '
                  '(Y when r = 0).')
@@ -316,7 +322,9 @@ def sec_optimizer(doc, opt):
     doc.eq(r'E_{AC,in} = \frac{Q_{stick}}{\eta_{in}},\qquad Q_{stick} = N\,(1-\pi_{se})\,'
            r'\frac{E_{rad,clean} + E_{rad,worn}}{2}')
     doc.eq(r'E_{AC,out} = N\,\eta_{out}\,(1-\pi_{se})\,\frac{E_{e,clean} + E_{e,worn}}{2},\qquad '
-           r'E_{AC,net} = E_{AC,out} - P_{floor\,fan}\,(t_{ch} + t_{dis}) - c_{rej}\,N\,\overline{E_{rej}}')
+           r'E_{AC,net} = E_{AC,out} - P_{floor\,fan}\,(t_{ch} + t_{dis}) - c_{rej}\,N\,\overline{E_{rej}} - '
+           r'N\,P_{blower}\,t_{dis}',
+           where='P_blower: the gas-director blower of one stick (section 4.5), zero with the option off.')
     doc.eq(r'\mathrm{RTE_{net}} = E_{AC,net}/E_{AC,in}')
     doc.p("Everything else is the standing loss: the heat lost through the insulation and the heater leads, "
           "bought through the heater supply, plus the fans that reject the leads' heat and the floor fans during "
@@ -353,11 +361,25 @@ def sec_optimizer(doc, opt):
           "deposition.surfaces says where the deposit lands: 'all' (cells and bare area), 'bare' (none on the "
           "cells: D_c = 0, no cell wear and no replacements; the bare area still darkens and is cleaned) or 'none' "
           "(none on the stick: no wear, replacements or cleanings). The batch case key deposition sets it per "
-          f"case. This build: '{surf}'.")
+          f"case. This build: '{surf}'. The same key's 'gas_director:<factor>' setting keeps 'all' and multiplies "
+          "the cell deposit by the factor (sections 4.5 and 4.7).")
     doc.eq(r'\bar{X} = \frac{X(0,0) + X(2\bar{D}_c,\,2\bar{D}_b)}{2},\qquad '
            r'\bar{D} = \frac{1}{d_{life}}\int_0^{d_{life}} D(x)\,dx')
     doc.p("The numbers of replacements and cleanings over the life are counted from the same saw-tooth. A "
           "replacement costs the cells of every stick; a cleaning costs bare_clean_per_stick per stick.")
+    doc.p(("Maintenance schedule with the gas director. ", {'bold': True}),
+          "With a cell-deposit factor f the cells reach their replacement deposit d_rep after the bare area has "
+          "collected d_rep / f, so, counted in bare-area deposit, a replacement comes every d_rep,b = d_rep / f "
+          "instead of every d_rep. Without the gas director (f = 1) and with the current inputs (cell_replace_D / "
+          "bare_clean_D a whole number) every replacement falls on a cleaning, and the count is as before. With "
+          "f < 1 that generally isn't so: the bare area is then cleaned every d_clean counted from the last "
+          "replacement (the replacement cleans it too), which is how the life-mean D_b was already computed. Each "
+          f"cleaning is discounted at the year it happens ({_ref_code('optimize.py', 'def deposition_schedule')}). "
+          "The life-mean cell D is f times the mean of the saw-tooth with period d_rep,b.")
+    doc.eq(r'd_{rep,b} = \frac{d_{rep}}{f},\qquad n_{rep} = \left\lceil \frac{d_{life}}{d_{rep,b}} \right\rceil - 1,'
+           r'\qquad \bar{D}_c = f\,\overline{\mathrm{mod}(x, d_{rep,b})}\,/\,d_{dead}',
+           where='d_life: the bare-area deposit over the life with no resets (cycles per year x years x deposit per '
+                 'cycle); x: bare-area deposit, which grows linearly with the cycles.')
     doc.review("Performance is assumed linear in D for the averaging. Cell efficiency is linear in D, but the "
                "rising emissivity of the bare and inactive areas changes the heat balance and the discharge length "
                "non-linearly. The error is small for small D but hasn't been checked at D ~ 0.1.")
@@ -500,14 +522,28 @@ def _sec_batches(doc, opt):
         "duration_hr: the rated discharge duration;",
         "charge_hr, or charge_ratio = charge time / discharge time;",
         "overrides: any optimizer inputs, applied after the cost scenario so they win over it (e.g. a different cell "
-        "cost);",
+        "cost, or the cell model: overrides cells.case '2J_SS_bear' for the contractor's v4 cells, section 4.5);",
+        "deposition: where the carbon deposit lands, 'all' (default), 'bare' or 'none' (section 4.7), or "
+        "'gas_director:<factor>' (batch.gas_director(0.1)): the gas director on the stick (section 4.5) with the "
+        "cell deposit x factor. Run folders get the tag _gd<factor>;",
+        "standing_max: the cap on the standing loss per day;",
         "tag: a name for the setup.",
     ])
+    doc.p("Case names say only what varies across the batch (for example the cell model, or the deposition "
+          "setting). The settings every case shares are stated once, at the top of the batch summary.")
     doc.p("The notebook builds the cases from its operating modes x RTE targets. The first set was daily (24 h = 12 h "
           "charge + 0 h hold + 12 h discharge), weekly (168 h = 50 + 68 + 50) and monthly (720 h = 50 + 620 + 50). A "
           "batch refuses to start if any case's charge + discharge is longer than its cycle. Cases with the same "
           "setup (everything except the RTE target or price) form one curve and seed each other, so the targets "
           "are run in increasing order.")
+    doc.h3('Batch queue')
+    doc.p("batch.launch_queue runs several batches back to back in one separate process, each with its own log, "
+          "summary report and run folders, as if launched one by one (notebook [opt_batch]: QUEUE). Every case of "
+          "every batch is checked before anything starts; a batch that crashes is logged and the queue goes on with "
+          "the next. queue_status, watch_queue and stop follow or end it. batch.finish_runs redoes everything after "
+          "the optimizer (detailed check, RTE trim or maximum-RTE pick, full cycle, 2-D check, leads, report) for "
+          "finished runs from their logged designs, for example to rewrite a report with newer report code; a run "
+          "can also be resumed from its folder (setting resume_dir).")
     doc.h3('Steps for each case')
     doc.nl([
         "Optimizer inputs: the notebook inputs, the cost scenario, the case's settings and overrides.",
@@ -560,7 +596,17 @@ def _sec_batches(doc, opt):
         "Batch summary report (thermal/batch_report.py, opt_runs/batch_<time>_summary.docx, written at the end of "
         "the batch or by cell [opt_batch_report]): the case outcomes, the capex vs RTE plot, the cost of each step "
         "in RTE, the optimal designs with their capex, opex and standby loss side by side, the capex and opex "
-        "breakdown, and the setup and bounds.",
+        "breakdown, and the setup and bounds. For each operating mode it also gives an elbow table (the design "
+        "farthest below the straight line from the mode's lowest- to its highest-RTE design, with both axes scaled "
+        "to that line: net RTE, standing loss, all-in RTE, capex total, per kWh and per kW, O&M opex, and the capex "
+        "breakdown) and breakeven electricity prices.",
+        "Breakeven electricity price: along a mode's front (designs no other design beats on both RTE and cost, "
+        "sorted by RTE), the price at which a design's extra capex + O&M opex over a lower-RTE design equals the "
+        "electricity it saves over the life, discounted like the optimizer's electricity opex, (cost_B - cost_A) / "
+        "(E_A - E_B) with E the energy lost per design cycle (AC in - net AC out, standing losses included) over "
+        "the life. Given against the next lower-RTE design and against the cheapest; 'dominated' off the front, "
+        "'no energy saved' when the higher-RTE design loses as much (net RTE is conversion only, so a larger "
+        "standing loss can outweigh it).",
         "Cost vs RTE curves (thermal/rte_curve.py, cell [opt_rte_curve]): one line per setup, capex + O&M opex (or "
         "capex alone, $/kW, $/kWh) against net RTE. Filled markers: the target limits the design; hollow: it doesn't; "
         "a diamond: the maximum-RTE end point. A thin step line shows the cheapest logged design at each RTE "
@@ -717,7 +763,41 @@ def sec_overview(doc, ctx):
         ('d', 'c'), ('t', 'c'), ('c', 'f')], size=(7.0, 9.2))
     doc.fig(fig, 'Model hierarchy: what feeds what.', width=5.4, name='Figure 1.1')
     doc.h2('1.3 What changed in this version')
-    doc.p("The main changes since the previous version of this document (2026-11-25):")
+    doc.p("The main changes since the previous version of this document (2026-12-10):")
+    doc.bl([
+        [("Gas director option (4.5, 4.7, 9.4, 9.8; 2026-12-15). ", {'bold': True}),
+         ("Argon blown across the cell faces to keep carbon off the cells. The stick gets a larger bare area (15%) "
+          "and a black 1% curtain gap, a blower per stick runs while it discharges, and the deposit on the cells is "
+          "multiplied by an assumed factor. Off by default; the batch deposition setting 'gas_director:<factor>' "
+          "turns it on, and the deposition batch now also runs factors 0.1 and 0.01. On the Dec 11 NOAK weekly "
+          "design it costs about 4.5 points of RTE and saves nothing, because that design never replaces cells.", {})],
+        [("Contractor cells, bull and bear (4.5; 2026-12-11). ", {'bold': True}),
+         ("2J_SS_bull (= 2J_SS, the FOAK / NOAK default) is the contractor's Dec 7 model (v3); 2J_SS_bear is her "
+          "Dec 9 model (v4): a gray 0.88 emitter, 10% of the above-gap light reflected, a 0.3 V voltage offset and "
+          "a fill factor of 0.85. Both are computed from her parameters through the same detailed-balance code. "
+          "On the Dec 11 NOAK weekly comparison bear is about 7 points of RTE below bull.", {})],
+        [("Maintenance schedule (9.4). ", {'bold': True}),
+         ("When cell replacements don't fall on bare-area cleanings (with a gas-director factor), the cleanings "
+          "restart at each replacement. Unchanged without the gas director.", {})],
+        [("Batch queue, breakeven price and elbow table (9.8; 2026-12-11). ", {'bold': True}),
+         ("Several batches can run back to back in one process; finished runs can be re-finished from their logs. "
+          "The batch summary gives each mode's elbow design and the breakeven electricity price along its front, "
+          "and names cases only by what varies.", {})],
+        [("Carbon block (5, 7.1). ", {'bold': True}),
+         ("The baseline storage medium is now called the carbon block (input key carbon_block; the old key "
+          "graphite is still read). Real graphite parts (liner, heaters, columns) are unchanged.", {})],
+        [("Heater surface limit 2700 C (4.6). ", {'bold': True}),
+         ("heater.max_temperature raised from 2600 C to 2700 C in the input file (Nate, 2026-12-11, for the 2600 C "
+          "block case).", {})],
+        [("Column foot and oxide posts (5.4; 2026-12-22). ", {'bold': True}),
+         ("The graphite column now flares at 45 deg from its neck out to the oxide post's width, so it bears on "
+          "the whole post (before, it stepped straight onto a post three times its section). The posts are dense "
+          "sintered alumina (k(T) from Munro 1997) at 10 MPa (an estimate), instead of a high-alumina refractory "
+          "at 3 MPa. The post is then about the neck's size, so the flare is almost nil. Dense alumina conducts "
+          "better, so the bottom loss rises a little, more when the block is cooler (Dec 11 NOAK design: 376 "
+          "against 371 kW at T_max, 259 against 238 kW at T_min).", {})],
+    ])
+    doc.p("Earlier changes (2026-11-25 to 2026-12-10):")
     doc.bl([
         [("Capex, opex and RTE (8, 9.1, 9.4; 2026-12-09). ", {'bold': True}),
          ("Capex is now the installed cost only. Opex is reported on its own: cell replacements and cleanings "
@@ -853,9 +933,11 @@ CODE_MAP = [
     ('thermal/properties.py', 'Material properties (graphite incl. the IG210 emissivity models, storage, insulation, '
                               'emissivities, the fitted cell efficiency).'),
     ('thermal/cells.py', 'Cell efficiency models: the fit / flat path, the bandgap-optimized 2J_opt / 3J_opt cells and the '
-                         'contractor 2J_SS cells (thermal/ss_tandem.py, data/ss_tandem_2J.npz) '
+                         'contractor 2J_SS cells (thermal/ss_tandem.py; bull data/ss_tandem_2J.npz, bear data/ss_tandem_2J_bear.npz) '
                          '(design temperature, two-band table, stick optics, electric power).'),
     ('thermal/deposition.py', 'Carbon deposition on the cells (vapor transport across the liner gap).'),
+    ('thermal/gas_curtain.py', 'Gas director (gas curtain) option: stick area fractions, curtain gap, blower power, '
+                               'cell-deposit factor (curtain_state).'),
     ('thermal/sizing.py', 'run_discharge, shade-open sizing of T_min and block volume.'),
     ('thermal/layout.py', 'Stick / heater layout patterns (checkerboard, hex6, honeycomb, hex3): feasible (Tier A) '
                           'stick counts below 20 (layout_tier_a.json), round clusters above, heater counts, spacing, '

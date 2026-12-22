@@ -48,8 +48,17 @@ TANK_DEFAULTS = {
     'soil_allowable': 225e3,
     'thermax': {'rho': 640.0},           # k(T) in properties.thermax_tcx
     'columns': {'pitch': None, 'thickness': 0.23, 'w_max': 0.513, 'w_min': 0.135, 'sigma_ref': 2.81e6, 'T_ref': 2400.0, 'n': 3.8, 'Q_kcal': 50.0,
-                'sigma_cap': 20e6, 'T1': 1200.0, 'sigma_ox': 3.0e6, 'L_graphite': None,
-                'rho_graphite': 1850.0, 'rho_oxide': 3000.0, 'f_3D': 0.85, 'plate_area': 0.36,
+                'sigma_cap': 20e6, 'T1': 1200.0, 'L_graphite': None,
+                # oxide post material (k_oxide): dense sintered alumina (Nate 2026-12-21: the performant kind,
+                # its cost is small next to the heat loss) or 'high_al' refractory (the earlier model, 3 MPa).
+                # sigma_ox 10 MPa for dense alumina at <= T1 for 30 yr: an estimate, no creep data yet
+                # (Nate 2026-12-22); it also brings the post to about the graphite neck size
+                'oxide': 'dense_alumina', 'sigma_ox': 10.0e6,
+                # graphite foot flare: from the neck (the graded section's width where the flare starts) out
+                # to the oxide post's width (A_ox / thickness), each side at flare_angle from vertical
+                # (Nate 2026-12-21: 45 deg); None / 0 -> no flare (the graphite steps onto the oxide post)
+                'flare_angle': 45.0,
+                'rho_graphite': 1850.0, 'rho_oxide': 3950.0, 'f_3D': 0.85, 'plate_area': 0.36,
                 # column heat at the FOOT / 1-D column heat, for the floor hot-spot check: the FEA
                 # column carries 1.2 kW at the top and 2.1 kW at the foot (it collects heat from
                 # the Thermax around it) vs 1.73 kW 1-D -> 2.1 / 1.73 = 1.21 (v3 FEA point).
@@ -166,14 +175,31 @@ def psi_graphite(a, b):
     return float(_cum_kg(b) - _cum_kg(a))
 
 
-def k_oxide(T):
-    """High-Al refractory / alumina posts [W/m-K], T in C: 2.8 + 1000/T[K]."""
-    return 2.8 + 1000.0 / (np.asarray(T, float) + C2K)
+OXIDES = ('dense_alumina', 'high_al')
+# dense sintered alumina (>= 99.5 %, ~3950 kg/m3): k = A + B exp(-c (T - 20)), T in C, the evaluated fit of
+# Munro, J. Am. Ceram. Soc. 80 (1997) 1919 (20-1400 C)
+_AL_A, _AL_B, _AL_C = 5.5, 34.5, 0.0033
 
 
-def psi_oxide(a, b):
+def k_oxide(T, kind='dense_alumina'):
+    """Oxide post k [W/m-K], T in C. kind (columns.oxide): 'dense_alumina' (default from 2026-12-21:
+    Munro 1997 fit 5.5 + 34.5 exp(-0.0033 (T - 20))) or 'high_al' (high-Al refractory, the earlier
+    model: 2.8 + 1000/T[K])."""
+    T = np.asarray(T, float)
+    if kind == 'high_al':
+        return 2.8 + 1000.0 / (T + C2K)
+    if kind != 'dense_alumina':
+        raise ValueError(f"columns.oxide {kind!r}: use one of {OXIDES}")
+    return _AL_A + _AL_B * np.exp(-_AL_C * (T - 20.0))
+
+
+def psi_oxide(a, b, kind='dense_alumina'):
     """int_a^b k_oxide dT [W/m] (exact)."""
-    return 2.8 * (b - a) + 1000.0 * math.log((b + C2K) / (a + C2K))
+    if kind == 'high_al':
+        return 2.8 * (b - a) + 1000.0 * math.log((b + C2K) / (a + C2K))
+    if kind != 'dense_alumina':
+        raise ValueError(f"columns.oxide {kind!r}: use one of {OXIDES}")
+    return _AL_A * (b - a) + _AL_B / _AL_C * (math.exp(-_AL_C * (a - 20.0)) - math.exp(-_AL_C * (b - 20.0)))
 
 
 def sigma_allow(T, col):
@@ -461,7 +487,23 @@ class ColumnDesign:
     S_ox: float
     T_design: float
     T_floor_design: float
+    A_neck: float = 0.0     # m2 graphite where the flare starts (= A_joint without a flare)
+    L_flare: float = 0.0    # m flare length (0: no flare)
+    T_neck: float = 0.0     # C at the top of the flare (= joint T without a flare), at the design point
+    oxide: str = 'dense_alumina'
     warnings: list = field(default_factory=list)
+
+
+def flare_geometry(A_neck, A_ox, col):
+    """Graphite foot flare from the neck section A_neck out to the oxide post's section A_ox at the same
+    thickness: the width grows linearly, each side at columns.flare_angle from vertical. No flare when the
+    angle is None / 0 or the oxide post is not wider than the neck. -> (L_f, S_f = int dz/A, V_f)"""
+    ang = col.get('flare_angle')
+    if not ang or A_ox <= A_neck:
+        return 0.0, 0.0, 0.0
+    t = col['thickness']
+    L_f = 0.5 * (A_ox - A_neck) / t / math.tan(math.radians(float(ang)))
+    return L_f, L_f * math.log(A_ox / A_neck) / (A_ox - A_neck), 0.5 * L_f * (A_ox + A_neck)
 
 
 def column_pitch(p_bear, T_hot, col):
@@ -482,11 +524,18 @@ def design_columns(A_hot, p_bear, T_hot, T_floor, L_bot, col, pitch=None):
                                  1-D continuity (L_g = int k A dT / Q).
       columns.L_graphite = x  -> graphite segment length fixed (e.g. a built design);
                                  the joint temperature is an output, warned if > T1
-                                 (T1 is then the oxide's maximum service temperature)."""
+                                 (T1 is then the oxide's maximum service temperature).
+
+    Flare (columns.flare_angle, flare_geometry): the graphite then has a graded part (area A_g(T), hot face
+    down to the neck temperature T_n) and a flare of fixed shape (the neck section A_g(T_n) widening to A_ox
+    at the joint). With the joint at T1 the neck temperature solves Q S_f = Psi_g(T1, T_n), where
+    Q = (I(T_n) + A_ox Psi_ox(T_floor, T1)) / (L_bot - L_f): the 1-D heat is the same in every part and the
+    three lengths add to L_bot."""
     p = column_pitch(p_bear, T_hot, col) if pitch is None else float(pitch)
     N = A_hot / p ** 2
     F = p_bear * p ** 2
     T1 = col['T1']
+    ox = col.get('oxide', 'dense_alumina')
     A_min = col['w_min'] * col['thickness']      # rectangular section: width varies, thickness fixed
     A_ox = F / col['sigma_ox']
     w = []
@@ -498,38 +547,70 @@ def design_columns(A_hot, p_bear, T_hot, T_floor, L_bot, col, pitch=None):
     cJ = np.concatenate([[0.0], np.cumsum(0.5 * (kA[1:] * Ag[1:] + kA[:-1] * Ag[:-1]) * np.diff(Tg))])
     I_of = lambda Tj: float(cI[-1] - np.interp(Tj, Tg, cI))
     J_of = lambda Tj: float(cJ[-1] - np.interp(Tj, Tg, cJ))
+    A_g = lambda T: max(F / float(sigma_allow(T, col)), A_min)
+    flare = lambda Tn: flare_geometry(A_g(Tn), A_ox, col)        # (L_f, S_f, V_f) for a neck at Tn
     L_fix = col.get('L_graphite')
     if L_fix is None:
         if T_hot <= T1:
             raise ValueError(f"hot face {T_hot:.0f} C <= graphite/oxide transition T1 {T1:.0f} C")
         Tj = T1
-        Q1 = (I_of(Tj) + A_ox * psi_oxide(T_floor, Tj)) / L_bot     # 1-D column heat [W]
-        L_g = I_of(Tj) / Q1
+        P_ox = A_ox * psi_oxide(T_floor, T1, ox)
+
+        def Q_of(Tn):                    # 1-D column heat [W] for a neck at Tn
+            return (I_of(Tn) + P_ox) / (L_bot - flare(Tn)[0])
+
+        def res(Tn):
+            return Q_of(Tn) * flare(Tn)[1] - psi_graphite(T1, Tn)
+        if flare(T1)[0] == 0.0:
+            Tn = T1
+        elif res(T_hot) > 0:
+            raise ValueError(f"column flare ({flare(T_hot)[0]:.2f} m or more) does not fit in L_bot {L_bot:.2f} m "
+                             f"with the joint at T1 {T1:.0f} C")
+        else:
+            Tn = brentq(res, T1, T_hot, xtol=1e-6)
+        Q1 = Q_of(Tn)
+        L_g = I_of(Tn) / Q1 + flare(Tn)[0]
     else:
         L_g = float(L_fix)
         if not 0 < L_g < L_bot:
             raise ValueError(f"columns.L_graphite {L_g} must lie in (0, L_bot = {L_bot})")
-        Tj = brentq(lambda x: (L_bot - L_g) * I_of(x) - L_g * A_ox * psi_oxide(T_floor, x),
-                    T_floor + 1e-6, T_hot - 1e-6, xtol=1e-6)
-        Q1 = I_of(Tj) / L_g
+
+        def Q_Tj(Tn):                    # heat and joint T for a neck at Tn, graphite length L_g
+            L_f, S_f, _ = flare(Tn)
+            if L_f >= L_g:
+                raise ValueError(f"column flare {L_f:.2f} m >= columns.L_graphite {L_g:.2f} m")
+            Q = I_of(Tn) / (L_g - L_f)
+            if S_f == 0.0:
+                return Q, Tn
+            target = Q * S_f             # = Psi_g(Tj, Tn) across the flare
+            if target >= psi_graphite(T_floor, Tn):
+                return Q, T_floor
+            return Q, brentq(lambda x: psi_graphite(x, Tn) - target, T_floor, Tn, xtol=1e-6)
+
+        def res(Tn):
+            Q, Tj_ = Q_Tj(Tn)
+            return Q * (L_bot - L_g) - A_ox * psi_oxide(T_floor, Tj_, ox)
+        Tn = brentq(res, T_floor + 1e-6, T_hot - 1e-6, xtol=1e-6)
+        Q1, Tj = Q_Tj(Tn)
         if Tj > T1:
             w.append(f"graphite/oxide joint {Tj:.0f} C > oxide limit T1 {T1:.0f} C")
+    L_f, _, V_f = flare(Tn)
     L_ox = L_bot - L_g
     if L_ox <= 0:
         w.append(f"oxide segment length {L_ox:.3f} m <= 0")
-    V_g = J_of(Tj) / Q1
+    V_g = J_of(Tn) / Q1 + V_f
     V_ox = A_ox * max(L_ox, 0.0)
-    A_g = lambda T: max(F / float(sigma_allow(T, col)), A_min)
-    return ColumnDesign(N_col=N, pitch=p, F=F, A_top=A_g(T_hot), A_joint=A_g(Tj), A_ox=A_ox, L_g=L_g, L_ox=L_ox,
-                        V_g=V_g, V_ox=V_ox, A_mean=(V_g + V_ox) / L_bot, S_g=psi_graphite(Tj, T_hot) / Q1,
-                        S_ox=max(L_ox, 1e-9) / A_ox, T_design=T_hot, T_floor_design=T_floor, warnings=w)
+    return ColumnDesign(N_col=N, pitch=p, F=F, A_top=A_g(T_hot), A_joint=A_ox if L_f > 0 else A_g(Tj), A_ox=A_ox,
+                        L_g=L_g, L_ox=L_ox, V_g=V_g, V_ox=V_ox, A_mean=(V_g + V_ox) / L_bot,
+                        S_g=psi_graphite(Tj, T_hot) / Q1, S_ox=max(L_ox, 1e-9) / A_ox, T_design=T_hot,
+                        T_floor_design=T_floor, A_neck=A_g(Tn), L_flare=L_f, T_neck=Tn, oxide=ox, warnings=w)
 
 
 def column_heat(cd, T_hot, T_floor):
     """1-D heat through one built column (fixed geometry) for any hot/cold face:
-    Kirchhoff in each segment (exact: Q dz/A = -k dT), joint temperature from
-    continuity. -> (Q_1D, T_joint)."""
-    f = lambda Tj: psi_graphite(Tj, T_hot) / cd.S_g - psi_oxide(T_floor, Tj) / cd.S_ox
+    Kirchhoff in each segment (exact: Q dz/A = -k dT; the graphite's S_g includes the flare), joint
+    temperature from continuity. -> (Q_1D, T_joint)."""
+    f = lambda Tj: psi_graphite(Tj, T_hot) / cd.S_g - psi_oxide(T_floor, Tj, cd.oxide) / cd.S_ox
     Tj = brentq(f, T_floor, T_hot, xtol=1e-6)
     return psi_graphite(Tj, T_hot) / cd.S_g, Tj
 
@@ -727,7 +808,9 @@ class TankResult:
             f"{g.p_bear / 1e3:.0f} kPa, foundation {self.foundation_pressure / 1e3:.0f} kPa "
             f"(allowable {self.cfg['soil_allowable'] / 1e3:.0f})",
             f"Columns: {cd.N_col:.0f} @ {cd.pitch:.2f} m pitch ({cd.F / 1e3:.0f} kN each), graphite width "
-            f"{cd.A_top / _t * 1e3:.0f} -> {cd.A_joint / _t * 1e3:.0f} mm x {_t * 1e3:.0f} mm ({cd.L_g:.2f} m) + oxide "
+            f"{cd.A_top / _t * 1e3:.0f} -> {cd.A_neck / _t * 1e3:.0f} mm"
+            + (f", flared to {cd.A_joint / _t * 1e3:.0f} mm over {cd.L_flare:.2f} m" if cd.L_flare > 0 else '')
+            + f" x {_t * 1e3:.0f} mm ({cd.L_g:.2f} m) + {cd.oxide.replace('_', ' ')} "
             f"{cd.A_ox / _t * 1e3:.0f} mm wide ({cd.L_ox:.2f} m), graphite {self.cost['weights']['column_graphite_t']:.0f} t, f_3D "
             f"{self.cfg['columns']['f_3D']:.2f}",
             "Losses [kW]       side   edges     top  bottom (col / Thermax)   total   %/day",

@@ -1,4 +1,17 @@
 {
     "python-envs.defaultEnvManager": "ms-python.python:conda",
-    "python-envs.defaultPackageManager": "ms-python.python:conda"
+    "python-envs.defaultPackageManager": "ms-python.python:conda",
+    "python.analysis.exclude": [
+        "**/node_modules",
+        "**/__pycache__",
+        "**/.*",
+        "plots",
+        "opt_runs",
+        "pptx_figures",
+        "test_matrices",
+        "docs",
+        "data",
+        "results",
+        "simulation_plots_*"
+    ]
 }
