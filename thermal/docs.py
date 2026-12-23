@@ -796,6 +796,13 @@ def sec_overview(doc, ctx):
           "at 3 MPa. The post is then about the neck's size, so the flare is almost nil. Dense alumina conducts "
           "better, so the bottom loss rises a little, more when the block is cooler (Dec 11 NOAK design: 376 "
           "against 371 kW at T_max, 259 against 238 kW at T_min).", {})],
+        [("Heater voltage, gap and element wall (4.8; 2026-12-22). ", {'bold': True}),
+         ("The heater supply voltage is now a design variable, heater_V (60-1000 V), instead of the cost "
+          "scenario's 60 / 80 / 100 V. The arcing limit is effectively off (1000 V/in, was 7.5), so the minimum "
+          "heater gap is a 25 mm mechanical clearance (it was 203 mm at 60 V and 339 mm at 100 V). Heater tubes "
+          "over 50 mm OD have a fixed 5 mm wall instead of a 0.1 wall ratio. The lead table's current axis runs "
+          "from 0.2 to 12 kA (was 4 and 10 kA). An optional design variable, heater_gap, lets the optimizer "
+          "widen the gap the heater search starts from, trading cavity size against heater power.", {})],
     ])
     doc.p("Earlier changes (2026-11-25 to 2026-12-10):")
     doc.bl([

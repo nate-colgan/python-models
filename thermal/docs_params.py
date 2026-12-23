@@ -32,6 +32,15 @@ def _f(v, fmt='{:g}', unit=''):
         return f"{v}{' ' + unit if unit else ''}"
 
 
+def _heater_V(ctx):
+    """Heater supply voltage: the heater_V design variable's bounds (else the scenario values)."""
+    dv = {v[0]: v for v in (_get(ctx['opt'], 'design_vars') or [])}
+    if 'heater_V' in dv:
+        return f"design variable {dv['heater_V'][1]:g}-{dv['heater_V'][2]:g} V"
+    vals = ' / '.join(_f(_get(SCENARIOS[s], 'heater.voltage')) for s in ('pilot', 'foak', 'noak'))
+    return f"Pilot / FOAK / NOAK: {vals} V"
+
+
 def O_(path, unit='', fmt='{:g}', scale=1.0, note=''):
     """Value from the optimizer inputs (scenario applied)."""
     def f(ctx):
@@ -224,11 +233,16 @@ PARAMS = [
          3, 2),
     ]),
     ('Heater', [
-        ('heater voltage', 'DC supply voltage at full power', S_('heater.voltage', 'V', inputs=False),
-         'Colin', 3, 3),
-        ('element', 'tube element: wall / OD, legs in series',
-         lambda c: f"wall/OD {_get(c['base_cfg'], 'heater.wall_ratio'):g}, {_get(c['base_cfg'], 'heater.legs')} leg",
-         'Nate guess, based on Demo', 2, 2),
+        ('heater voltage', 'DC supply voltage at full power: the design variable heater_V (the scenario values only '
+         'fill in designs without it)', _heater_V,
+         'Colin; design variable 60-1000 V: Nate 2026-12-22', 3, 3),
+        ('element', 'tube element: wall / OD up to wall_max / wall_ratio OD, fixed wall above; legs in series',
+         lambda c: (f"wall/OD {_get(c['base_cfg'], 'heater.wall_ratio'):g}"
+                    + (f" to {_get(c['base_cfg'], 'heater.wall_max') / _get(c['base_cfg'], 'heater.wall_ratio') * 1e3:.0f} mm OD, "
+                       f"{_get(c['base_cfg'], 'heater.wall_max') * 1e3:g} mm wall above"
+                       if _get(c['base_cfg'], 'heater.wall_max') else '')
+                    + f", {_get(c['base_cfg'], 'heater.legs')} leg"),
+         'Nate guess, based on Demo; fixed 5 mm wall above 50 mm OD: Nate 2026-12-22', 2, 2),
         ('heater graphite resistivity', 'element resistivity vs T',
          'Mersen data 18-2002 C (min ~10.2 uOhm m near 950 C), extrapolated linearly above (12.2 at 2600 C)',
          'Mersen 2020 data; extrapolation above 2002 C', 3, 4),
@@ -236,7 +250,9 @@ PARAMS = [
         ('max_power_per_m', 'heater power cap per m of block height', Y_('heater.max_power_per_m', 'W/m'),
          'Nate input, probably not needed', 1, 2),
         ('heater_arc_V_per_in', 'arcing clearance across the heater gap', O_('geometry.heater_arc_V_per_in', 'V/in'),
-         'estimate for hot argon (Colin)', 3, 2),
+         'estimate for hot argon (Colin) was 7.5; 1000 (effectively off) by Nate 2026-12-22 to find the best voltage', 3, 2),
+        ('heater_gap_mech', 'mechanical heater -> cavity wall clearance (the gap is the larger of this and the arc '
+         'clearance)', O_('geometry.heater_gap_mech', 'm'), 'Nate 2026-12-22', 3, 2),
         ('heater_fixed', 'per-heater machining, terminals, assembly, install',
          S_('costs.heater_fixed', '$/heater'), 'Roughly based on graphite cost, cost model',
          2, 2),

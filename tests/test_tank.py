@@ -424,7 +424,7 @@ def test_cost_scenario_layers_and_none_is_unchanged():
     base = load_config(os.path.join(ROOT, 'tinless_model_input.yaml'))
     d = O.design_from_cfg(base)
     plain = O.build_opt({})
-    assert {k: v for k, v in plain.items() if k != '_sources'} == O.OPT_DEFAULTS
+    assert {k: v for k, v in plain.items() if k != '_sources'} ==         O.merge(O.OPT_DEFAULTS, {'design_vars': O.OPT_DEFAULTS['design_vars'] + [list(O.HEATER_V_VAR)]})
     ref = O.design_cfg(base, d, plain)['tank']['costs']
     yc = base['tank']['costs']
     cell = O.build_opt({'tank_costs': {k: O._central(yc[k]) for k in ('storage_graphite_per_kg', 'steel_per_t',
@@ -459,17 +459,85 @@ def test_design_vars_from_inputs():
 
 
 def test_heater_gap_from_voltage():
-    """Minimum heater -> cavity gap: arc clearance V / 7.5 V/in when geometry.heater_min_gap is None
-    (60 V -> 8 in, 180 V -> 24 in); a number fixes it."""
+    """Minimum heater -> cavity gap: the larger of the mechanical clearance (25 mm) and the arc clearance
+    V / heater_arc_V_per_in (1000 V/in, effectively off: 200 V -> 5 mm) when geometry.heater_min_gap is None;
+    a number fixes it. At the old 7.5 V/in: 60 V -> 8 in."""
     from thermal import optimize as O
     opt = O.build_opt({})
-    assert opt['geometry']['heater_min_gap'] is None
+    g = opt['geometry']
+    assert g['heater_min_gap'] is None and g['heater_arc_V_per_in'] == 1000.0 and g['heater_gap_mech'] == 0.025
+    for V in (60.0, 200.0, 980.0):
+        assert O.heater_gap(opt, {'heater': {'voltage': V}}) == 0.025
+    assert abs(O.heater_gap(opt, {'heater': {'voltage': 2000.0}}) - 2.0 * 0.0254) < 1e-12
+    old = O.merge(opt, {'geometry': {'heater_arc_V_per_in': 7.5}})
     for V, inch in ((60.0, 8.0), (180.0, 24.0)):
-        assert abs(O.heater_gap(opt, {'heater': {'voltage': V}}) - inch * 0.0254) < 1e-12
+        assert abs(O.heater_gap(old, {'heater': {'voltage': V}}) - inch * 0.0254) < 1e-12
     fixed = O.merge(opt, {'geometry': {'heater_min_gap': 0.25}})
     assert O.heater_gap(fixed, {'heater': {'voltage': 180.0}}) == 0.25
     with pytest.raises(ValueError):
         O.heater_gap(opt, {'heater': {}})
+    # design variable heater_gap (config heater.gap) widens it, never narrows it
+    assert O.heater_gap(opt, {'heater': {'voltage': 200.0, 'gap': 0.1}}) == 0.1
+    assert O.heater_gap(opt, {'heater': {'voltage': 200.0, 'gap': 0.01}}) == 0.025
+    assert O.heater_gap(fixed, {'heater': {'voltage': 180.0, 'gap': 0.3}}) == 0.3
+    hv = O.build_opt({'design_vars': O.OPT_DEFAULTS['design_vars'] + [list(O.HEATER_GAP_VAR)]})
+    names = [v[0] for v in O.design_vars(hv)]
+    x = np.array([0.5 * (v[1] + v[2]) for v in O.design_vars(hv)])
+    x[names.index('heater_gap')] = 0.15
+    d = O.decode(x, hv)
+    assert d['heater_gap'] == 0.15 and abs(O.encode(d, hv)[names.index('heater_gap')] - 0.15) < 1e-12
+    old = {k: v for k, v in d.items() if k != 'heater_gap'}
+    assert O.encode(old, hv)[names.index('heater_gap')] == O.HEATER_GAP_VAR[1]
+    from thermal.build import load_config
+    assert O.design_cfg(load_config(os.path.join(ROOT, 'tinless_optim_input.yaml')), d, hv)['heater']['gap'] == 0.15
+
+
+def test_heater_element_wall_rule():
+    """Tube wall = min(wall_ratio x D, wall_max): wall ratio up to 50 mm OD, a fixed 5 mm wall above, continuous
+    at 50 mm; the cross-section still gives R = V^2 / P; wall_max None = the ratio at every size."""
+    import math
+    from thermal.heater import element
+    h = dict(voltage=100.0, wall_ratio=0.1, wall_max=0.005, legs=1, density=1850.0, max_temperature=2973.0)
+    H, T_lo = 10.0, 1900.0
+    big = element(h, H, T_lo, P=500e3)
+    assert big['t'] == 0.005 and big['D'] > 0.05
+    assert abs(math.pi * big['t'] * (big['D'] - big['t']) - big['A_cross']) < 1e-12
+    assert abs(big['rho_e'] * H / big['A_cross'] - 100.0 ** 2 / 500e3) < 1e-12
+    old = element(dict(h, wall_max=None), H, T_lo, P=500e3)
+    assert abs(old['t'] / old['D'] - 0.1) < 1e-12 and old['A_cross'] == big['A_cross'] and big['D'] > old['D']
+    small = element(dict(h, voltage=1000.0), H, T_lo, P=50e3)
+    assert small['D'] < 0.05 and abs(small['t'] / small['D'] - 0.1) < 1e-12
+    # continuity: the power that gives exactly 50 mm at the wall ratio
+    A50 = math.pi * 0.05 ** 2 * 0.1 * 0.9
+    P50 = A50 * 100.0 ** 2 / (big['rho_e'] * H)
+    for f in (1 - 1e-9, 1 + 1e-9):
+        e = element(h, H, T_lo, P=P50 * f)
+        assert abs(e['D'] - 0.05) < 1e-6 and abs(e['t'] - 0.005) < 1e-6
+
+
+def test_heater_voltage_design_variable():
+    """heater_V: added by build_opt (60-1000 V) unless heater.voltage_var is False or a voltage_override is set;
+    decode / encode carry it, design_cfg puts it into heater.voltage (the override wins); designs logged without
+    it take the run's supply voltage."""
+    from thermal import optimize as O
+    opt = O.build_opt({})
+    dv = {v[0]: v for v in O.design_vars(opt)}
+    assert dv['heater_V'][1:3] == (60.0, 1000.0)
+    assert 'heater_V' not in [v[0] for v in O.design_vars(O.build_opt({'heater': {'voltage_var': False}}))]
+    assert 'heater_V' not in [v[0] for v in O.design_vars(O.build_opt({'heater': {'voltage_override': 120.0}}))]
+    x = np.array([0.5 * (v[1] + v[2]) for v in O.design_vars(opt)])
+    x[list(dv).index('heater_V')] = 240.0
+    d = O.decode(x, opt)
+    assert d['heater_V'] == 240.0
+    assert abs(O.encode(d, opt)[list(dv).index('heater_V')] - 240.0) < 1e-12
+    old = {k: v for k, v in d.items() if k != 'heater_V'}
+    sc = O.build_opt({'heater': {'voltage': 80.0}})
+    assert O.encode(old, sc)[[v[0] for v in O.design_vars(sc)].index('heater_V')] == 80.0
+    from thermal.build import load_config
+    base = load_config(os.path.join(ROOT, 'tinless_optim_input.yaml'))
+    assert O.design_cfg(base, d, opt)['heater']['voltage'] == 240.0
+    ov = O.merge(opt, {'heater': {'voltage_override': 120.0}})
+    assert O.design_cfg(base, d, ov)['heater']['voltage'] == 120.0
 
 
 def test_floor_air_sized_to_limit():

@@ -108,7 +108,7 @@ radiation:
 # Central cylindrical resistive heating element used during charging.
 # The heater spans the block height; max power = max_power_per_m x block_height.
 # Element: tubular graphite resistive element sized electrically (thermal/heater.py):
-#   R = voltage^2 / P = rho_e x legs^2 x H / A,  A = pi D^2 w (1 - w),  w = wall_ratio
+#   R = voltage^2 / P = rho_e x legs^2 x H / A,  A = pi t (D - t),  wall t = min(wall_ratio x D, wall_max)
 #   rho_e = properties.heater_graphite_resistivity (Mersen 2020 data to 2002 C, extrapolated above), highest
 #   over [T_min, max_temperature]. The element is resized for every power the charge search tries.
 # Phase 1: max power supplied; T_heater rises as graphite warms.
@@ -116,7 +116,8 @@ radiation:
 # Heating stops when block T_avg reaches T_min + block_temp_range.
 heater:
   voltage: 100.0             # V   DC across the element at full power (tube)
-  wall_ratio: 0.1           # -   tube wall thickness / outer diameter (tube)
+  wall_ratio: 0.1           # -   tube wall thickness / outer diameter (tubes up to wall_max / wall_ratio = 50 mm OD)
+  wall_max: 0.005           # m   fixed wall of larger tubes (Nate 2026-12-22); null = wall_ratio at every size
   legs: 1                   # -   tube slit into this many strips in series (1 = down the tube, separate return)
   density: 1850.0           # kg/m3 element graphite (mass -> cost at the column graphite $/kg)
   area_ratio: 2.81           # D_cavity / D_heater; heater cavity also sets the tank layout (tank.py)

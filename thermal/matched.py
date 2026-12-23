@@ -31,7 +31,8 @@ import numpy as np
 
 FREE_VARS = ('t_side', 't_top', 'L_bot')      # searched in a matched case by default (insulation)
 HEATER_VOLTAGE = 'source'                     # 'source': the source's supply voltage (same element) | 'case'
-GEOMETRY_KEYS = ('H_max', 'min_lower_zone', 'ps_liner_gap', 'heater_min_gap', 'heater_arc_V_per_in', 'T_cap_C')
+GEOMETRY_KEYS = ('H_max', 'min_lower_zone', 'ps_liner_gap', 'heater_min_gap', 'heater_arc_V_per_in', 'heater_gap_mech',
+                 'T_cap_C')
 LABEL = 'matched'
 
 
@@ -83,23 +84,28 @@ def matched_inputs(inputs, ref, base_cfg, free_vars=FREE_VARS, heater_voltage=HE
     d = r['design']
     x_src = dict(zip([v[0] for v in O.design_vars(src)], O.encode(d, src)))
     free = set(free_vars or ())
-    bad = free - set(O.VAR_NAMES)
+    bad = free - set(O.VAR_NAMES) - {'heater_V'}
     if bad:
         raise ValueError(f"free_vars: unknown {sorted(bad)} (design variables: {O.VAR_NAMES})")
-    dv = []
-    for name, lo, hi, integer, desc in O.design_vars(O.build_opt(inputs)):
-        if name in free:
-            dv.append((name, lo, hi, integer, desc))
-        else:
-            v = float(np.round(x_src[name])) if integer else float(x_src[name])
-            dv.append((name, v, v, integer, desc + ' [pinned: source optimum]'))
-    V_src = O.supply_voltage(base_cfg, src)
+    V_src = float(d.get('heater_V') or O.supply_voltage(base_cfg, src))     # the source design's own voltage
     hv = str(heater_voltage or HEATER_VOLTAGE).lower()
     if hv not in ('source', 'case'):
         raise ValueError(f"heater_voltage must be 'source' or 'case', not {heater_voltage!r}")
     V = V_src if hv == 'source' else O.supply_voltage(base_cfg, O.build_opt(inputs))
+    o_new = O.build_opt(inputs)
+    x_new = dict(zip([v[0] for v in O.design_vars(o_new)], O.encode(d, o_new)))   # optional variables the source lacks
+    dv = []
+    for name, lo, hi, integer, desc in O.design_vars(o_new):
+        if name in free:
+            dv.append((name, lo, hi, integer, desc))
+        elif name == 'heater_V':                 # pinned at the chosen supply voltage (heater_voltage)
+            dv.append((name, float(V), float(V), integer, desc + f' [pinned: {hv} voltage]'))
+        else:
+            xv = x_src.get(name, x_new[name])
+            v = float(np.round(xv)) if integer else float(xv)
+            dv.append((name, v, v, integer, desc + ' [pinned: source optimum]'))
     over = {
-        'heater': {'voltage_override': V_src if hv == 'source' else None},
+        'heater': {'voltage_override': V_src if hv == 'source' and 'heater_V' not in free else None},
         'duration_hr': src['duration_hr'], 'charge_hr': src['charge_hr'],
         'layout': {'pattern': r.get('layout') or O.layout_patterns(src)[0]},
         'geometry': {k: src['geometry'][k] for k in GEOMETRY_KEYS if k in src['geometry']},

@@ -152,6 +152,13 @@ popsize 10 (100 designs per generation), 25 generations. A full run is about 330
 - Shade transmission uses straight-through (porous sheet) transmission, not diffuse.
 - Heater cavity radius = element radius × `heater.area_ratio` (tube: D/2; legacy `type: rod`: 2 side_len/π).
 - Minimum heater → cavity-wall gap = arcing clearance of the heater voltage, V / 7.5 V/in (Nate, 2026-11-25; `geometry.heater_arc_V_per_in`, `optimize.heater_gap`): 60 V → 8 in = 203 mm (was a fixed 0.25 m). `geometry.heater_min_gap` = a number still fixes it; runs logged before 2026-11-25 used 0.25 m.
+- **Heater voltage, gap and element wall (Nate, 2026-12-22).**
+  - The supply voltage is the design variable `heater_V` (`optimize.HEATER_V_VAR`, 60-1000 V). `build_opt` adds it unless `opt['heater']['voltage_var']` is False or a `voltage_override` is set; the optimizer notebook also lists it in DESIGN_VARS (lower = upper pins it). `design_cfg` writes it to `cfg['heater']['voltage']` (the voltage study's override wins); `encode` fills designs without it from the scenario voltage. `lead_context` uses a design row's `heater_V`. Matched runs pin it at the source or case voltage (`heater_voltage`), or free it via `free_vars`.
+  - Arcing effectively off: `geometry.heater_arc_V_per_in` 1000 (was 7.5). Gap = max(`geometry.heater_gap_mech` 25 mm, V / arc) unless `heater_min_gap` is a number.
+  - Element wall (`heater.wall_max` 0.005): t = min(wall_ratio × D, wall_max), so tubes over 50 mm OD get a 5 mm wall; D = A/(πt) + t. Nate chose this over a pure 5 mm wall or a free OD search. At a free voltage a thinner wall at the same OD is always reachable at a higher V (same element T, less current), so the voltage does the OD trade.
+  - Lead table current axis `I_kA` [0.2, 0.5, 1, 2, 4, 12] (was [4, 10]); outside it the edge per-kA value is used. 3x the build time (~4.5 min per point on 20 workers).
+  - Heater search unchanged (min cavity at the cap, then cut power; else grow the cavity). The element is still algebraic per power; no OD iteration.
+  - **Gap design variable `heater_gap`** (`HEATER_GAP_VAR`, 0.025-0.6 m, optional, listed in the optimizer notebook's DESIGN_VARS): `design_cfg` -> `cfg['heater']['gap']`; `heater_gap` = max(rule, it). Why: the search puts the cavity at its minimum first, then cuts power. With the 25 mm gap the wall runs hot and the power stays high: Dec 11 NOAK optimum at 200 V: 25 mm gap -> 527 kW, $90.1M; 100 mm -> 406 kW, $84.2M; 250 mm -> 386 kW, $83.85M; at 100 V 25 mm -> 386 kW, $83.71M (logged at the old 339 mm arc gap: $85.02M). Without the variable the optimizer would push the voltage down for the wrong reason.
 
 **Tank / plant**
 - **Layouts (Nate, 2026-11-25; `thermal/layout.py`, optimizer input `layout.pattern`):** checkerboard (4 heaters around each stick, bulk 1 heater/stick), hex6 (6 around each stick, bulk 2/stick), honeycomb (3 + 3, bulk 1:1), hex3 (3 around each stick, 6 sticks around each heater, bulk 1/2). Perimeter heaters are required: every stick fully surrounded, so N_h != N_ps.
@@ -282,7 +289,7 @@ The documentation predates these changes. Several of its "Items to review" are n
 - **Module reloads:** the setup cell reloads `thermal.*`; `opt_cycle` reloads `thermal.cycle`; `opt_report` reloads `thermal.report`. Changes elsewhere need the setup cell or a kernel restart.
 - **`report.docx` open in Word** locks the file. `write_report` then saves `report_<timestamp>.docx` instead.
 - **Cell efficiency:** the old hand-edited 55% override in `properties.panel_efficiency` is gone (2026-11-25). A flat efficiency now comes only from `cells.efficiency` (set in the inputs cell or a case override); the model calls `cells.electric_power`. Runs logged before 2026-11-25 have no `cells` key: the fit. Runs before 2026-12-04 used NOAK flat 55% and the linear graphite emissivity.
-- **Heater supply voltage per scenario (Nate, 2026-12-01).**
+- **Heater supply voltage per scenario (Nate, 2026-12-01; since 2026-12-22 only the fallback for designs without `heater_V`).**
   - The values are Pilot 60 V, FOAK 80 V and NOAK 100 V, set as `heater.voltage` in `cost_scenarios.py`. With no scenario, the YAML `heater.voltage` applies.
   - `optimize.supply_voltage` / `case_cfg` apply it in `design_cfg`, the lead context, the lead-table points and the table cache key. It reaches the element sizing, the lead current I = P/V and the arc-clearance gap (100 V gives 13.3 in, 339 mm).
   - The voltage study sets `heater.voltage_override`, which wins over the scenario value.

@@ -226,6 +226,8 @@ def lead_context(cfg, opt, inputs=None):
     row = li['design']
     if row:
         d = row['design']
+        if d.get('heater_V') and not (opt.get('heater') or {}).get('voltage_override'):
+            h['voltage'] = float(d['heater_V'])     # the design's own supply voltage (design variable heater_V)
         T_min, T_max = row['T_min_C'] + C2K, d['T_max_C'] + C2K
         H = d['H_block']
         t_top = d['t_top']
@@ -1124,7 +1126,9 @@ def lead_for_design(cfg, opt, row, lead_inputs=None, table=None, lt=None, verbos
 TABLE_DEFAULTS = {
     't_top': [0.5, 1.0, 1.5, 2.0, 2.5, 3.0],        # m (system design variable bounds 0.5-3)
     'T_max_C': [1800.0, 2033.3, 2266.7, 2500.0],    # C block T_max (design variable bounds 1800-2500)
-    'I_kA': [4.0, 10.0],
+    # heater current = P_heater / V [kA]; currents outside the axis take the edge value. 0.2-12 kA covers
+    #   120-720 kW heaters at 60-1000 V (voltage design variable, 2026-12-22; was [4, 10] at 60-100 V)
+    'I_kA': [0.2, 0.5, 1.0, 2.0, 4.0, 12.0],
     'zones': ['graphite', 'tungsten', 'copper'],
     # passive copper (terminal clamp water-cooled at the top face only): Nate 2026-11-30. A water-cooled
     # last zone carries cooling_cost_per_heater and risk / machining not otherwise modeled

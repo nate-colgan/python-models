@@ -230,7 +230,7 @@ It holds **no design**. So `design_from_cfg` returns None: no x0, no baseline, a
 - **`parasitics`:** heat rejection 0.03 kWe per kWth.
 - **`deposition`:** d_dead 10 nm, emis_end 0.8, cell replacement at D 0.1, bare cleaning at D 0.01.
 - **`geometry`:**
-  - gaps: `ps_liner_gap` 0.02 m; `heater_min_gap` None (= arc clearance V / 7.5 V/in; 100 V → 13.3 in = 339 mm);
+  - gaps: `ps_liner_gap` 0.02 m; `heater_min_gap` None (= max(`heater_gap_mech` 25 mm, V / `heater_arc_V_per_in`); arc 1000 V/in since 2026-12-22, was 7.5: 100 V → 339 mm);
   - heights: `H_max` 14 m, `min_lower_zone` 0.25 m;
   - temperatures: `T_cap_C` 2500, `T_min_floor_C` 1400;
   - `min_wall` 0.30 m; swing 200–1000 °C.
@@ -358,8 +358,9 @@ Records are one JSON line per design in `evals_<pid>.jsonl`. Each record include
 
 **Heater (2026-11-24 / 12-01)**
 - Tube element only; the rod heater was removed.
-- Voltage per scenario: Pilot 60, FOAK 80, NOAK 100 V.
-- Minimum gap = arc clearance V / 7.5 V/in.
+- Voltage: design variable `heater_V` 60-1000 V since 2026-12-22 (before: per scenario, Pilot 60, FOAK 80, NOAK 100 V, now only the fallback).
+- Minimum gap = max(25 mm mechanical, V / 1000 V/in) since 2026-12-22 (was V / 7.5 V/in); optional design variable `heater_gap` widens it.
+- Element wall = min(0.1 × OD, 5 mm): 5 mm wall above 50 mm OD (2026-12-22).
 - Heater cost = `heater_fixed` + element graphite mass × iso $/kg.
 - **Square heater cavities aligned with the stick cavities** (2026-12-01, "whole model", knowingly shifting optimizer results):
   - both turn 0° or 45° (only those two are considered), whichever has the thicker thinnest wall: 0° on the checkerboard;

@@ -152,8 +152,10 @@ OPT_DEFAULTS = {
     'cells': {'efficiency': None, 'case': None, 'design_T_C': None, 'dEg': 0.0, 'table': None},
     # heater DC supply voltage [V] at full power (tube element sizing, heater current I = P / V for the leads,
     # arcing-clearance heater gap). voltage: None = the YAML heater.voltage; set by the cost scenarios
-    # (Pilot 60, FOAK 80, NOAK 100 V). voltage_override: wins over both (heater supply voltage study).
-    'heater': {'voltage': None, 'voltage_override': None},
+    # (Pilot 60, FOAK 80, NOAK 100 V). voltage_override: wins over both and over heater_V (heater supply
+    # voltage study). voltage_var: True = the voltage is the design variable heater_V (HEATER_V_VAR, added by
+    # build_opt; Nate 2026-12-22), the voltage above then only fills in designs logged without it.
+    'heater': {'voltage': None, 'voltage_override': None, 'voltage_var': True},
     'costs': {
         'cell_per_cm2': 1.0,      # $/cm2 of cell-covered powerstick face (incl. at replacement)
         'stick_per_m': 100.0,     # $/m of stick length
@@ -215,10 +217,13 @@ OPT_DEFAULTS = {
                'warm_start': True, 'warm_dist': 0.25},
     'geometry': {
         'ps_liner_gap': 0.02,     # m min clearance powerstick -> liner, each side
-        # min radial clearance heater -> cavity wall: None -> the arc clearance of the heater voltage,
-        #   V / heater_arc_V_per_in (7.5 V/in breakdown: 60 V -> 8 in); a number [m] -> that fixed gap
+        # min radial clearance heater -> cavity wall: None -> the larger of the mechanical clearance heater_gap_mech
+        #   and the arc clearance of the heater voltage V / heater_arc_V_per_in; a number [m] -> that fixed gap
         'heater_min_gap': None,
-        'heater_arc_V_per_in': 7.5,        # V/in arcing breakdown across the heater gap (argon, hot)
+        # V/in arcing breakdown across the heater gap. 1000 = arcing effectively off (Nate 2026-12-22, to find
+        #   the best voltage without it; was 7.5: 60 V -> 8 in)
+        'heater_arc_V_per_in': 1000.0,
+        'heater_gap_mech': 0.025,          # m mechanical clearance (expansion, bow, install; Nate 2026-12-22)
         'H_max': 14.0,            # m block height upper bound
         'min_lower_zone': 0.25,   # m block always this much taller than the stick: a floor below the stick,
                                   #   liner bottom + RGF pad and radiation through the lower zone are always modeled
@@ -270,7 +275,15 @@ LEAD_W_VAR = ('lead_w', 0.0, 400.0, False, 'heater lead loss weight [$/MWh] (lea
 # Optional design variable, off unless listed in design_vars (Nate decides when): the 2J_SS cells' bottom-gap offset
 # [eV] below the efficiency optimum (more power per cm2 at some efficiency; cells.case '2J_SS' only)
 CELL_DEG_VAR = ('cell_dEg', -0.40, 0.0, False, '2J_SS cell bottom-gap offset [eV] (0 = most efficient)')
-OPTIONAL_VARS = ('lead_w', 'cell_dEg')
+# Optional design variable (added by build_opt when opt heater.voltage_var, the default; Nate 2026-12-22): the heater
+# DC supply voltage [V]. It sets the current I = P / V (leads), the tube element and the arc clearance
+HEATER_V_VAR = ('heater_V', 60.0, 1000.0, False, 'heater DC supply voltage [V]')
+# Optional design variable, off unless listed in design_vars (2026-12-22): the heater -> cavity wall gap [m] the heater
+# search starts from (never below the mechanical / arc clearance, heater_gap). The search puts the cavity at its minimum
+# and cuts the power; with arcing off that minimum is tight, the wall runs hot and the power stays high, so the
+# optimizer trades a wider gap (more cavity) against heater power with this
+HEATER_GAP_VAR = ('heater_gap', 0.025, 0.6, False, 'heater -> cavity wall gap [m] (at least the min clearance)')
+OPTIONAL_VARS = ('lead_w', 'cell_dEg', 'heater_V', 'heater_gap')
 
 
 def design_vars(opt):
@@ -433,7 +446,8 @@ def with_lead_w(opt, lo=None, hi=None):
 def build_opt(inputs):
     """Optimizer inputs for a run: OPT_DEFAULTS < `inputs` (the notebook inputs cell) < the
     cost scenario named in inputs['economics']['cost_scenario'] < inputs['overrides']. Checks
-    design_vars, the objective and the tank_costs keys; the min_capex and max_rte modes add the lead_w variable."""
+    design_vars, the objective and the tank_costs keys; the min_capex and max_rte modes add the lead_w variable,
+    heater.voltage_var (default) the heater_V variable (not with a voltage_override)."""
     opt = apply_scenario(merge(OPT_DEFAULTS, inputs), given=inputs)
     design_vars(opt)
     if objective_mode(opt) == 'min_capex':
@@ -442,6 +456,9 @@ def build_opt(inputs):
             raise ValueError(f"objective.mode 'min_capex' needs objective.rte_target as a fraction (e.g. 0.30), got {t!r}")
     if capex_modes(opt) and 'lead_w' not in [v[0] for v in design_vars(opt)]:
         opt = with_lead_w(opt)
+    h = opt.get('heater') or {}
+    if h.get('voltage_var') and not h.get('voltage_override') and             'heater_V' not in [v[0] for v in design_vars(opt)]:
+        opt = merge(opt, {'design_vars': [list(v) for v in design_vars(opt)] + [list(HEATER_V_VAR)]})
     bad = set(opt.get('tank_costs') or {}) - set(tk.TANK_DEFAULTS['costs'])
     if bad:
         raise KeyError(f"tank_costs: unknown keys {sorted(bad)} (see tank.TANK_DEFAULTS['costs'])")
@@ -543,6 +560,10 @@ def decode(x, opt):
         d['lead_w'] = float(v['lead_w'])
     if 'cell_dEg' in v:
         d['cell_dEg'] = float(v['cell_dEg'])
+    if 'heater_V' in v:
+        d['heater_V'] = float(v['heater_V'])
+    if 'heater_gap' in v:
+        d['heater_gap'] = float(v['heater_gap'])
     return d
 
 
@@ -562,6 +583,11 @@ def encode(design, opt):
         v['lead_w'] = design.get('lead_w', 0.5 * (lo_w + hi_w))
     if any(d[0] == 'cell_dEg' for d in dv):  # designs without it: the run's cells.dEg (0 = most efficient)
         v['cell_dEg'] = design.get('cell_dEg', float((opt.get('cells') or {}).get('dEg') or 0.0))
+    if any(d[0] == 'heater_V' for d in dv):  # designs without it: the run's supply voltage, else mid-bounds
+        lo_v, hi_v = next((d[1], d[2]) for d in dv if d[0] == 'heater_V')
+        v['heater_V'] = design.get('heater_V') or supply_voltage({}, opt) or 0.5 * (lo_v + hi_v)
+    if any(d[0] == 'heater_gap' for d in dv):  # designs without it: its lower bound (the minimum-gap rule)
+        v['heater_gap'] = design.get('heater_gap', next(d[1] for d in dv if d[0] == 'heater_gap'))
     return np.clip(np.array([v[d[0]] for d in dv], float), [d[1] for d in dv], [d[2] for d in dv])
 
 
@@ -657,6 +683,10 @@ def design_cfg(base_cfg, d, opt):
     s['num_rad_segments'] = f['nrad']
     p['liner_side_len'], p['side_len'] = d['liner_side'], d['ps_side']
     set_cells(cfg, opt)
+    if d.get('heater_V') and not (opt.get('heater') or {}).get('voltage_override'):
+        cfg['heater']['voltage'] = float(d['heater_V'])   # design variable (the voltage study's override wins)
+    if d.get('heater_gap') is not None:
+        cfg['heater']['gap'] = float(d['heater_gap'])     # design variable: the heater search's minimum gap
     if d.get('cell_dEg') is not None:                    # optional design variable (2J_SS bottom-gap offset)
         p['cell_dEg'] = float(d['cell_dEg'])
     cfg.setdefault('shade', {})['thickness'] = d['shade_thickness']
@@ -795,16 +825,18 @@ def _charge(m, cfg, ar, end_hr, dt_scale, P=None, sink_obj=None):
 
 def heater_gap(opt, cfg):
     """Minimum clearance heater element -> cavity wall [m] (at the square cavity's face centers, the
-    closest points): geometry.heater_min_gap if it is a number,
-    else the arcing clearance of the heater supply voltage, V / heater_arc_V_per_in (7.5 V/in: 60 V ->
-    8 in = 0.203 m), V = YAML heater.voltage."""
+    closest points): geometry.heater_min_gap if it is a number, else the larger of the mechanical clearance
+    geometry.heater_gap_mech (25 mm) and the arcing clearance of the heater supply voltage,
+    V / heater_arc_V_per_in (1000 V/in, arcing effectively off: 200 V -> 5 mm; at 7.5 V/in 60 V -> 8 in),
+    V = config heater.voltage (the design's heater_V). A design's heater_gap (config heater.gap) widens it."""
     g = opt['geometry']
+    want = float(cfg['heater'].get('gap') or 0.0)        # design variable heater_gap (0: none)
     if g.get('heater_min_gap') is not None:
-        return float(g['heater_min_gap'])
+        return max(float(g['heater_min_gap']), want)
     V = float(cfg['heater'].get('voltage') or 0.0)
     if V <= 0:
         raise ValueError("heater gap from the arc clearance needs heater.voltage (or set geometry.heater_min_gap)")
-    return V / float(g.get('heater_arc_V_per_in', 7.5)) * 0.0254
+    return max(float(g.get('heater_gap_mech') or 0.0), V / float(g.get('heater_arc_V_per_in', 7.5)) * 0.0254, want)
 
 
 def charge_window(opt, t_dis_hr, cycle_hr=None):
@@ -1868,7 +1900,9 @@ def summary(res):
     L = [f"Design: liner {d['liner_side']*1e3:.0f} mm, powerstick {d['ps_side']*1e3:.0f} mm, L {d['L']:.2f} m, "
          f"block H {d['H_block']:.2f} m, flux {d['avg_flux']:.1f} W_t/cm2, shade {d['shade_thickness']/INCH:.2f} in, "
          f"insulation side {d['t_side']:.2f} / top {d['t_top']:.2f} m, bottom stack {d.get('L_bot', float('nan')):.2f} m, "
-         f"T_max {d['T_max_C']:.0f} C" + (f", lead loss weight {d['lead_w']:.0f} $/MWh" if 'lead_w' in d else '')]
+         f"T_max {d['T_max_C']:.0f} C" + (f", lead loss weight {d['lead_w']:.0f} $/MWh" if 'lead_w' in d else '')
+         + (f", heater {d['heater_V']:.0f} V" if 'heater_V' in d else '')
+         + (f", heater gap {d['heater_gap'] * 1e3:.0f} mm" if 'heater_gap' in d else '')]
     if res.get('error'):
         return '\n'.join(L + [f"FAILED: {res['error']}"])
     h = res.get('heater', {})

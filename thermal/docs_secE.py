@@ -104,8 +104,8 @@ def sec_heater_leads(doc, ctx):
         'Heater search (optimizer): find the smallest heater power that charges the block within the target '
         'charge time, charge_hr, with the heater cavity (the hole in the block the heater sits in) at its minimum '
         'size. The cavity is made bigger only if the maximum allowed power isn\'t enough.',
-        'Element: a graphite tube, sized so the supply voltage V drives that power P through it (thermal/heater.py). '
-        'This sets the heater current I = P / V.',
+        'Element: a graphite tube, sized so the supply voltage V (a design variable) drives that power P through it '
+        '(thermal/heater.py). This sets the heater current I = P / V.',
         'Current leads: each heater has two (supply and return). They carry I from the top of the element up through '
         'the roof insulation (Thermax board, thickness t_top) to the deck. Each lead is graphite, then tungsten, then '
         'copper, joined end to end. The copper is passive (not water-cooled along its length): a water-cooled '
@@ -150,9 +150,14 @@ def sec_heater_leads(doc, ctx):
         f"the gap is measured at the middle of each face. The 1-D heater cell is round, so it uses a circle with the "
         f"same perimeter, radius 4 (r_h + gap) / pi. The gap is "
         + (f"fixed by geometry.heater_min_gap at {g['heater_min_gap']} m" if g.get('heater_min_gap') is not None else
-           f"the arcing clearance for the heater supply voltage, gap = V / {g.get('heater_arc_V_per_in', 7.5):g} V/in: "
-           f"{O.heater_gap(opt, O.case_cfg(cfg, opt)) * 1e3:.0f} mm at this run's {O.supply_voltage(cfg, opt):g} V. "
-           "The cost scenarios set the voltage: Pilot 60, FOAK 80, NOAK 100 V")
+           f"the larger of a mechanical clearance, heater_gap_mech = {(g.get('heater_gap_mech') or 0.0) * 1e3:.0f} mm "
+           "(thermal expansion, bowing of the long tube, installation), and the arcing clearance for the heater "
+           f"supply voltage, V / {g.get('heater_arc_V_per_in', 7.5):g} V/in"
+           + (" (1000 V/in: arcing effectively off, so the mechanical clearance sets the gap up to about 1000 V; "
+              "Nate 2026-12-22, to find the best voltage without the arcing limit; it was 7.5 V/in, 60 V -> 203 mm)"
+              if g.get('heater_arc_V_per_in', 7.5) >= 1000 else '')
+           + f": {O.heater_gap(opt, O.case_cfg(cfg, opt)) * 1e3:.0f} mm at {O.supply_voltage(cfg, opt):g} V. "
+           "The supply voltage is a design variable, heater_V (below)")
         + f". If this charge meets charge_hr, we cut the power to the smallest that still meets it. That is a "
         f"bisection between E_block / charge_hr and P_cap, splitting each interval at the geometric mean, until "
         f"the two ends are within a ratio of 1 + heater_ar_tol ({fid['heater_ar_tol']} in screening, "
@@ -170,15 +175,23 @@ def sec_heater_leads(doc, ctx):
 
     # ------------------------------------------------------------------ element
     doc.h3('Heater element')
-    doc.p(f"The element is a graphite tube with outer diameter D and wall thickness t = w D "
-          f"({_ref('heater.py', 'def element')}). We pick D so that the DC supply voltage V drives the heater power "
-          "P through it. Graphite's electrical resistivity changes with temperature, so we size the tube at the "
-          "highest resistivity over its operating range. That way the supply can always deliver P; where the "
-          "graphite conducts better, the supply turns the voltage down.")
-    doc.eq(r'R = \frac{V^2}{P},\qquad R = \frac{\rho_e\,n_{leg}^2\,H}{A},\qquad A = \pi D^2 w(1-w)'
-           r'\quad\Rightarrow\quad D = \sqrt{\frac{\rho_e\,n_{leg}^2\,H\,P}{V^2\,\pi\,w(1-w)}},\qquad I = \frac{P}{V}',
+    t_mx = h.get('wall_max')
+    doc.p(f"The element is a graphite tube with outer diameter D and wall thickness t "
+          f"({_ref('heater.py', 'def element')}). We pick its cross-section so that the DC supply voltage V drives "
+          "the heater power P through it. Graphite's electrical resistivity changes with temperature, so we size "
+          "the tube at the highest resistivity over its operating range. That way the supply can always deliver P; "
+          "where the graphite conducts better, the supply turns the voltage down. "
+          + (f"Small tubes keep a fixed wall-to-diameter ratio w; tubes larger than wall_max / w = "
+             f"{t_mx / h['wall_ratio'] * 1e3:.0f} mm get a fixed {t_mx * 1e3:g} mm wall (Nate 2026-12-22), so a "
+             "large element is a thin-walled tube with the most radiating surface for its cross-section. The two "
+             "rules meet at that diameter."
+             if t_mx else "The wall is a fixed fraction w of the diameter."))
+    doc.eq(r'R = \frac{V^2}{P},\qquad R = \frac{\rho_e\,n_{leg}^2\,H}{A},\qquad A = \pi t\,(D - t),\qquad '
+           r't = \min(w D,\ t_{max})\quad\Rightarrow\quad D = \sqrt{\frac{A}{\pi\,w(1-w)}}\ \ (t = wD)'
+           r'\quad\mathrm{or}\quad D = \frac{A}{\pi t_{max}} + t_{max},\qquad I = \frac{P}{V}',
            where='R: element resistance [ohm]; H: heated length [m] = block height; A: tube cross-section [m2]; '
-                 'w: wall thickness / outer diameter (heater.wall_ratio); n_leg: number of strips in series (the '
+                 'w: wall thickness / outer diameter (heater.wall_ratio); t_max: fixed wall of large tubes '
+                 '(heater.wall_max; none = w at every size); n_leg: number of strips in series (the '
                  'tube is slit lengthwise; 1 = current goes down the tube and back through a separate return, '
                  '2 = U-element with both terminals on top; each strip has A / n_leg, so R goes as n_leg^2); '
                  'rho_e: electrical resistivity [ohm m], the maximum of properties.heater_graphite_resistivity over '
@@ -188,7 +201,8 @@ def sec_heater_leads(doc, ctx):
             ['power', f"{el['P'] / 1e3:,.0f} kW", f"max_power_per_m {h['max_power_per_m'] / 1e3:.0f} kW/m x H {Hb:g} m"],
             ['voltage / current', f"{el['V']:g} V / {el['I'] / 1e3:,.2f} kA", 'heater.voltage; I = P / V'],
             ['resistivity used', f"{el['rho_e'] * 1e6:.2f} uOhm m", 'highest over the operating range'],
-            ['element', H.describe(el), f"wall_ratio {h.get('wall_ratio')}, legs {el.get('legs', 1)}"],
+            ['element', H.describe(el), f"wall_ratio {h.get('wall_ratio')}"
+             + (f", wall_max {h['wall_max'] * 1e3:g} mm" if h.get('wall_max') else '') + f", legs {el.get('legs', 1)}"],
             ['cross-section', f"{el['A_cross'] * 1e4:.1f} cm2", f"density {el['density']:g} kg/m3"],
         ], widths=[1.4, 2.6, 3.1])
     doc.p("Cost: element graphite mass = A x length x density, at heater_graphite_per_kg (by default the price of "
@@ -200,16 +214,34 @@ def sec_heater_leads(doc, ctx):
     doc.p("Why the heater current matters: lead cost and losses go roughly with the current I. So for a given "
           "power, a higher supply voltage means a lower current and proportionally cheaper, lower-loss leads (and a "
           "thinner, higher-resistance element). This is why the lead table is stored per ampere (below).")
-    doc.p("The downside of a higher voltage is that the minimum heater gap grows with it, to avoid arcing (the "
-          f"arcing clearance above, {g.get('heater_arc_V_per_in', 7.5):g} V/in: 60 V -> 0.20 m, 120 V -> 0.41 m, "
-          "180 V -> 0.61 m). So every heater cavity grows, and with it the spacing between sticks and heaters, the "
-          "graphite, the hot zone and the tank. The notebook cell heater_voltage re-runs one design at several "
-          "voltages (element re-sized, leads re-optimized, plant re-costed) and reports RTE, capex and the heater "
-          "and lead sizes. For the pilot $87/MWh optimum (2026-11-25), 120 V beat 60 V by $174k in the objective "
-          "(RTE 27.32 % vs. 27.04 %), and 180 V was $66k worse than 60 V. Above about 120 V, the bigger cavities "
-          "cost more than the cheaper leads save.")
-    doc.review("The arcing clearance of 7.5 V/in drives the voltage result, and it is a single assumed value. "
-               "Confirm it for argon at the heater's temperature and pressure.")
+    doc.p("Supply voltage as a design variable (Nate 2026-12-22). The optimizer picks the voltage, heater_V "
+          "(60-1000 V), with the rest of the design; the cost-scenario voltages (Pilot 60, FOAK 80, NOAK 100 V) only "
+          "fill in designs logged without it. A higher voltage lowers the current, so the leads get cheaper and lose "
+          "less, and the element cross-section falls as 1 / V^2. With the fixed wall of large tubes, the outer "
+          "diameter falls with the cross-section, so the element has less radiating surface and runs hotter for the "
+          "same power. Once it reaches max_temperature it can't deliver its power, and the heater search grows the "
+          "cavity (or the design fails the charge time). A smaller element also shrinks the minimum cavity, which "
+          "saves graphite, hot-zone area and tank. So the best voltage is near where the element starts to limit "
+          "the charge. Example, a 584 kW, 10 m element with the 5 mm wall: 100 V -> about 630 mm OD, 150 V -> "
+          "280 mm, 200 V -> 160 mm, 300 V -> 74 mm.")
+    doc.p("Heater gap as a design variable (optional, heater_gap, 25-600 mm). The heater search above starts "
+          "from the smallest cavity and only then cuts the power. With the arcing gap gone that cavity is tight: "
+          "the cavity wall runs hot, the element reaches its limit, and the power stays high. A wider gap costs "
+          "cavity area but lets the power come down, and the power is the larger cost (heater supply and grid "
+          "connection). So the optimizer picks the gap the search starts from; the search still never goes below "
+          "the minimum clearance. Example, the 2026-12-11 NOAK optimum re-evaluated at 200 V: 25 mm gap -> "
+          "527 kW per heater and $90.1M capex; 100 mm -> 406 kW, $84.2M; 250 mm -> 386 kW, $83.9M.")
+    doc.p("Before 2026-12-22 the voltage was set by the cost scenario and the minimum gap grew with it to avoid "
+          "arcing (7.5 V/in: 60 V -> 0.20 m, 120 V -> 0.41 m, 180 V -> 0.61 m), with every tube at the 0.1 wall "
+          "ratio. The notebook cell heater_voltage re-runs one design at several voltages (element re-sized, leads "
+          "re-optimized, plant re-costed). For the pilot $87/MWh optimum (2026-11-25), 120 V beat 60 V by $174k in "
+          "the objective (RTE 27.32 % vs. 27.04 %), and 180 V was $66k worse than 60 V: above about 120 V the "
+          "arcing gap made the cavities cost more than the cheaper leads saved.")
+    doc.review("The arcing limit is effectively off (1000 V/in) to find the best voltage without it. Before using "
+               "a high-voltage result, check arcing for argon at the heater's temperature and pressure; graphite at "
+               "2700 C emits electrons strongly, so an arc could be sustained at a few tens of volts. The 25 mm "
+               "mechanical clearance is an estimate for a long hanging tube. The 5 mm wall of large tubes sets their "
+               "diameter: check that a thin, large tube is strong and straight enough.")
 
     # ------------------------------------------------------------------ lead geometry
     doc.h3('Current leads: geometry')
@@ -397,12 +429,15 @@ def sec_heater_leads(doc, ctx):
           "the block T_max (which sets the Thermax hot-face temperature). So we optimize leads once on a grid of "
           "these three and interpolate. A scan over 3 - 12 kA showed the optimal lifetime cost per ampere was flat "
           "within 3.5 %, and the loss terms per ampere within about 20 %. So the table stores per-ampere values at "
-          "a few currents.")
+          "a few currents. Below a few kA the fixed parts of a lead (joints, the idle disconnect, the terminal "
+          "clamp) weigh more per ampere, so with the voltage a design variable (60-1000 V, 2026-12-22) the current "
+          "axis runs from 0.2 to 12 kA (it was 4 and 10 kA). Outside the axis the per-ampere value at the edge is "
+          "used.")
     tab = O.merge(HL.TABLE_DEFAULTS, (lt.data.get('table') if lt else None) or {})
     doc.bl([
         f"Grid: t_top {tab['t_top']} m x block T_max {[round(v) for v in tab['T_max_C']]} C x I {tab['I_kA']} kA "
         f"({len(tab['t_top']) * len(tab['T_max_C']) * len(tab['I_kA'])} lead optimizations, run in parallel; "
-        "about 10 - 25 min on 20 workers).",
+        "about 4.5 min each on 20 workers; with the loss-weight axis 6 times as many).",
         f"Leads: {' / '.join(tab['zones'])}, last zone {'water-cooled' if tab['cooled'] else 'passive'}, "
         + (f"{tab['idle_break_after']} joint open when the heater is off" if tab['idle_break_after'] else 'always connected')
         + ". With the heater off, the lead's hot end is taken at T_max - swing_guess / 2, where swing_guess is an "

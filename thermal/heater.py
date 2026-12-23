@@ -2,11 +2,17 @@
 Heater element geometry and electrical sizing (YAML `heater` section).
 
 The element is a tubular graphite resistive element (the square rod of the original model was
-removed 2026-12-01), outer diameter D, wall t = wall_ratio x D,
-        sized so the DC supply voltage V drives the heater power P through it:
+removed 2026-12-01), outer diameter D, wall t, sized so the DC supply voltage V drives the heater
+        power P through it:
 
-            R = V^2 / P,   R = rho_e legs^2 H / A,   A = pi D^2 w (1 - w),   w = t / D
-            ->  D = sqrt(rho_e legs^2 H P / (V^2 pi w (1 - w)))
+            R = V^2 / P,   R = rho_e legs^2 H / A,   A = pi t (D - t)
+
+        Wall (Nate 2026-12-22): t = min(wall_ratio x D, wall_max). Small tubes keep the wall ratio,
+        tubes over wall_max / wall_ratio OD (5 mm / 0.1 = 50 mm) get the fixed wall_max:
+            ratio:  D = sqrt(A / (pi w (1 - w))),   w = wall_ratio
+            fixed:  D = A / (pi t) + t,             t = wall_max
+        (the two meet at D = wall_max / wall_ratio). wall_max None = the ratio at every size (before
+        2026-12-22).
 
         H   heated length = block height (the heater spans the block)
         legs  the tube slit lengthwise into `legs` equal strips in series (1 = current down
@@ -56,6 +62,7 @@ def element(h, H, T_lo, P=None):
     dens = float(h.get('density', 1850.0))
     V =float(h['voltage'])
     w = float(h['wall_ratio'])
+    t_max = h.get('wall_max')
     legs = int(h.get('legs', 1))
     if not 0 < w <= 0.5:
         raise ValueError(f"heater.wall_ratio {w} must be in (0, 0.5]")
@@ -64,7 +71,11 @@ def element(h, H, T_lo, P=None):
     R = V * V / P
     A = rho_e * legs ** 2 * float(H) / R
     D = math.sqrt(A / (math.pi * w * (1 - w)))
-    return dict(type='tube', P=P, r_h=D / 2, D=D, t=w * D, A_cross=A, density=dens, V=V, R=R, I=P / V,
+    t = w * D
+    if t_max is not None and t > float(t_max):      # large tube: fixed wall
+        t = float(t_max)
+        D = A / (math.pi * t) + t
+    return dict(type='tube', P=P, r_h=D / 2, D=D, t=t, A_cross=A, density=dens, V=V, R=R, I=P / V,
                 rho_e=rho_e, legs=legs)
 
 

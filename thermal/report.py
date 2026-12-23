@@ -107,8 +107,10 @@ DESC = {
     'costs.shade_motor': ('$', 1, 'per motor incl. driver (placeholder)'),
     'costs.shade_linkage': ('$', 1, 'per stick, linkage drive (placeholder)'),
     'parasitics.heat_rejection_kWe_per_kWth': ('kWe/kWth', 1, 'dry-cooler fans + pumps per kW rejected'),
-    'heater.voltage': ('V', 1, 'heater DC supply voltage at full power (element, current I = P / V, arc gap); '
-                               'None = input-file heater.voltage; scenarios: Pilot 60, FOAK 80, NOAK 100 V'),
+    'heater.voltage': ('V', 1, 'heater DC supply voltage at full power (element, current I = P / V, arc gap) of designs '
+                               'without the heater_V design variable; None = input-file heater.voltage; scenarios: '
+                               'Pilot 60, FOAK 80, NOAK 100 V'),
+    'heater.voltage_var': ('', 1, 'True: the supply voltage is the design variable heater_V (added when not listed)'),
     'heater.voltage_override': ('V', 1, 'voltage study only: wins over heater.voltage'),
     'cells.efficiency': ('-', 1, 'TPV cell efficiency: a number = that flat efficiency (wins over cells.case); '
                                  'None = the cells.case model'),
@@ -130,8 +132,9 @@ DESC = {
     'sizing.max_iter': ('', 1, 'shade-open sizing passes, max'),
     'sizing.swing_guess': ('K', 1, 'first guess of the swing'),
     'geometry.ps_liner_gap': ('m', 1, 'min powerstick -> liner clearance per side'),
-    'geometry.heater_min_gap': ('m', 1, 'min heater -> cavity wall clearance (None = arc clearance V / '
-                                        'heater_arc_V_per_in)'),
+    'geometry.heater_min_gap': ('m', 1, 'min heater -> cavity wall clearance (None = the larger of heater_gap_mech '
+                                        'and the arc clearance V / heater_arc_V_per_in)'),
+    'geometry.heater_gap_mech': ('m', 1, 'mechanical heater -> cavity wall clearance (expansion, bow, install)'),
     'geometry.heater_arc_V_per_in': ('V/in', 1, 'arcing breakdown across the heater gap: min gap = heater voltage / this'),
     'geometry.H_max': ('m', 1, 'block height upper bound'),
     'geometry.min_lower_zone': ('m', 1, 'block always this much taller than the stick (lower zone)'),
@@ -811,7 +814,8 @@ def _heaters(doc, b, ctx, out_dir):
              f"{b.get('layout', 'checkerboard')}: {b['N_ps']} sticks, {N} heaters). The optimizer sizes each design's heater for the "
              f"target charge time (charge_hr {opt['charge_hr']:g} h): the smallest power that charges the block in "
              "that time with the cavity at its minimum clearance; the cavity grows only if the power cap is not "
-             "enough. The graphite tube element is sized for that power at the supply voltage. Each heater's "
+             "enough. The graphite tube element is sized for that power at the supply voltage (the design variable "
+             "heater_V when the run has it). Each heater's "
              "current comes up through the top insulation to the deck in two current leads (supply + return).")
     doc.h2('Heater')
     rows = [
@@ -820,7 +824,8 @@ def _heaters(doc, b, ctx, out_dir):
         ('Power each (sized for charge_hr)', f"{hs.get('P_heater', np.nan) / 1e3:,.0f} kW; charge {b['t_charge_hr']:.1f} h"),
         ('Cavity', f"{_hcav(b)} (perimeter-equivalent radius / element radius {b['heater_area_ratio']:.2f})"
                    + (f"; minimum heater-wall gap {hs['min_gap'] * 1e3:.0f} mm" if hs.get('min_gap') else '')
-                   + (f" (arc clearance {el.get('V', 0):g} V / {opt['geometry'].get('heater_arc_V_per_in', 7.5):g} V/in)"
+                   + (f" (the larger of the mechanical {opt['geometry'].get('heater_gap_mech') or 0.0:g} m and the arc "
+                      f"clearance {el.get('V', 0):g} V / {opt['geometry'].get('heater_arc_V_per_in', 7.5):g} V/in)"
                       if hs.get('min_gap') and opt['geometry'].get('heater_min_gap') is None else '')),
     ]
     if el:

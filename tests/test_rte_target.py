@@ -27,14 +27,14 @@ def test_min_capex_inputs():
     opt = O.build_opt({'objective': {'mode': 'min_capex', 'rte_target': 0.30}})
     assert O.rte_floor(opt) == 0.30
     names = [v[0] for v in O.design_vars(opt)]
-    assert names[-1] == 'lead_w' and len(names) == len(O.VAR_NAMES) + 1
+    assert names[-2:] == ['lead_w', 'heater_V'] and len(names) == len(O.VAR_NAMES) + 2   # + heater_V (2026-12-22)
     x = (np.array(O.var_bounds(opt))[:, 0] + np.array(O.var_bounds(opt))[:, 1]) / 2
     d = O.decode(x, opt)
     assert d['lead_w'] == pytest.approx(200.0)
     assert np.allclose(O.encode(d, opt), x, atol=1e-6)
     old = {k: v for k, v in d.items() if k != 'lead_w'}       # a design from an older run: lead_w mid-bounds
-    assert O.encode(old, opt)[-1] == pytest.approx(200.0)
-    assert O.with_lead_w(opt, 0.0, 0.0)['design_vars'][-1][1:3] == [0.0, 0.0]
+    assert O.encode(old, opt)[names.index('lead_w')] == pytest.approx(200.0)
+    assert next(v for v in O.with_lead_w(opt, 0.0, 0.0)['design_vars'] if v[0] == 'lead_w')[1:3] == [0.0, 0.0]
 
 
 def test_overrides_win_over_scenario():
@@ -162,7 +162,7 @@ def test_trim_line_search(monkeypatch):
 def test_max_rte_mode():
     opt = O.build_opt({'objective': {'mode': 'max_rte'}})
     assert O.objective_mode(opt) == 'max_rte' and O.capex_modes(opt) and O.rte_floor(opt) == 0.0
-    assert [v[0] for v in O.design_vars(opt)][-1] == 'lead_w'
+    assert [v[0] for v in O.design_vars(opt)][-2:] == ['lead_w', 'heater_V']
     hi = dict(objective_mode='max_rte', feasible=True, RTE=0.45, capex_total=150e6, obj_cost=150e6, violations={})
     lo = dict(hi, RTE=0.44, capex_total=90e6, obj_cost=90e6)
     tie = dict(hi, capex_total=140e6, obj_cost=140e6)

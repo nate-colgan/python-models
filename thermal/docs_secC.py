@@ -152,15 +152,17 @@ def _sec_heater(doc, cfg, opt, cy):
     ])
     doc.table(['heater input', 'value', 'use'], [
         ['element', 'graphite tube', f"element sized at the power cap: {describe(el)}; r_h = {r_h:.4f} m "
-                                                    f"({_ref('heater.py', 'def element')}). Tube diameter D = sqrt(rho_e legs^2 H P "
-                                                    "/ (V^2 pi w (1 - w))), with P the heater power, V the supply voltage, "
-                                                    "w the wall ratio and rho_e the electrical resistivity: the highest value of "
+                                                    f"({_ref('heater.py', 'def element')}). Cross-section A = rho_e legs^2 H P / V^2; "
+                                                    "wall t = min(w D, wall_max), A = pi t (D - t), with P the heater power, "
+                                                    "V the supply voltage, w the wall ratio and rho_e the electrical resistivity: the highest value of "
                                                     "properties.heater_graphite_resistivity (Mersen 2020 data to 2002 C, extrapolated above) over "
                                                     "[T_min, max_temperature]. The element is resized for every heater "
                                                     "power the charge search tries"],
-        ['heater.voltage / wall_ratio / legs', f"{h.get('voltage')} V / {h.get('wall_ratio')} / {h.get('legs', 1)}",
-         'DC supply voltage at full power (sets the current I = P / V the leads carry, section 4.8); tube wall '
-         'thickness / outer diameter; number of strips in series'],
+        ['heater.voltage / wall_ratio / wall_max / legs',
+         f"{h.get('voltage')} V / {h.get('wall_ratio')} / {h.get('wall_max')} m / {h.get('legs', 1)}",
+         'DC supply voltage at full power (sets the current I = P / V the leads carry, section 4.8; the optimizer '
+         'picks it, design variable heater_V); tube wall thickness / outer diameter; fixed wall of tubes over '
+         'wall_max / wall_ratio OD; number of strips in series'],
         ['heater.density', f"{h.get('density', 1850.0)} kg/m3", 'element mass = cross-section area x block height x '
                                                                'density when the heater leads are modeled (section 4.8), '
                                                                'otherwise x (block height + t_top); costed at '

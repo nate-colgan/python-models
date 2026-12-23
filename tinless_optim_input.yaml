@@ -1,3 +1,4 @@
+
 # Tinless system optimizer - fixed physics inputs (see the cell header for what is set elsewhere)
 
 # -- Timestep (base values; x fidelity dt_scale: 2 screening, 1 detailed) ------
@@ -65,8 +66,9 @@ liner_bottom:
 
 # -- Heater (tube element; power and cavity sized per design by the heater search) --
 heater:
-  voltage: 60.0            # V  DC at full power: used only without a cost scenario (Pilot 60 / FOAK 80 / NOAK 100)
-  wall_ratio: 0.1          # tube wall / OD
+  voltage: 60.0            # V  DC at full power: designs without heater_V and no cost scenario (Pilot 60 / FOAK 80 / NOAK 100)
+  wall_ratio: 0.1          # tube wall / OD (tubes up to wall_max / wall_ratio = 50 mm OD)
+  wall_max: 0.005          # m  fixed wall of larger tubes (Nate 2026-12-22); null = wall_ratio at every size
   legs: 1                  # strips in series
   density: 1850.0          # kg/m3 element graphite
   max_temperature: 2973    # K  heater surface limit (2700 C; Nate 2026-12-11 for the 2600 C block case, was 2600 C)
