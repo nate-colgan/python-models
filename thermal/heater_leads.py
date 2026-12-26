@@ -70,7 +70,6 @@ current falling once the heater holds max_temperature (the charge state uses the
 throughout: conservative for Joule heat), insulation disturbed by the lead, axial variation of
 the heater current, W-C reaction at a graphite / tungsten joint (W2C / WC form above ~1400 C).
 """
-import copy
 import math
 
 import numpy as np
@@ -1076,7 +1075,7 @@ def voltage_case(V, design, base_cfg, opt, fidelity=None, lead_inputs=None, tabl
     import time
     from . import optimize as O
     t0 = time.perf_counter()
-    cfg = copy.deepcopy(base_cfg)
+    cfg = O.case_cfg(base_cfg, opt)                  # the run's YAML / property overrides (sensitivity runner)
     cfg['heater']['voltage'] = float(V)
     opt = O.merge(opt, {'heater': {'voltage_override': float(V)}})   # wins over the scenario's voltage
     res = O.evaluate(design, cfg, opt, fidelity=fidelity)
@@ -1097,9 +1096,10 @@ def lead_for_design(cfg, opt, row, lead_inputs=None, table=None, lt=None, verbos
     interpolated values at this design and their error against the full optimization.
     -> dict(ctx, res (best lead), tried {zones: result}, losses, table (interpolated per lead, or
     None), err {total, energy_cost, capex, E_cycle_kWh: table / full - 1})"""
+    from . import optimize as O
+    cfg = O.case_cfg(cfg, opt)                       # the run's YAML / property overrides (sensitivity runner)
     w = (row.get('design') or {}).get('lead_w')
     if w is not None:                                # min_capex mode: the design's loss weight, not a price
-        from . import optimize as O
         opt = O.merge(opt, {'economics': {'elec_price': float(w)}})
     ctx, tab = design_lead_context(cfg, opt, row, lead_inputs, table)
     best, tried = optimize_with_skips(ctx, tab['cooled'], zones=tab['zones'], verbose=verbose)
@@ -1110,8 +1110,15 @@ def lead_for_design(cfg, opt, row, lead_inputs=None, table=None, lt=None, verbos
         tv = lt(ctx['I'], ctx['L'], ctx['T_max'] - C2K, w=w)
         full = dict(total=best['total'], energy_cost=best['energy_cost'], capex=best['capex'],
                     E_cycle_kWh=out['losses']['E_cycle_kWh'])
-        out.update(table=tv, err={k: tv[k] / v - 1 for k, v in full.items() if v})
+        # None where the full value is 0 (e.g. energy_cost at lead_w = 0: energy carries no weight)
+        out.update(table=tv, err={k: (tv[k] / v - 1 if v else None) for k, v in full.items()})
     return out
+
+
+def err_pct(err, key):
+    """Table error err[key] as '+x.x%', or 'n/a' when it has no value (full-optimization value 0)."""
+    e = (err or {}).get(key)
+    return 'n/a' if e is None else f"{e * 100:+.1f}%"
 
 
 # --------------------------------------------------------------------------
@@ -1158,6 +1165,7 @@ def _table_point(args):
     cfg, opt, li, tab, I_kA, t_top, T_max_C, w = args
     warnings.simplefilter('ignore')
     from . import optimize as O
+    cfg = O.case_cfg(cfg, opt)                       # YAML / property overrides (sensitivity runner): in this worker
     if w is not None:                                # loss weight in place of the electricity price
         opt = O.merge(opt, {'economics': {'elec_price': float(w)}})
     s = math.sqrt(I_kA / tab['I_ref_kA'])
@@ -1201,14 +1209,17 @@ def _table_key(cfg, opt, li, tab):
                heater=dict({k: cfg['heater'].get(k) for k in ('max_temperature', 'density')},
                            voltage=O.supply_voltage(cfg, o)),
                tank_graphite=cfg['tank'].get('costs', {}).get('column_graphite_per_kg'))
+    for k in ('yaml_overrides', 'properties'):     # sensitivity runner; only when given (older keys unchanged)
+        if o.get(k):
+            dep[k] = o[k]
     return hashlib.sha1(json.dumps(dep, sort_keys=True, default=str).encode()).hexdigest()[:12]
 
 
 def table_key(cfg, opt, lead_inputs=None, table=None):
     """Cache key of the lead table these inputs would build (hash of every input it depends on)."""
     from . import optimize as O
-    return _table_key(cfg, O.apply_scenario(O.merge(O.OPT_DEFAULTS, opt or {})),
-                      O.merge(LEAD_DEFAULTS, lead_inputs or {}), O.merge(TABLE_DEFAULTS, table or {}))
+    o = O.apply_scenario(O.merge(O.OPT_DEFAULTS, opt or {}))
+    return _table_key(O.case_cfg(cfg, o), o, O.merge(LEAD_DEFAULTS, lead_inputs or {}), O.merge(TABLE_DEFAULTS, table or {}))
 
 
 def build_lead_table(cfg, opt, lead_inputs=None, table=None, workers=None, cache_dir='opt_runs/_lead_tables',
@@ -1225,6 +1236,7 @@ def build_lead_table(cfg, opt, lead_inputs=None, table=None, workers=None, cache
     tab = O.merge(TABLE_DEFAULTS, table or {})
     li = O.merge(LEAD_DEFAULTS, lead_inputs or {})
     opt = O.apply_scenario(O.merge(O.OPT_DEFAULTS, opt or {}))
+    cfg = O.case_cfg(cfg, opt)                       # YAML / property overrides (sensitivity runner)
     key = _table_key(cfg, opt, li, tab)
     path = os.path.join(cache_dir, f"lead_table_{key}.json") if cache_dir else None
     if path and os.path.exists(path) and not force:
@@ -1312,6 +1324,40 @@ class LeadTable:
         out = {key: float(f(p)[0]) * I_kA for key, f in self._f.items()}
         out.update(I_kA=I_kA, clamped=bool(clamped), w=p[3] if self.has_w else None)
         return out
+
+    def d_hot(self, I, t_top, T_max_C, w=None):
+        """Hot-end (first zone) body diameter [m] of the optimal lead at current I [A], t_top, T_max_C (and w):
+        log-log in I, linear in the others, clamped to the grid; nan where the table has no lead. Sets the
+        hairpin heater's leg pitch (the leads hang straight above the legs)."""
+        from scipy.interpolate import RegularGridInterpolator
+        if getattr(self, '_fd', None) is None:
+            g = self.data['grid']
+            ws = [float(x) for x in g['w']] if self.has_w else [None]
+            idx = {(r['I_kA'], r['t_top'], r['T_max_C'], r.get('w') if self.has_w else None): r for r in self.data['rows']}
+            v = np.full([len(a) for a in self.axes[:3]] + [len(ws)], np.nan)
+            for i, I_ in enumerate(g['I_kA']):
+                for j, t in enumerate(g['t_top']):
+                    for k, T in enumerate(g['T_max_C']):
+                        for q, w_ in enumerate(ws):
+                            r = idx.get((I_, t, T, w_))
+                            if r and r.get('ok') and r.get('d'):
+                                v[i, j, k, q] = math.log(float(r['d'][0]))
+            ax = [np.log(self.axes[0]), self.axes[1], self.axes[2]]
+            if len(ax[0]) == 1:
+                v = np.concatenate([v, v]); ax[0] = np.array([ax[0][0], ax[0][0] + 1.0])
+            if self.has_w:
+                self._fd = RegularGridInterpolator(tuple(ax + [self.axes[3]]), v)
+            else:
+                self._fd = RegularGridInterpolator(tuple(ax), v[..., 0])
+            self._fd_ax = ax
+        ax = self._fd_ax
+        p = [float(np.clip(math.log(max(float(I), 1e-9) / 1e3), ax[0][0], ax[0][-1])),
+             float(np.clip(t_top, ax[1][0], ax[1][-1])), float(np.clip(T_max_C, ax[2][0], ax[2][-1]))]
+        if self.has_w:
+            if w is None:
+                raise ValueError("this lead table has a loss-weight axis: give w (the design's lead_w)")
+            p.append(float(np.clip(w, self.axes[3][0], self.axes[3][-1])))
+        return float(math.exp(float(self._fd(p)[0])))
 
     def summary(self):
         """Text table: lifetime $/kA and energy lost per cycle per kA on the grid."""

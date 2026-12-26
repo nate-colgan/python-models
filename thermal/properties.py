@@ -138,14 +138,50 @@ def graphite_emissivity(cfg=None):
     g, e = str(sel['gray']), str(sel['emitter'])
     if g not in GRAPHITE_GRAY_MODELS:
         raise ValueError(f"graphite_emissivity.gray must be one of {sorted(GRAPHITE_GRAY_MODELS)}, got {g!r}")
-    if e not in GRAPHITE_EMITTER_MODELS:
-        raise ValueError(f"graphite_emissivity.emitter must be one of {list(GRAPHITE_EMITTER_MODELS)}, got {e!r}")
+    if not _emitter_ok(e):
+        raise ValueError(f"graphite_emissivity.emitter must be one of {list(GRAPHITE_EMITTER_MODELS)}, "
+                         f"'gray_const:<eps>' or 'IG210_scaled:<edge_um>:<factor>', got {e!r}")
     return SimpleNamespace(gray=GRAPHITE_GRAY_MODELS[g], emitter=emitter_function(e), names=dict(gray=g, emitter=e))
 
 
+def _emitter_parse(name):
+    """('gray_const', eps) / ('IG210_scaled', edge_um, factor) for the parametric emitter options (sensitivity
+    study, 2026-12-25), else None."""
+    parts = str(name).split(':')
+    try:
+        if parts[0] == 'gray_const' and len(parts) == 2:
+            return ('gray_const', float(parts[1]))
+        if parts[0] == 'IG210_scaled' and len(parts) == 3:
+            return ('IG210_scaled', float(parts[1]), float(parts[2]))
+    except ValueError:
+        return None
+    return None
+
+
+def _emitter_ok(name):
+    return name in GRAPHITE_EMITTER_MODELS or _emitter_parse(name) is not None
+
+
 def emitter_function(name):
-    """Spectral emissivity f(wl_um, T) of a graphite emitter model, broadcast over T and wl."""
-    if name == 'IG210_spectral':
+    """Spectral emissivity f(wl_um, T) of a graphite emitter model, broadcast over T and wl. Besides
+    GRAPHITE_EMITTER_MODELS: 'gray_const:<eps>' = a flat gray emitter at eps; 'IG210_scaled:<edge_um>:<factor>' =
+    the IG-210 spectrum with every value at wavelengths beyond edge_um multiplied by factor (capped at 1)."""
+    par = _emitter_parse(name)
+    if par and par[0] == 'gray_const':
+        eps = par[1]
+
+        def f(wl_um, T):
+            sh = np.broadcast(np.asarray(T, float), np.asarray(wl_um, float)).shape
+            return np.broadcast_to(np.float64(eps), sh)
+    elif par and par[0] == 'IG210_scaled':
+        edge, fac = par[1], par[2]
+
+        def f(wl_um, T):
+            wl = np.asarray(wl_um, float)
+            e = eps_graphite_IG210(wl)
+            e = np.where(wl > edge, np.minimum(e * fac, 1.0), e)
+            return np.broadcast_to(e, np.broadcast(np.asarray(T, float), e).shape)
+    elif name == 'IG210_spectral':
         def f(wl_um, T):
             e = eps_graphite_IG210(np.asarray(wl_um, float))
             return np.broadcast_to(e, np.broadcast(np.asarray(T, float), e).shape)
@@ -367,10 +403,38 @@ def w_tcx(temp: float) -> float:
     else:
         return 152 - 0.01 * (temp - 1000)
 
+# Material property overrides (sensitivity runner, 2026-12-25): optimizer input opt['properties'], applied in
+# every process by optimize.case_cfg -> apply_overrides. Keys: storage_rho [kg/m3], storage_cp [J/kgK],
+# storage_k [W/mK] (the carbon block's constants) and thermax_k_mult (multiplier on thermax_tcx). Empty = the
+# code's own values.
+PROPERTY_OVERRIDE_KEYS = ('storage_rho', 'storage_cp', 'storage_k', 'thermax_k_mult')
+_OVR = {}
+
+
+def apply_overrides(d=None):
+    """Set the material property overrides of this process to d (a dict of PROPERTY_OVERRIDE_KEYS); None or {}
+    resets them to the code defaults."""
+    bad = set(d or {}) - set(PROPERTY_OVERRIDE_KEYS)
+    if bad:
+        raise ValueError(f"properties overrides: unknown keys {sorted(bad)} (allowed: {list(PROPERTY_OVERRIDE_KEYS)})")
+    _OVR.clear()
+    _OVR.update({k: float(v) for k, v in (d or {}).items() if v is not None})
+
+
+def overrides():
+    """The material property overrides in force (a copy)."""
+    return dict(_OVR)
+
+
+def thermax_k_mult():
+    """Multiplier on the Thermax conductivity (1 unless overridden)."""
+    return _OVR.get('thermax_k_mult', 1.0)
+
+
 def storage_rho(temp):
     #storage graphite density
     #return 1743
-    return 1450
+    return _OVR.get('storage_rho', 1450)
 
 def storage_cp(temp):
     #storage graphite specific heat
@@ -380,7 +444,7 @@ def storage_cp(temp):
     temp_C = np.append(temp_C, 2400)
     cp_arr = np.append(cp_arr, 2.13)
     temp_C_interp = np.minimum(temp - 273.15, 2400)   # array-safe clamp
-    return 2000
+    return _OVR.get('storage_cp', 2000)
     #return np.interp(temp_C_interp, temp_C, cp_arr) * 1000
 
 # Heater graphite electrical resistivity vs temperature, Mersen 2020 data (Nate, 2026-11-24):
@@ -421,7 +485,7 @@ def storage_tcx(temp):
     temp_C = np.append(temp_C, 2400)
     conductivity = np.append(conductivity, conductivity[-1] + (conductivity[-1] - conductivity[-2]) / (temp_C[-2] - temp_C[-3]) * (temp_C[-1] - temp_C[-2]))
     temp_C_interp = np.minimum(temp - 273.15, 2400)   # array-safe clamp
-    return 20
+    return _OVR.get('storage_k', 20)
     #return np.interp(temp_C_interp, temp_C, conductivity)
 
 def _vprop_any(fn, T):
@@ -501,12 +565,12 @@ THERMAX_B = 0.0011
 
 def thermax_tcx(temp):
     """Thermax thermal conductivity [W/m-K], temp in K."""
-    return THERMAX_K0 * np.exp(THERMAX_B * (np.asarray(temp, float) - 273.15))
+    return thermax_k_mult() * THERMAX_K0 * np.exp(THERMAX_B * (np.asarray(temp, float) - 273.15))
 
 
 def thermax_tcx_integral(T_lo, T_hi):
     """Exact Kirchhoff integral of thermax_tcx from T_lo to T_hi [W/m], temps in K."""
-    return THERMAX_K0 / THERMAX_B * (np.exp(THERMAX_B * (np.asarray(T_hi, float) - 273.15))
+    return thermax_k_mult() * THERMAX_K0 / THERMAX_B * (np.exp(THERMAX_B * (np.asarray(T_hi, float) - 273.15))
                                      - np.exp(THERMAX_B * (np.asarray(T_lo, float) - 273.15)))
 
 

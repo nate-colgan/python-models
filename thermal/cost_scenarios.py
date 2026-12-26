@@ -8,7 +8,8 @@ definition (P_rated, duration, cycle) and all other physics stay the model's own
 cell model is part of the scenario (cells.case / cells.efficiency, thermal/cells.py): Pilot uses the
 model's quadratic fit in the emitter temperature, FOAK and NOAK the 2-junction tandem on the cell contractor's
 model (2J_SS, Sylvia Spruytte Dec 2026; Nate 2026-12-07: the same cell model as the contractor doing the cell
-work, ~2-3 points below 2J_opt), designed for the design's emitter temperature at its target flux. Before
+work, ~2-3 points below 2J_opt), designed for the design's emitter temperature at its target flux; NOAK her v4
+(bear) version, 2J_SS_bear, with 40 C coolant (powerstick.cooling_temp_C; Nate 2026-12-24). Before
 2026-12-07: FOAK 2J_opt, NOAK 3J_opt; before 2026-12-04 NOAK was a flat 55%. The heater supply voltage is too (heater.voltage: Pilot 60, FOAK 80,
 NOAK 100 V; Nate 2026-12-01).
 
@@ -19,7 +20,7 @@ sets is listed below; anything it does not set keeps the inputs-cell value (line
 bare cleaning, elec_price, cycles, lifetime, the other tank rates, ...).
 
 Each entry has the same nesting as the optimizer inputs (see thermal.optimize.OPT_DEFAULTS):
-economics, costs, parasitics, cells, heater and tank_costs (central values
+economics, costs, parasitics, cells, powerstick, heater and tank_costs (central values
 of the YAML tank.costs rates, applied to every design by optimize.design_cfg).
 """
 
@@ -69,7 +70,9 @@ SCENARIOS = {
             'heater_fixed': 4500.0,
         },
         'parasitics': {'heat_rejection_kWe_per_kWth': 1 / 50},   # Nate 2026-12-10 (was 1/20)
-        'cells': {'efficiency': None, 'case': '2J_SS'},    # 2J tandem on Sylvia Spruytte's model (cells.py; was 3J_opt)
+        # 2J tandem on Sylvia Spruytte's v4 (bear) model (cells.py; Nate 2026-12-24, was 2J_SS = bull, before that 3J_opt)
+        'cells': {'efficiency': None, 'case': '2J_SS_bear'},
+        'powerstick': {'cooling_temp_C': 40.0},   # C coolant (Nate 2026-12-24)
         'heater': {'voltage': 100.0},      # V DC heater supply (Nate 2026-12-01)
         'tank_costs': {'storage_graphite_per_kg': 0.50, 'steel_per_t': 5030.0, 'deck_per_t': 5030.0,
                        'structural_steel_per_kg': 5.03},
@@ -83,7 +86,7 @@ NOTES = {
     'foak': "FOAK (2028 Phase 1): heater supply 80 V; heat rejection 1/50 kWe per kWth; 2-junction tandem cells on the contractor's model (2J_SS, Sylvia "
             "Spruytte Dec 2026, designed for the emitter temperature at the target flux). Storage carbon block at $0.75/kg is baked anode-type carbon: a different "
             "material (density, conductivity, purity), priced here only.",
-    'noak': "NOAK (2034 Phase 3): heater supply 100 V; heat rejection 1/50 kWe per kWth; 2-junction tandem cells on the contractor's model (2J_SS, Sylvia "
-            "Spruytte Dec 2026, designed for the emitter temperature at the target flux). Storage carbon block at $0.50/kg is baked anode-type carbon: a different "
+    'noak': "NOAK (2034 Phase 3): heater supply 100 V; heat rejection 1/50 kWe per kWth; 2-junction tandem cells on the contractor's v4 model (2J_SS_bear, Sylvia "
+            "Spruytte Dec 2026, designed for the emitter temperature at the target flux); coolant 40 C. Storage carbon block at $0.50/kg is baked anode-type carbon: a different "
             "material (density, conductivity, purity), priced here only.",
 }

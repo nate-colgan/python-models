@@ -18,6 +18,7 @@ import sys
 
 import numpy as np
 from .heater import describe as _heater_describe
+from .cycle import hcav_text as _cycle_hcav
 
 INCH = 0.0254
 C2K = 273.15
@@ -116,8 +117,11 @@ DESC = {
                                  'None = the cells.case model'),
     'cells.case': ('-', 1, 'TPV cell model: None = quadratic fit in the emitter (liner) temperature with the flux '
                            'derate; 2J_opt / 3J_opt = bandgap-optimized 2- / 3-junction cells for the design emitter '
-                           "temperature; 2J_SS = 2-junction tandem on the cell contractor's model (lookup table) "
-                           '(scenarios: Pilot fit, FOAK and NOAK 2J_SS)'),
+                           "temperature; 2J_SS (= 2J_SS_bull) = 2-junction tandem on the cell contractor's model "
+                           "(lookup table), 2J_SS_bear = her v4 model (scenarios: Pilot fit, FOAK 2J_SS, NOAK "
+                           '2J_SS_bear)'),
+    'powerstick.cooling_temp_C': ('C', 1, 'powerstick coolant temperature; None = the YAML powerstick.cooling_temp '
+                                          '(scenarios: NOAK 40 C); not in the cell efficiency'),
     'cells.design_T_C': ('C', 1, '2J_opt / 3J_opt / 2J_SS design emitter temperature; None = the liner inner face at '
                                  "the design's target flux"),
     'cells.dEg': ('eV', 1, '2J_SS bottom-gap offset below the efficiency optimum (more power per cm2), -0.40..0'),
@@ -602,7 +606,9 @@ def _design(doc, b):
         ('Hot zone diameter', f"{b['D_hot']:.1f} m"),
         ('Tank', f"{b['D_tank']:.1f} m dia x {b['H_tank']:.1f} m tall"),
         ('Insulation side / top / bottom stack', f"{d['t_side']:.2f} m / {d['t_top']:.2f} m / "
-                                                 f"{d.get('L_bot', float('nan')):.2f} m"),
+                                                 f"{d.get('L_bot', float('nan')):.2f} m"
+                                                 + (f" + {b['columns']['rgf_t'] * 1e3:.0f} mm RGF sheet under the block"
+                                                    if (b.get('columns') or {}).get('rgf_t') else '')),
         ('Floor (design-day air)', f"max {b.get('T_floor_max_C', float('nan')):.0f} C, column hot spot "
                                    f"{b.get('T_floor_col_C', float('nan')):.0f} C at {b.get('v_air', float('nan')):.1f} m/s; "
                                    f"foundation {b.get('foundation_kPa', float('nan')):.0f} kPa"),
@@ -674,6 +680,205 @@ def _design(doc, b):
         doc.bullets(b['tank_warnings'])
 
 
+def plot_columns(rec):
+    """Support-column diagram from a tank.column_record: (a) side view of one column (graphite, flare, oxide
+    post, bearing plate) in the bottom insulation under the storage block, (b) its 1-D temperature at the
+    design point, (c) plan view of the columns under the storage bricks (two per brick) or on the square grid."""
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle, Circle
+    from . import tank as tk
+    col, cd = rec['cfg'], tk.column_design_from(rec)
+    t_r = float(rec.get('rgf_t') or 0.0)                   # base RGF sheet (records from 2026-12-26)
+    pr = tk.column_profile_rgf(cd, col, t_r)
+    L_bot, t = rec['L_bot'], col['thickness']
+    GR, OX, THX, ST, BLK, TC = '#6e6e6e', '#b87d5b', '#f1ead8', '#4a5a6a', '#3a3a3a', '#c0392b'
+    RGF = '#8c6d9e'
+    fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=(7.2, 3.9), gridspec_kw=dict(width_ratios=[1.25, 0.8, 1.35]))
+    # (a) side view, widths in mm (not to the height scale)
+    plate = math.sqrt(cd.A_plate) if cd.A_plate else 0.0
+    half = 0.5e3 * max(np.max(pr['wg']), np.max(pr['wo']), plate) * 1.25
+    a1.add_patch(Rectangle((-half, 0), 2 * half, L_bot, color=THX, zorder=0))
+    if t_r > 0:
+        a1.add_patch(Rectangle((-half, L_bot), 2 * half, t_r, facecolor=RGF, edgecolor='none', zorder=1))
+        a1.text(half * 0.97, L_bot + 0.5 * t_r, f"base RGF {t_r * 1e3:.0f} mm", fontsize=6, color='w', ha='right',
+                va='center', zorder=4)
+    a1.add_patch(Rectangle((-half, L_bot + t_r), 2 * half, 0.18, facecolor=BLK, edgecolor='none', zorder=1))
+    a1.text(0, L_bot + t_r + 0.09, f"storage block, {cd.T_design:.0f} C", color='w', ha='center', va='center',
+            fontsize=7)
+    a1.fill_betweenx(pr['yg'], -pr['wg'] * 500, pr['wg'] * 500, color=GR, zorder=2, lw=0)
+    a1.fill_betweenx(pr['yo'], -pr['wo'] * 500, pr['wo'] * 500, color=OX, zorder=2, lw=0)
+    if plate:
+        a1.add_patch(Rectangle((-plate * 500, -0.04), plate * 1e3, 0.04, color=ST, zorder=3))
+    a1.add_patch(Rectangle((-half, -0.14), 2 * half, 0.10, facecolor='#d9d9d9', hatch='////', edgecolor='#9a9a9a',
+                           lw=0, zorder=1))
+    a1.axhline(cd.L_ox, color='#B5520A', lw=0.7, ls='--', zorder=3)
+    lab = lambda A: tk.section_label(A, col)
+    kw = dict(fontsize=6.5, zorder=4, ha='left')
+    x_t = 0.5e3 * np.max(pr['wg']) + 0.04 * half
+    a1.text(x_t, L_bot - 0.12, f"top {lab(cd.A_top)}" + (f", {pr['T_top']:.0f} C" if t_r > 0 else ''), **kw)
+    y_n = cd.L_ox + cd.L_flare
+    a1.text(0.5e3 * tk.section_width(cd.A_neck, col) + 0.04 * half, y_n + 0.05,
+            f"neck {lab(cd.A_neck)}\n({cd.neck_rule})", **kw)
+    a1.text(0.5e3 * tk.section_width(cd.A_ox, col) + 0.04 * half, 0.5 * cd.L_ox,
+            f"oxide post\n{lab(cd.A_ox)}", **kw)
+    a1.text(-half * 0.97, cd.L_ox + 0.03, f"joint {pr['Tj']:.0f} C", fontsize=6.5, color='#B5520A', zorder=4)
+    a1.text(-half * 0.97, cd.L_ox + 0.12, 'Thermax', fontsize=7, color='#8a7a50', zorder=4)
+    if plate:
+        a1.text(0, -0.09, f"bearing plate {plate * 1e3:.0f} mm sq., floor", fontsize=6.5, ha='center', va='center',
+                zorder=4)
+    a1.set_xlim(-half, half)
+    a1.set_ylim(-0.14, L_bot + t_r + 0.18)
+    a1.set_xlabel('width or diameter [mm]' if col.get('round_below_thickness', True) else 'width [mm]', fontsize=8)
+    a1.set_ylabel('height above the floor plate [m]', fontsize=8)
+    a1.set_title('(a) one column (widths stretched)', fontsize=8)
+    # (b) temperature
+    a2.plot(np.concatenate([pr['To'], pr['Tg']] + ([[pr['T_block']]] if t_r > 0 else [])),
+            np.concatenate([pr['yo'], pr['yg']] + ([[L_bot + t_r]] if t_r > 0 else [])), color=TC, lw=1.6)
+    a2.axhline(cd.L_ox, color='#B5520A', lw=0.7, ls='--')
+    if t_r > 0:
+        a2.axhspan(L_bot, L_bot + t_r, color=RGF, alpha=0.35, lw=0)
+    a2.set_ylim(a1.get_ylim())
+    a2.set_xlabel('temperature [C]', fontsize=8)
+    a2.set_title('(b) 1-D temperature, peak', fontsize=8)
+    a2.grid(alpha=0.3)
+    a2.tick_params(labelleft=False)
+    # (c) plan view
+    Lb, Wb = col.get('block_length'), col.get('block_width')
+
+    def draw_col(x, y):
+        if tk._round(col, cd.A_top):
+            a3.add_patch(Circle((x, y), 0.5 * tk.section_width(cd.A_top, col), color=GR, zorder=3))
+        else:
+            w = tk.section_width(cd.A_top, col)
+            a3.add_patch(Rectangle((x - w / 2, y - t / 2), w, t, color=GR, zorder=3))
+
+    if cd.area_rule == 'block' and Lb and Wb:
+        nx, ny = 3, 3
+        for i in range(-1, nx + 1):                            # extra bricks fill the offset rows' ends
+            for j in range(ny):
+                x0 = i * Lb + (0.5 * Lb if j % 2 else 0.0)        # running bond
+                a3.add_patch(Rectangle((x0, j * Wb), Lb, Wb, facecolor='#e6e6e6', edgecolor=BLK, lw=0.8, zorder=1))
+                a3.plot([x0 + Lb / 2] * 2, [j * Wb, (j + 1) * Wb], color='#9a9a9a', lw=0.6, ls=':', zorder=2)
+                for f in (0.25, 0.75):
+                    draw_col(x0 + f * Lb, (j + 0.5) * Wb)
+        a3.set_xlim(0, nx * Lb)
+        a3.set_ylim(0, ny * Wb)
+        a3.set_title(f"(c) plan: {Lb:.2f} x {Wb:.2f} m bricks, 2 columns each", fontsize=8)
+    else:
+        p, n = cd.pitch, 3
+        for i in range(n):
+            for j in range(n):
+                a3.add_patch(Rectangle((i * p, j * p), p, p, facecolor='#e6e6e6', edgecolor='#9a9a9a', lw=0.6,
+                                       ls=':', zorder=1))
+                draw_col((i + 0.5) * p, (j + 0.5) * p)
+        a3.set_xlim(0, n * p)
+        a3.set_ylim(0, n * p)
+        a3.set_title(f"(c) plan: {p:.2f} m square grid", fontsize=8)
+    a3.set_aspect('equal')
+    a3.set_xlabel('[m]', fontsize=8)
+    for a in (a1, a2, a3):
+        a.tick_params(labelsize=7)
+    fig.tight_layout()
+    return fig
+
+
+def _columns(doc, b, cy, out_dir, opt):
+    """Support columns of the optimum: what sets their spacing and section, results, diagram."""
+    from . import tank as tk
+    rec, src = b.get('columns'), ''
+    if rec is None and cy is not None and getattr(cy, 'tank', None) is not None:
+        rec, src = tk.column_record(cy.tank), 'full-cycle re-run'
+    if rec is None:
+        doc.para("The column design is not in this run's log (runs before 2026-12-23) and there is no full-cycle "
+                 "re-run to take it from. Re-run the full-cycle cell, or re-evaluate the design, to get this section.",
+                 color=WARN)
+        return
+    col, cd = rec['cfg'], tk.column_design_from(rec)
+    lab = lambda A: tk.section_label(A, col)
+    Lb, Wb = col.get('block_length'), col.get('block_width')
+    A_cap = float(tk.sigma_allow(cd.T_design, col)) * col['w_max'] * col['thickness'] / rec['p_bear']
+    sa = lambda T: float(tk.sigma_allow(T, col)) / 1e6
+    if src:
+        doc.para(f"From the {src} of the optimum (this run's log predates the column record).", size=9, color=DIM)
+    doc.para("The storage block sits on graphite columns that stand in the bottom insulation (Thermax). Each column "
+             "carries the weight of the block above its share of the floor area. Near the hot face the graphite is "
+             "weak in creep, so the section there must be large; lower down it is cooler and stronger, so the section "
+             "narrows. At the graphite / oxide joint (T1) a dense alumina post takes over and carries the load to a "
+             "steel bearing plate on the cooled floor. Column heat is a direct leak from the block to the floor, so "
+             "each column is made only as large as its load needs."
+             + (f" A {rec['rgf_t'] * 1e3:.0f} mm sheet of rigid graphite felt (RGF) lies under the whole storage zone, "
+                "between the block and the column tops and the Thermax. Heat has to cross it before it reaches a column "
+                "(through the sheet over the column head, widened by 45 deg spreading) or the Thermax, so the column "
+                "tops run cooler than the block. The columns are still sized at the block temperature (conservative)."
+                if rec.get('rgf_t') else ''))
+    doc.bullets([
+        "Area per column: the smaller of (1) half a storage brick's footprint, because each brick has to rest on "
+        "two columns of its own, and (2) the area a column at the maximum width w_max can carry at the hot face "
+        "(creep allowable x w_max x thickness / bearing pressure).",
+        "Section at every height: the load over the creep allowable at the local temperature, but never below the "
+        "smallest section allowed. That minimum is set by buckling of the neck (Euler, the neck section over the "
+        "full bottom height, with a safety factor) or by w_min if one is given.",
+        "Sections narrower than the column thickness are round; wider ones are rectangles of that thickness.",
+        "Below the neck the graphite flares out at the flare angle to the oxide post's section at the joint.",
+    ])
+    soft = 1 + opt['economics']['soft_cost_frac']
+    cost = {k: v * soft for k, v in (rec.get('costs') or {}).items()}
+    kv = [
+        ('Columns', f"{cd.N_col:,.0f} at {cd.pitch:.2f} m pitch, {cd.pitch ** 2:.2f} m2 each, set by "
+                    f"{tk._AREA_RULE.get(cd.area_rule, cd.area_rule)}"),
+        ('Storage brick', (f"{Lb:.2f} x {Wb:.2f} m: half is {0.5 * Lb * Wb:.2f} m2" if Lb and Wb else
+                           'not set (columns.block_length / block_width)')
+         + f"; w_max capacity area {A_cap:.2f} m2 ({col['w_max'] * 1e3:.0f} x {col['thickness'] * 1e3:.0f} mm "
+           f"at {sa(cd.T_design):.2f} MPa)"),
+        ('Load per column', f"{cd.F / 1e3:,.1f} kN ({rec['p_bear'] / 1e3:.0f} kPa bearing pressure)"),
+        ('Graphite top (hot face)', f"{lab(cd.A_top)} at {cd.T_design:.0f} C: {cd.F / cd.A_top / 1e6:.2f} MPa "
+                                    f"(allowable {sa(cd.T_design):.2f} MPa)"
+                                    + (f"; under the RGF sheet it runs at {rec['T_col_top_C']:.0f} C at the peak "
+                                       f"(allowable there {sa(rec['T_col_top_C']):.2f} MPa)" if rec.get('rgf_t') else '')),
+        ('Graphite neck', f"{lab(cd.A_neck)} at {cd.T_neck:.0f} C, set by {cd.neck_rule}: "
+                          f"{cd.F / cd.A_neck / 1e6:.2f} MPa (allowable {sa(cd.T_neck):.2f} MPa)"),
+        ('Flare', (f"{col.get('flare_angle'):g} deg, {cd.L_flare * 1e3:.0f} mm long, to {lab(cd.A_joint)} at the joint"
+                   if cd.L_flare > 0 else 'none')),
+        ('Graphite length / joint', f"{cd.L_g:.2f} m; joint {rec['T_joint_C']:.0f} C (T1 {col['T1']:.0f} C)"),
+        ('Oxide post', f"{lab(cd.A_ox)} {cd.oxide.replace('_', ' ')}, {cd.L_ox:.2f} m, "
+                       f"{col['sigma_ox'] / 1e6:.0f} MPa"),
+        ('Neck buckling', f"Euler load {cd.P_cr / 1e3:,.1f} kN = {cd.P_cr / cd.F:.1f} x the load (required "
+                          f"{col.get('buckling_sf', 3.0):g}; E {col.get('E_graphite', 10e9) / 1e9:g} GPa, K "
+                          f"{col.get('buckling_K', 1.0):g} over {rec['L_bot']:.2f} m)"),
+        ('Bearing plate', f"{cd.A_plate:.2f} m2 ({math.sqrt(cd.A_plate) * 1e3:.0f} mm square); floor under a column "
+                          f"{rec['T_floor_col_C']:.0f} C, floor max {rec['T_floor_max_C']:.0f} C"),
+        ('Heat through the columns', f"{rec['Q_col_cycle_kW']:,.0f} kW cycle average ({rec['Q_col_peak_kW']:,.0f} kW "
+                                     f"at T_max), vs {rec['Q_thx_cycle_kW']:,.0f} kW through the Thermax around them; "
+                                     f"{rec['Q_col_cycle_kW'] / rec['Q_total_cycle_kW'] * 100:.0f}% of the insulation "
+                                     f"loss"),
+        ('Material', f"column graphite {rec['column_graphite_t']:,.0f} t, oxide {rec['oxide_t']:,.0f} t"),
+    ]
+    if rec.get('rgf_t'):
+        s_a = rec.get('rgf_sigma_allow_MPa')
+        kv.insert(3, ('Base RGF sheet',
+                      f"{rec['rgf_t'] * 1e3:.1f} mm under the whole storage zone ({rec['rgf_t'] * rec['A_hot']:,.0f} m3); "
+                      f"at the peak the column tops run at {rec['T_col_top_C']:.0f} C and the Thermax top at "
+                      f"{rec['T_thx_top_C']:.0f} C (block {cd.T_design:.0f} C). Column heads bear "
+                      f"{rec['rgf_bearing_MPa']:.2f} MPa on the sheet"
+                      + (f" vs its allowable {s_a:.2f} MPa (placeholder){': TOO HIGH, the heads need a bearing cap or a stronger sheet (not modeled)' if rec['rgf_bearing_MPa'] > s_a else ''}"
+                         if s_a else '')))
+    if cost:
+        kv.append(('Cost (installed, incl. soft costs)',
+                   ', '.join(f"{k} {_M(v)}" for k, v in cost.items()) + f" = {_M(sum(cost.values()))}"))
+    doc.kv(kv, w0=2.0)
+    doc.figure(_png(plot_columns(rec), out_dir, 'support_columns'),
+               "Support columns of the optimum. (a) One column in the bottom insulation: graphite (gray) from the "
+               "storage block (the base RGF sheet between them, purple, where there is one) down to the neck and "
+               "flare, the joint (dashed), the oxide post (brown) and the steel "
+               "bearing plate on the floor; widths are stretched against the height. Where a rectangular section turns round "
+               "(area below the thickness squared) the outline steps out: the width of the rectangle and the diameter "
+               "of the circle of the same area. (b) Its 1-D temperature at the "
+               "peak block temperature (design-day air). (c) Plan view at the hot face: the columns' top sections "
+               "under the storage bricks (two per brick, each under half of it; bricks drawn in running bond, the "
+               "real laying pattern is not modeled), or on the square grid when the w_max capacity sets the "
+               "spacing.", 'Support columns')
+
+
 def _interval(yr):
     """'interval 15.1 yr', or 'no deposit' for an infinite interval (also 'inf' / 'Infinity' text from JSON)."""
     try:
@@ -735,7 +940,7 @@ def _cycle(doc, cy):
         ('Block', f"{cy.T_min_C:.0f} - {cy.T_max_C:.0f} C, stick cavity {math.pi * cy.m.r_in / 2 * 1e3:.0f} mm square, "
                   f"cell outer radius {cy.m.r_out:.3f} m x "
                   f"{cy.m.H_block:.2f} m (volume factor {float(s.get('volume_factor', 1) or 1):.3f})"),
-        ('Heater', f"{cy.hm.heater.max_power / 1e3:,.0f} kW, cavity {math.pi * cy.hm.r_in / 2 * 1e3:.0f} mm square, "
+        ('Heater', f"{cy.hm.heater.max_power / 1e3:,.0f} kW, cavity {_cycle_hcav(cy.hm.element, cy.hm.r_in)}, "
                    f"element {_heater_describe(cy.hm.element)}"),
         ('Sticks / heaters', f"{cy.N} / {getattr(cy, 'N_h', cy.N)} ({getattr(cy, 'layout', 'checkerboard')} layout)"),
     ] + ([('Heater leads', f"{cy.lead['n']} leads at {cy.lead['I'] / 1e3:.2f} kA (lead table, heater power as run): "
@@ -810,7 +1015,9 @@ def _heaters(doc, b, ctx, out_dir):
     N = b.get('N_h', b['N_ps'])                     # heaters
     eco = opt['economics']
     ld = b.get('leads')
-    doc.para("Every heater sits in its own square cavity; every stick is fully surrounded by heaters (layout pattern "
+    doc.para("Every heater sits in its own " + ("rectangular cavity (hairpin heater: two legs side by side)"
+                                               if el.get('type') == 'hairpin' else "square cavity")
+             + "; every stick is fully surrounded by heaters (layout pattern "
              f"{b.get('layout', 'checkerboard')}: {b['N_ps']} sticks, {N} heaters). The optimizer sizes each design's heater for the "
              f"target charge time (charge_hr {opt['charge_hr']:g} h): the smallest power that charges the block in "
              "that time with the cavity at its minimum clearance; the cavity grows only if the power cap is not "
@@ -825,15 +1032,36 @@ def _heaters(doc, b, ctx, out_dir):
         ('Cavity', f"{_hcav(b)} (perimeter-equivalent radius / element radius {b['heater_area_ratio']:.2f})"
                    + (f"; minimum heater-wall gap {hs['min_gap'] * 1e3:.0f} mm" if hs.get('min_gap') else '')
                    + (f" (the larger of the mechanical {opt['geometry'].get('heater_gap_mech') or 0.0:g} m and the arc "
-                      f"clearance {el.get('V', 0):g} V / {opt['geometry'].get('heater_arc_V_per_in', 7.5):g} V/in)"
+                      f"clearance {(0.5 if el.get('type') == 'hairpin' else 1.0) * el.get('V', 0):g} V / "
+                      f"{opt['geometry'].get('heater_arc_V_per_in', 7.5):g} V/in"
+                      + ("; supply center-tapped to the grounded block, so a leg is at most V / 2 from the wall"
+                         if el.get('type') == 'hairpin' else '') + ")"
                       if hs.get('min_gap') and opt['geometry'].get('heater_min_gap') is None else '')),
     ]
     if el:
         rows.append(('Element', _heater_describe(el)))
-        if el.get('type') == 'tube':
+        if el.get('type') in ('tube', 'hairpin'):
             rows.append(('Electrical', f"{el['V']:g} V DC at full power, {el['I'] / 1e3:,.2f} kA, "
                                        f"{el['R'] * 1e3:.3f} mOhm (graphite resistivity {el['rho_e'] * 1e6:.1f} "
-                                       f"uOhm m, the highest over the operating range), {el.get('legs', 1)} leg(s)"))
+                                       f"uOhm m, the highest over the operating range), {int(el.get('legs', 1))} leg(s)"))
+        if el.get('type') == 'hairpin':
+            rows += [
+                ('Hairpin legs', f"2 tubes OD {el['D'] * 1e3:.0f} mm x {el['t'] * 1e3:.1f} mm wall, {el['pitch'] * 1e3:.0f} mm "
+                                 f"pitch = the wider of leg OD and lead hot end ({el.get('D_lead', 0) * 1e3:.0f} mm) + "
+                                 f"{el['leg_clearance'] * 1e3:.0f} mm leg-leg clearance (the legs are the full "
+                                 f"{el['V']:g} V apart at the top); they see {100 * el['F_ll']:.1f} % of each other"),
+                ('CFC bus bar (bottom)', f"{el['bus_side'] * 1e3:.0f} mm square x {el['bus_L'] * 1e3:.0f} mm, "
+                                         f"{el['m_bus']:.2f} kg, {el['R_bus'] * 1e3:.2f} mOhm ({el['P_bus'] / 1e3:.1f} kW), "
+                                         f"sized to run no hotter than the legs; "
+                                         f"${(b.get('heater_cost_parts') or {}).get('cfc_bus', np.nan):,.0f} at "
+                                         f"${(b.get('heater_cost_parts') or {}).get('cfc_bus', np.nan) / max(el['m_bus'], 1e-12):,.0f}"
+                                         f"/kg CFC. Note: CFC is rated to about 2200 C in inert gas, but the bus "
+                                         f"bar runs at the leg temperature (up to the heater peak): it needs a grade "
+                                         f"graphitized above the service temperature"),
+            ]
+            if b.get('heater_cavity_b') and el.get('D_lead', 0) > b['heater_cavity_b']:
+                rows.append(('Lead vs cavity', f"the lead hot end ({el['D_lead'] * 1e3:.0f} mm) is wider than the cavity "
+                                               f"({b['heater_cavity_b'] * 1e3:.0f} mm): its end overhangs the block top"))
     rows += [
         ('Element graphite', f"{b.get('m_heater_kg', np.nan):,.0f} kg per heater over "
                              + ("the block height only (the leads carry the current through the roof insulation)"
@@ -886,7 +1114,8 @@ def _heaters(doc, b, ctx, out_dir):
                        f"{(lt.data.get('scenario') if lt else None) or 'none'}, "
                        + (f"loss weights {', '.join(f'{w:g}' for w in lt.data['grid']['w'])} $/MWh; this design "
                           f"{b['design'].get('lead_w', float('nan')):.0f} $/MWh)" if lt and getattr(lt, 'has_w', False) else
-                          f"{lt.data.get('elec_price') if lt else eco['elec_price']:g} $/MWh)")),
+                          f"{lt.data.get('elec_price') if lt else eco['elec_price']:g} $/MWh)")
+                       + (f"; lead table reused from {ctx['lead_table_source']}" if ctx.get('lead_table_source') else '')),
         ('Leads', f"{n_ph} per heater, {n_ph * N} in the plant; {ld['I_kA']:.2f} kA each"
                   + (" (table clamped: design outside its grid)" if ld.get('clamped') else '')),
         ('Per lead, lifetime', f"${ld['total']:,.0f} = capex ${ld['capex']:,.0f} + energy ${ld['energy_cost']:,.0f} "
@@ -976,13 +1205,14 @@ def _heaters(doc, b, ctx, out_dir):
              f"{lo['E_cycle_pct']:.2f}% of the heater's charge energy; per lead lifetime ${r['total']:,.0f} = capex "
              f"${r['capex']:,.0f} + energy ${r['energy_cost']:,.0f}.", size=9)
     if det.get('err'):
+        from .heater_leads import err_pct
         tv, e = det['table'], det['err']
         doc.table(['per lead', 'lead table (optimizer)', 'full optimization', 'table error'], [
-            ['lifetime cost', f"${tv['total']:,.0f}", f"${r['total']:,.0f}", f"{e['total'] * 100:+.1f}%"],
-            ['capex', f"${tv['capex']:,.0f}", f"${r['capex']:,.0f}", f"{e['capex'] * 100:+.1f}%"],
-            ['energy cost', f"${tv['energy_cost']:,.0f}", f"${r['energy_cost']:,.0f}", f"{e['energy_cost'] * 100:+.1f}%"],
+            ['lifetime cost', f"${tv['total']:,.0f}", f"${r['total']:,.0f}", err_pct(e, 'total')],
+            ['capex', f"${tv['capex']:,.0f}", f"${r['capex']:,.0f}", err_pct(e, 'capex')],
+            ['energy cost', f"${tv['energy_cost']:,.0f}", f"${r['energy_cost']:,.0f}", err_pct(e, 'energy_cost')],
             ['energy lost per cycle', f"{tv['E_cycle_kWh']:,.0f} kWh", f"{lo['E_cycle_kWh']:,.0f} kWh",
-             f"{e['E_cycle_kWh'] * 100:+.1f}%"],
+             err_pct(e, 'E_cycle_kWh')],
         ], widths=[1.8, 1.7, 1.7, 1.2])
     tried = det.get('tried') or {}
     if len(tried) > 1:
@@ -1069,7 +1299,9 @@ def _voltage_study(doc, vs, opt):
         ('heater peak temperature', lambda r, c: f"{r['heater']['T_heater_max'] - C2K:.0f} C"),
         ('min heater-wall gap / cavity', lambda r, c: f"{r['heater']['min_gap'] * 1e3:.0f} mm / " + _hcav(r)),
         ('min block wall between cavities', lambda r, c: f"{r['min_wall'] * 1e3:.0f} mm"),
-        ('element tube OD x wall', lambda r, c: f"{el(r)['D'] * 1e3:.0f} x {el(r)['t'] * 1e3:.1f} mm"),
+        ('element OD x wall', lambda r, c: (f"2 legs {el(r)['D'] * 1e3:.0f} x {el(r)['t'] * 1e3:.1f} mm at "
+                                            f"{el(r)['pitch'] * 1e3:.0f} mm pitch" if el(r).get('type') == 'hairpin'
+                                            else f"{el(r)['D'] * 1e3:.0f} x {el(r)['t'] * 1e3:.1f} mm")),
         ('element R / current', lambda r, c: f"{el(r)['R'] * 1e3:.1f} mOhm / {el(r)['I'] / 1e3:.2f} kA"),
         ('element graphite / heater cost', lambda r, c: f"{r['m_heater_kg']:.0f} kg / ${r['heater_cost_each']:,.0f}"),
         ('grid interconnect', lambda r, c: f"{r['interconnect_kW'] / 1e3:.2f} MW"),
@@ -1186,7 +1418,11 @@ def apply_scenario_safe(opt):
 
 
 def _hcav(r):
-    """Heater cavity of a design record: '<side> mm square' (round cavities in runs before 2026-12-01: '<D> mm dia')."""
+    """Heater cavity of a design record: '<side> mm square', '<a> x <b> mm' (hairpin heater, rectangular cavity)
+    (round cavities in runs before 2026-12-01: '<D> mm dia')."""
+    a, b = r.get('heater_cavity_a'), r.get('heater_cavity_b')
+    if a and b and abs(a - b) > 1e-6:
+        return f"{a * 1e3:.0f} x {b * 1e3:.0f} mm (hairpin, {r.get('heater_cavity_gap', float('nan')) * 1e3:.0f} mm to the wall)"
     if r.get('heater_cavity_side'):
         return f"{r['heater_cavity_side'] * 1e3:.0f} mm square"
     return f"{r['heater_cavity_D'] * 1e3:.0f} mm dia (round: run before the square heater cavities)"
@@ -1198,10 +1434,15 @@ def _plan2d(doc, p2, out_dir, opt):
     i = p2['info']
     cap = float((opt.get('geometry') or {}).get('T_cap_C', 2500.0))
     doc.para(f"The 1-D model treats each cell's carbon block as a ring around a round cavity, so it cannot show how "
-             f"evenly the block between the square cavities heats and cools, or whether their orientation "
+             f"evenly the block between the {'square and rectangular' if i.get('heater_cavity_ab') else 'square'} "
+             f"cavities heats and cools, or whether their orientation "
              f"matters. This section solves transient conduction across one repeating cell of the "
              f"{i['pattern']} lattice (periodic: a cell deep inside the plant; square stick cavities "
-             f"{i['S_cav'] * 1e3:.0f} mm and heater cavities {i['S_hcav'] * 1e3:.0f} mm, turned together), averaged "
+             f"{i['S_cav'] * 1e3:.0f} mm and " + (
+                 f"rectangular hairpin heater cavities {i['heater_cavity_ab'][0] * 1e3:.0f} x "
+                 f"{i['heater_cavity_ab'][1] * 1e3:.0f} mm, each with two round legs"
+                 if i.get('heater_cavity_ab') else
+                 f"heater cavities {i['S_hcav'] * 1e3:.0f} mm, turned together") + "), averaged "
              f"over the block height and driven by the heat flows of the full-cycle run above. The stick takes the "
              f"1-D model's heat by radiation from its cavity wall to the shade-vane octagon, the heater element "
              f"puts the 1-D heater's heat in the same way: each wall face exchanges in proportion to its view of "
@@ -1878,7 +2119,8 @@ def _matched(doc, b, m, opt):
     def hp(r):
         h = r.get('heater') or {}
         el = h.get('element') or {}
-        return (f"{h.get('P_heater', np.nan) / 1e3:,.0f} kW" + (f", tube OD {el['D'] * 1e3:.0f} mm" if el.get('D') else '')
+        kind = (f", hairpin legs OD {el['D'] * 1e3:.0f} mm" if el.get('type') == 'hairpin' else f", tube OD {el['D'] * 1e3:.0f} mm")
+        return (f"{h.get('P_heater', np.nan) / 1e3:,.0f} kW" + (kind if el.get('D') else '')
                 + (f", {el['V']:g} V" if el.get('V') else ''))
 
     lines = [
@@ -1975,7 +2217,9 @@ def write_report(out_dir, ctx):
     os.makedirs(out_dir, exist_ok=True)
     opt, rows, best = ctx['opt'], ctx.get('rows') or [], ctx.get('best') or []
     ctx = dict(ctx)
-    if best:            # heater lead design of the optimum: the lead-detail cell's result, else optimized here
+    # heater lead design of the optimum: the lead-detail cell's result, else optimized here (~4 min); skipped when the
+    # batch turned the lead detail off (ctx lead_detail_auto False, e.g. sensitivity-runner cases)
+    if best and ctx.get('lead_detail_auto', True):
         ctx['lead_detail'] = ensure_lead_detail(ctx, best[0])
     figs = ctx.get('figs')
     run = ctx.get('run') or {}
@@ -2064,6 +2308,8 @@ def write_report(out_dir, ctx):
         _variables(doc, b, opt)
         doc.h1(f"{next(sec)}. Optimal design")
         _design(doc, b)
+        doc.h1(f"{next(sec)}. Support columns")
+        _columns(doc, b, ctx.get('cycle'), out_dir, opt)
         doc.h1(f"{next(sec)}. Heaters and current leads")
         _heaters(doc, b, ctx, out_dir)
         if ctx.get('volt_study'):

@@ -835,17 +835,25 @@ def _plant_geometry(b):
         lay = LY.plan(pat, int(b['N_ps']))
         p = float(b['pitch'])
         S, S_h = LY.square_side(float(b['r_in'])), float(b['heater_cavity_side'])
+        ha, hb = b.get('heater_cavity_a'), b.get('heater_cavity_b')
+        rect = bool(ha and hb and abs(float(ha) - float(hb)) > 1e-6)      # hairpin heater: rectangular cavity
         try:
-            rot, _ = LY.webs(pat, S, S_h, p)
+            if rect and b.get('cavity_rot') is not None and b.get('heater_cavity_rot') is not None:
+                rot, hrot = float(b['cavity_rot']), float(b['heater_cavity_rot'])
+            elif rect:
+                rot, hrot, _ = LY.webs_rect(pat, S, float(ha), float(hb), p)
+            else:
+                (rot, _), hrot = LY.webs(pat, S, S_h, p), 0.0
         except Exception:                                      # noqa: BLE001
-            rot = 0.0
+            rot, hrot = 0.0, 0.0
+        hcav = LY._rect(float(ha), float(hb), rot + hrot) if rect else LY._square(S_h, rot)
         return dict(pattern=pat, N_ps=lay['N'], N_h=lay['N_h'], sticks=np.array(lay['sticks']) * p,
                     heaters=np.array(lay['heaters']) * p, outline=LY.graphite_outline(lay) * p,
-                    cav=LY._square(S, rot), hcav=LY._square(S_h, rot), S=S, S_h=S_h, pitch=p,
+                    cav=LY._square(S, rot), hcav=hcav, S=S, S_h=S_h, pitch=p,
                     stick=LY._square(float(d.get('ps_side') or 0.75 * S), rot),
                     D_hot=float(b['D_hot']), D_tank=float(b['D_tank']), H_tank=float(b['H_tank']),
                     H=float(d['H_block']), L=float(d['L']), t_side=float(d['t_side']), t_top=float(d['t_top']),
-                    L_bot=float(d['L_bot']))
+                    L_bot=float(d['L_bot']), t_rgf=float((b.get('columns') or {}).get('rgf_t') or 0.0))
     except Exception as e:                                     # noqa: BLE001
         print(f"batch report: plant geometry: {type(e).__name__}: {e}")
         return None
@@ -886,10 +894,14 @@ def _plant_figure(items):
         ap.plot([-r_t, r_t], [y0, y0], c='k', ls='--', lw=.8)
         ap.set_title(title, fontsize=8.5)
         # ---- elevation
-        z_b, z_t = g['L_bot'], g['L_bot'] + g['H']
+        t_r = g.get('t_rgf', 0.0)                            # base RGF sheet between the bottom stack and the block
+        z_b = g['L_bot'] + t_r
+        z_t = z_b + g['H']
         ae.add_patch(Rectangle((-r_t, 0), 2 * r_t, g['H_tank'], fc='white', ec=col['shell'], lw=1.0))
         ae.add_patch(Rectangle((-r_o, 0), 2 * r_o, z_t + g['t_top'], fc=col['ins'], ec='k', lw=.4))
-        ae.add_patch(Rectangle((-r_i, 0), 2 * r_i, z_b, fc=col['bottom'], ec='k', lw=.4))
+        ae.add_patch(Rectangle((-r_i, 0), 2 * r_i, g['L_bot'], fc=col['bottom'], ec='k', lw=.4))
+        if t_r > 0:
+            ae.add_patch(Rectangle((-r_i, g['L_bot']), 2 * r_i, t_r, fc='#8c6d9e', ec='none'))
         ch = _cut(g['outline'], y0)
         if ch:
             ae.add_patch(Rectangle((ch[0], z_b), ch[1] - ch[0], g['H'], fc=col['graphite'], ec='k', lw=.4))
@@ -907,7 +919,8 @@ def _plant_figure(items):
         b = c['b']
         ae.set_xlabel(f"tank {g['D_tank']:.1f} m dia x {g['H_tank']:.1f} m\nside / top insulation {g['t_side']:.2f} / "
                       f"{g['t_top']:.2f} m\nblock {g['H']:.2f} m, powerstick {g['L']:.2f} m\nbottom stack "
-                      f"{g['L_bot']:.2f} m\n{g['N_ps']} sticks + {g['N_h']} heaters ({g['pattern']})\nnet RTE "
+                      f"{g['L_bot']:.2f} m" + (f" + RGF sheet {t_r * 1e3:.0f} mm" if t_r > 0 else '')
+                      + f"\n{g['N_ps']} sticks + {g['N_h']} heaters ({g['pattern']})\nnet RTE "
                       f"{b['RTE'] * 100:.2f}%, capex ${b['capex0'] / 1e6:,.1f}M", fontsize=7)
         for a, ylim in ((ap, (-R, R)), (ae, (0, Hm))):
             a.set_xlim(-R, R)

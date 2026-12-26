@@ -168,7 +168,7 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
             say(f"WARNING: heater search failed ({hs.get('reason')}); YAML heater cavity used")
     if hs is not None and hs['ok']:
         hm, rc, ch = _charge(m, c, end_hr, P=hs['P_heater'])
-        say(f"heater sized: {hs['P_heater']/1e3:,.0f} kW, cavity {np.pi * hm.r_in / 2 * 1e3:.0f} mm square "
+        say(f"heater sized: {hs['P_heater']/1e3:,.0f} kW, cavity {hcav_text(hm.element, hm.r_in)} "
             f"(area_ratio {hs['ar']:.2f}), charge {ch['t_charge']/3600:.1f} h; element {describe_heater(hm.element)}")
     else:
         hm, rc, ch = _charge(m, c, end_hr)                   # at the power cap
@@ -193,8 +193,11 @@ def run_cycle(cfg, opt=None, degradation=None, verbose=True, cycle_hr=None, char
         say(f"WARNING: the heater at its cap ({hm.heater.max_power/1e3:,.0f} kW) needs "
             f"{ch['t_charge']/3600:.1f} h, more than charge_hr = {charge_hr:g} h")
     t_ch = ch['t_charge']
-    st = dataclasses.replace(st, A_hcav_default=(np.pi * hm.r_in / 2) ** 2)   # square heater cavity as run -> layout
-    pitch, webs = tk.cavity_webs(m.r_in, m.r_out, hm.r_in, layout=c['tank'].get('layout', 'checkerboard'))
+    from .heater import cavity as heater_cavity
+    hcav = heater_cavity(hm.element, hm.r_in)                 # heater cavity as run (square; hairpin: rectangle)
+    st = dataclasses.replace(st, A_hcav_default=hcav['A'])
+    pitch, webs = tk.cavity_webs(m.r_in, m.r_out, hm.r_in, layout=c['tank'].get('layout', 'checkerboard'),
+                                 hcav_ab=(hcav['a'], hcav['b']) if hm.element.get('type') == 'hairpin' else None)
     if min(webs.values()) < opt['geometry']['min_wall']:
         say(f"WARNING: block wall {min(webs.values())*1e3:.0f} mm < {opt['geometry']['min_wall']*1e3:.0f} mm minimum "
             f"({', '.join(f'{k} {v*1e3:.0f}' for k, v in webs.items())} mm)")
@@ -320,7 +323,7 @@ def report(res):
          f"block {res.m.H_block:.2f} m tall "
          f"(volume_factor {float(s_.get('volume_factor', 1.0) or 1.0):.4f}"
          f"{', shade-open sized' if res.sizing is not None else ''}); heater {res.hm.heater.max_power/1e3:,.0f} kW, "
-         f"cavity {np.pi * res.hm.r_in / 2 * 1e3:.0f} mm square (area_ratio {res.hm.area_ratio:.2f}"
+         f"cavity {hcav_text(res.hm.element, res.hm.r_in)} (area_ratio {res.hm.area_ratio:.2f}"
          f"{', searched' if res.heater_sizing is not None and res.heater_sizing['ok'] else ''})",
          f"Grid: pitch {res.pitch:.3f} m, block walls " + ', '.join(f"{k} {v*1e3:.0f}" for k, v in res.webs.items())
          + " mm (square cavities at 0 or 45 deg, whichever has the thicker thinnest wall)",
@@ -349,6 +352,15 @@ def report(res):
     for g, v in sorted(res.groups.items(), key=lambda kv: -kv[1]):
         L.append(f"  {g:24s}{v*J_MWh:11,.1f} MWh  {v/A*100:5.1f}%")
     return '\n'.join(L)
+
+
+def hcav_text(el, r_cav):
+    """Heater cavity as run: '<side> mm square' (tube) or '<a> x <b> mm' (hairpin rectangle)."""
+    from .heater import cavity as heater_cavity
+    c = heater_cavity(el, r_cav)
+    if el.get('type') == 'hairpin':
+        return f"{c['a'] * 1e3:.0f} x {c['b'] * 1e3:.0f} mm"
+    return f"{c['a'] * 1e3:.0f} mm square"
 
 
 def _square(a, rot_deg=0.0):
@@ -383,7 +395,9 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
     the center about n spacings wide. Stick cavity square (side S = pi r_in / 2) with its liner,
     powerstick and the 8 octagonal shade vanes (closed solid, open dashed, full block height); heater
     cavity square (side pi r_hcav / 2) with the round element; both turned `rot` deg (None: the
-    rotation with the thickest thinnest wall). The profile is the vertical section through a central
+    rotation with the thickest thinnest wall). Hairpin heater (heater.type 'hairpin'): the rectangular
+    cavity a x b (heater.cavity) turned a further hrot (layout.webs_rect) with its two legs and the CFC bus
+    bar between them (dashed: it is at the bottom). The profile is the vertical section through a central
     stick and its nearest heater (dotted in the plan). The analysis cells are overlaid dashed: the
     discharge model gives a stick its graphite as an annulus out to an adiabatic r_out, the charge
     model gives each heater N_ps / N_h of that. -> (fig, axes)"""
@@ -400,7 +414,8 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
     liner = float(p_['liner_side_len']) if m.liner_bool else None
     t_l = float(p_.get('liner_thickness', 0.0) or 0.0)
     el = hm.element
-    hs = float(el['D'])                                       # tube OD
+    hairpin = el.get('type') == 'hairpin'
+    hs = float(el['D'])                                       # tube OD (hairpin: one leg's OD)
     S = np.pi * m.r_in / 2                                    # square stick cavity (r_in = 2 S / pi)
     r_hc = float(hm.r_in)
     lb = m.liner_bottom
@@ -408,9 +423,19 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
     pat = getattr(res, 'layout', None) or cfg.get('tank', {}).get('layout', 'checkerboard')
     cl = getattr(res, 'cluster', None)
     N_ps, N_h = res.N, getattr(res, 'N_h', res.N)
-    S_h = LY.square_side(r_hc)                                # square heater cavity
-    d = LY.spacing(pat, m.r_out, m.r_in, S_h ** 2)
-    rot, webs = LY.webs(pat, S, S_h, d, rot=rot)
+    if hairpin:                                               # rectangular heater cavity a x b, turned rot + hrot
+        from .heater import cavity as heater_cavity
+        hcav = heater_cavity(el, r_hc)
+        a_h, b_h = hcav['a'], hcav['b']
+        d = LY.spacing(pat, m.r_out, m.r_in, hcav['A'])
+        rot, hrot, webs = LY.webs_rect(pat, S, a_h, b_h, d, rot=rot)
+        S_h = max(a_h, b_h)
+    else:
+        S_h = LY.square_side(r_hc)                            # square heater cavity
+        a_h = b_h = S_h
+        d = LY.spacing(pat, m.r_out, m.r_in, S_h ** 2)
+        rot, webs = LY.webs(pat, S, S_h, d, rot=rot)
+        hrot = 0.0
     col = dict(graphite='#a6a6a6', cavity='white', liner='#c8a165', shade='#e8901c', stick='#3a6fc4',
                heater='#d43c2c', pad='#555555', cell_s='#1f3f8f', cell_h='#8f1f1f')
 
@@ -439,7 +464,12 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
         St, Ht = St[keep(St, S)], Ht[keep(Ht, S_h)]
 
     # stick-cavity contents as polygons about the stick center, turned with the cavity
-    shapes = dict(cavity=_square(S, rot_t), stick=_square(ps, rot_t), hcavity=_square(S_h, rot_t))
+    shapes = dict(cavity=_square(S, rot_t), stick=_square(ps, rot_t),
+                  hcavity=_rot(LY._rect(a_h, b_h, 0.0), rot_t + hrot) if hairpin else _square(S_h, rot_t))
+    legs = (_rot(np.array([[0.5 * el['pitch'], 0.0], [-0.5 * el['pitch'], 0.0]]), rot_t + hrot) if hairpin
+            else np.zeros((1, 2)))                       # element body centers about the heater center
+    if hairpin:                                          # CFC bus bar along the legs (at the bottom, hidden in plan)
+        shapes['bus'] = _rot(LY._rect(float(el['bus_L']), float(el['bus_side']), 0.0), rot_t + hrot)
     if liner:
         shapes.update(liner_o=_square(liner, rot_t), liner_i=_square(liner - 2 * t_l, rot_t))
     vanes, t_vane = None, None
@@ -482,7 +512,10 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
         ap.add_patch(Polygon(shapes['stick'] + xy, fc=col['stick'], ec='k', lw=.5, zorder=4))
     for xy in Ht:
         ap.add_patch(Polygon(shapes['hcavity'] + xy, fc=col['cavity'], ec='k', lw=.6, zorder=1))
-        ap.add_patch(Circle(xy, hs / 2, fc=col['heater'], ec='k', lw=.5, zorder=4))
+        if hairpin:
+            ap.add_patch(Polygon(shapes['bus'] + xy, fc='none', ec=col['heater'], ls='--', lw=.6, zorder=3))
+        for o in legs:
+            ap.add_patch(Circle(xy + o, hs / 2, fc=col['heater'], ec='k', lw=.5, zorder=4))
     ap.add_patch(Circle((0, 0), m.r_out, fc='none', ec=col['cell_s'], ls='--', lw=1.6, zorder=5))
     ap.add_patch(Circle((d, 0), hm.r_out, fc='none', ec=col['cell_h'], ls='--', lw=1.6, zorder=5))
     ap.plot([lo_x, hi_x], [0, 0], c='k', lw=.6, ls=':', zorder=5)
@@ -515,14 +548,25 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
                 ax.add_patch(Rectangle((x + ia, z_lw), ib - ia, t_rgf, fc=col['pad'], ec='k', lw=.4, zorder=3))
         a, b = _cut(shapes['stick'])
         ax.add_patch(Rectangle((x + a, z_act), b - a, L, fc=col['stick'], ec='k', lw=.5, zorder=4))
+    legs_out = False
     for x, _ in on(Ht):
         a, b = _cut(shapes['hcavity'])
         ax.add_patch(Rectangle((x + a, 0), b - a, H, fc=col['cavity'], ec='k', lw=.6, zorder=1))
-        ax.add_patch(Rectangle((x - hs / 2, 0), hs, H, fc=col['heater'], ec='k', lw=.5, zorder=4))
+        crossed = 0
+        for ox, oy in legs:                                # a leg is cut only where the section crosses it
+            if abs(oy) < hs / 2:
+                hw = np.sqrt((hs / 2) ** 2 - oy ** 2)
+                ax.add_patch(Rectangle((x + ox - hw, 0), 2 * hw, H, fc=col['heater'], ec='k', lw=.5, zorder=4))
+                crossed += 1
+        if not crossed:                                    # hairpin turned so both legs miss the section
+            legs_out = True
+            for ox, _ in legs:
+                ax.add_patch(Rectangle((x + ox - hs / 2, 0), hs, H, fc='none', ec=col['heater'], ls='--', lw=.6, zorder=4))
     for xc, ro, c in ((0.0, m.r_out, col['cell_s']), (d, hm.r_out, col['cell_h'])):
         for s in (-1, 1):
             ax.plot([xc + s * ro] * 2, [0, H], c=c, ls='--', lw=1.4, zorder=5)
-    ax.set_title('Profile: vertical section through a stick and its nearest heater', fontsize=10)
+    ax.set_title('Profile: vertical section through a stick and its nearest heater'
+                 + (' (hairpin legs out of the section: dashed)' if legs_out else ''), fontsize=10)
     ax.set_ylabel('height [m]')
 
     ap.set_aspect('equal')
@@ -536,13 +580,15 @@ def plot_layout(res, axes=None, n=4, rot=None, full_max=80):
 
     leg = [Patch(fc=col['graphite'], ec='k', label=f"carbon block, height {H:.2f} m"),
            Patch(fc=col['stick'], ec='k', label=f"powerstick {ps*1e3:.0f} mm square, L {L:.2f} m (top of the block)"),
-           Patch(fc='white', ec='k', label=f"stick cavity {S*1e3:.0f} mm square; heater cavity {np.pi * r_hc / 2 * 1e3:.0f} mm square")]
+           Patch(fc='white', ec='k', label=f"stick cavity {S*1e3:.0f} mm square; heater cavity {hcav_text(el, r_hc)}")]
     if liner:
         leg.append(Patch(fc=col['liner'], ec='k', label=f"liner {liner*1e3:.0f} mm square, {t_l*1e3:.0f} mm wall"
                                                          + (f"; bottom {t_lb*1e3:.0f} mm + RGF pad {t_rgf*1e3:.0f} mm" if t_rgf else '')))
     if vanes:
         leg += [Patch(fc=col['shade'], ec='none', label=f"shade vanes closed (octagon, {t_vane*1e3:.0f} mm thick, full block height)"),
                 Patch(fc='none', ec=col['shade'], ls='--', label='shade vanes open')]
+    if hairpin:
+        leg.append(Patch(fc='none', ec=col['heater'], ls='--', label="hairpin CFC bus bar joining the legs (at the bottom)"))
     leg += [Patch(fc=col['heater'], ec='k', label=f"heater {describe_heater(el)}, full height, {hm.heater.max_power/1e3:,.0f} kW"),
             Line2D([0], [0], c=col['cell_s'], ls='--', label=f"discharge model: stick cell, adiabatic r_out {m.r_out:.3f} m"),
             Line2D([0], [0], c=col['cell_h'], ls='--', label=f"charge model: heater cell, adiabatic r_out {hm.r_out:.3f} m")]

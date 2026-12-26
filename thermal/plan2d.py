@@ -16,7 +16,9 @@ Model
   Cavities stick and heater cavities are squares of side pi r / 2 (r: the 1-D cells' perimeter-
            equivalent radii), turned together by `rot` deg. Inside: the stick's shade-vane octagon
            (regular, side l = shade_side_len / (1 + sqrt2), faces parallel to the cavity's) and the
-           heater's round element (radius r_h), both centerd. Staircase walls on a uniform grid;
+           heater's round element (radius r_h), both centerd. Hairpin heater (heater.type 'hairpin'): the
+           heater cavity is the rectangle a x b (heater.cavity) turned a further hrot (layout.webs_rect)
+           with the two round legs at +-pitch / 2 along its long side. Staircase walls on a uniform grid;
            each wall face carries its true wall length 1 / (|n_x| + |n_y|) of its face length
            (n = the true wall normal), so heat per wall length is exact.
   View     every wall face's view factor to the inner body, exact for a 2-D convex body seen from a
@@ -98,6 +100,25 @@ def _in_square(X, Y, c, S, rot):
     return (np.abs(u) <= S / 2) & (np.abs(v) <= S / 2)
 
 
+def _in_rect(X, Y, c, a, b, rot):
+    """Inside the rectangle a (along its x before turning) x b centerd at c, turned rot deg."""
+    t = math.radians(rot)
+    u = (X - c[0]) * math.cos(t) + (Y - c[1]) * math.sin(t)
+    v = -(X - c[0]) * math.sin(t) + (Y - c[1]) * math.cos(t)
+    return (np.abs(u) <= a / 2) & (np.abs(v) <= b / 2)
+
+
+def _normal_rect(px, py, c, a, b, rot):
+    """Unit normal of the rectangular cavity a x b centerd at c (turned rot) at a wall point, pointing into the
+    graphite: the face with the larger of |u| / (a / 2) and |v| / (b / 2) (u, v: the point in the cavity frame)."""
+    dx_, dy_ = px - c[0], py - c[1]
+    t = math.radians(rot)
+    u = dx_ * math.cos(t) + dy_ * math.sin(t)
+    v = -dx_ * math.sin(t) + dy_ * math.cos(t)
+    nu, nv = (math.copysign(1.0, u), 0.0) if abs(u) / a >= abs(v) / b else (0.0, math.copysign(1.0, v))
+    return nu * math.cos(t) - nv * math.sin(t), nu * math.sin(t) + nv * math.cos(t)
+
+
 def _normal(px, py, c, rot):
     """Unit normal of the square cavity centerd at c (turned rot) at a wall point, pointing into the
     graphite."""
@@ -118,9 +139,34 @@ def octagon(l, rot):
 
 def view_factor(p, n_in, body):
     """2-D view factor from a wall point p (unit normal n_in into the cavity) to a convex body:
-    ('poly', vertices) or ('circle', center, radius), the body in front of the point.
+    ('poly', vertices) or ('circle', center, radius), the body in front of the point; or several circles
+    ('circles', [(center, radius), ...]) (the hairpin's two legs): each covers an angle interval, clipped to
+    +-pi/2, and F is taken over their union (a nearer leg hides part of the farther one).
     F = (sin phi_2 - sin phi_1) / 2, phi = the tangent-line angles from the normal."""
     t = np.array([-n_in[1], n_in[0]])                        # tangent direction
+    if body[0] == 'circles':
+        iv = []
+        for c, r in body[1]:
+            v = np.asarray(c, float) - p
+            dist = math.hypot(*v)
+            if dist <= r:
+                return 1.0
+            phc = math.atan2(float(v @ t), float(v @ n_in))
+            a = math.asin(r / dist)
+            lo, hi = max(phc - a, -math.pi / 2), min(phc + a, math.pi / 2)
+            if hi > lo:
+                iv.append((lo, hi))
+        F, cur = 0.0, None
+        for lo, hi in sorted(iv):                            # union of the intervals
+            if cur is None or lo > cur[1]:
+                if cur is not None:
+                    F += 0.5 * (math.sin(cur[1]) - math.sin(cur[0]))
+                cur = [lo, hi]
+            else:
+                cur[1] = max(cur[1], hi)
+        if cur is not None:
+            F += 0.5 * (math.sin(cur[1]) - math.sin(cur[0]))
+        return F
     if body[0] == 'circle':
         c, r = body[1], body[2]
         v = c - p
@@ -137,10 +183,13 @@ def view_factor(p, n_in, body):
     return 0.5 * (math.sin(p2) - math.sin(p1))
 
 
-def build_grid(pattern, d, S_cav, S_hcav, rot, dx=None, min_wall=None, l_oct=None, r_heater=None):
+def build_grid(pattern, d, S_cav, S_hcav, rot, dx=None, min_wall=None, l_oct=None, r_heater=None,
+               hcav_ab=None, hrot=0.0, legs=None):
     """Periodic grid of one lattice cell. S_cav / S_hcav: stick / heater cavity sides; l_oct: the shade
     octagon side in the stick cavity; r_heater: the element radius in the heater cavity (None: no inner
     body, F = 0). dx: cell size [m] (default: 1/12 of the thinnest wall, within 1-4 cm).
+    Hairpin heater: hcav_ab = (a, b) the rectangular heater cavity, turned rot + hrot; legs = dict(r, pitch): the
+    two leg circles at +-pitch / 2 along its a side (r_heater is then not used).
     -> dict(x, y, dx, dy, solid (ny, nx) bool, idx (ny, nx) unknown index or -1, cavities
     [dict(kind, c, rot)], walls {cavity: {cell index: [true wall length ell, ell x F]}})"""
     Lx1, Ly1, S1, H1 = unit_cell(pattern)
@@ -157,15 +206,24 @@ def build_grid(pattern, d, S_cav, S_hcav, rot, dx=None, min_wall=None, l_oct=Non
     cavities = []
     for kind, P, side in (('stick', S1 * d, S_cav), ('heater', H1 * d, S_hcav)):
         for c in P:
-            cavities.append(dict(kind=kind, c=np.array(c, float), rot=float(rot), side=float(side)))
+            cav = dict(kind=kind, c=np.array(c, float), rot=float(rot), side=float(side))
+            if kind == 'heater' and hcav_ab is not None:          # hairpin: rectangle turned rot + hrot
+                cav.update(a=float(hcav_ab[0]), b=float(hcav_ab[1]), rot=float(rot) + float(hrot),
+                           side=float(max(hcav_ab)))
+            cavities.append(cav)
     for k, cav in enumerate(cavities):
         for a in (-1, 0, 1):
             for b in (-1, 0, 1):
-                cav_id[_in_square(X, Y, cav['c'] + [a * Lx, b * Ly], cav['side'], rot)] = k
+                if 'a' in cav:
+                    cav_id[_in_rect(X, Y, cav['c'] + [a * Lx, b * Ly], cav['a'], cav['b'], cav['rot'])] = k
+                else:
+                    cav_id[_in_square(X, Y, cav['c'] + [a * Lx, b * Ly], cav['side'], rot)] = k
     solid = cav_id < 0
     idx = -np.ones((ny, nx), int)
     idx[solid] = np.arange(int(solid.sum()))
     oct0 = octagon(l_oct, rot) if l_oct else None
+    leg_off = ([_rotm(float(rot) + float(hrot)) @ np.array([s * 0.5 * float(legs['pitch']), 0.0]) for s in (1, -1)]
+               if legs else None)
     walls = {k: {} for k in range(len(cavities))}
     for (di, dj), flen in (((0, 1), hy), ((0, -1), hy), ((1, 0), hx), ((-1, 0), hx)):
         nb = np.roll(np.roll(cav_id, -di, axis=0), -dj, axis=1)       # neighbor in direction (di, dj)
@@ -174,10 +232,13 @@ def build_grid(pattern, d, S_cav, S_hcav, rot, dx=None, min_wall=None, l_oct=Non
             cav = cavities[k]
             px, py = x[j] + dj * hx / 2, y[i] + di * hy / 2           # face midpoint
             c = cav['c'] + [round((px - cav['c'][0]) / Lx) * Lx, round((py - cav['c'][1]) / Ly) * Ly]
-            ng = _normal(px, py, c, rot)
+            ng = (_normal_rect(px, py, c, cav['a'], cav['b'], cav['rot']) if 'a' in cav
+                  else _normal(px, py, c, rot))
             ell = flen / (abs(ng[0]) + abs(ng[1]))
             if cav['kind'] == 'stick':
                 body = ('poly', oct0 + c) if oct0 is not None else None
+            elif legs:
+                body = ('circles', [(c + o, legs['r']) for o in leg_off])
             else:
                 body = ('circle', c, r_heater) if r_heater else None
             F = view_factor(np.array([px, py]), -np.array(ng), body) if body else 0.0
@@ -186,7 +247,7 @@ def build_grid(pattern, d, S_cav, S_hcav, rot, dx=None, min_wall=None, l_oct=Non
             w[1] += ell * F
     return dict(x=x, y=y, dx=hx, dy=hy, Lx=Lx, Ly=Ly, solid=solid, idx=idx, cav_id=cav_id,
                 cavities=cavities, walls=walls, S_cav=S_cav, S_hcav=S_hcav, rot=rot, d=d, pattern=pattern,
-                l_oct=l_oct, r_heater=r_heater)
+                l_oct=l_oct, r_heater=r_heater, hcav_ab=hcav_ab, hrot=hrot, legs=legs)
 
 
 def _arrays(g, k):
@@ -342,9 +403,21 @@ def run_plan2d(res, rotations=None, dx=None, dt=300.0, n_cycles=3, cavity_radiat
     pattern = getattr(res, 'layout', None) or res.cfg['tank'].get('layout', 'checkerboard')
     H = float(m.H_block)
     S_cav = LY.square_side(m.r_in)
-    S_h = LY.square_side(hm.r_in)
-    d = LY.spacing(pattern, float(m.r_out), float(m.r_in), S_h ** 2)
-    rot0, webs0 = LY.webs(pattern, S_cav, S_h, d)
+    el = hm.element
+    hairpin = el.get('type') == 'hairpin'
+    if hairpin:                                  # rectangular heater cavity, two legs (thermal/heater.py)
+        from .heater import cavity as heater_cavity
+        hcav = heater_cavity(el, hm.r_in)
+        hcav_ab = (hcav['a'], hcav['b'])
+        S_h = max(hcav_ab)
+        d = LY.spacing(pattern, float(m.r_out), float(m.r_in), hcav['A'])
+        rot0, hrot, webs0 = LY.webs_rect(pattern, S_cav, hcav['a'], hcav['b'], d)
+        legs = dict(r=0.5 * float(el['D']), pitch=float(el['pitch']))
+    else:
+        S_h = LY.square_side(hm.r_in)
+        hcav_ab, hrot, legs = None, 0.0, None
+        d = LY.spacing(pattern, float(m.r_out), float(m.r_in), S_h ** 2)
+        rot0, webs0 = LY.webs(pattern, S_cav, S_h, d)
     if rotations is None:
         rotations = [rot0, (rot0 + 45.0) % 90.0]
     if frame_dt_h:
@@ -380,10 +453,11 @@ def run_plan2d(res, rotations=None, dx=None, dt=300.0, n_cycles=3, cavity_radiat
     eps_el = res.cfg['heater'].get('emissivity')                                         # None: graphite gray
     kap_h = eps * (float(gray(T_ref)) if eps_el is None else float(eps_el))               # wall - element
     l_oct = float(getattr(m, 'shade_side_len', 0.0) or 0.0) / (1.0 + math.sqrt(2.0)) or None
-    r_el = float(hm.r_heater)
+    r_el = None if hairpin else float(hm.r_heater)   # hairpin: r_heater is the 1-D equivalent, not a body
 
     out = dict(cases={}, info=dict(
-        pattern=pattern, d=d, S_cav=S_cav, S_hcav=S_h, H=H, rho=rho, cp=cp, k=k, T_ref_C=T_ref - C2K,
+        pattern=pattern, d=d, S_cav=S_cav, S_hcav=S_h, heater_cavity_ab=hcav_ab, hrot=hrot, legs=legs,
+        H=H, rho=rho, cp=cp, k=k, T_ref_C=T_ref - C2K,
         h_rad=h0, l_oct=l_oct, r_heater=r_el, dt=dt, n_cycles=n_cycles, rot_layout=rot0, webs_layout=webs0,
         t_dis_h=t_dis / 3600, t_ch_h=t_ch / 3600, t_hold_h=t_hold / 3600, dT_hold=dT_hold,
         T_start_C=T0 - C2K, kappa_stick=kap_s, kappa_heater=kap_h,
@@ -393,7 +467,7 @@ def run_plan2d(res, rotations=None, dx=None, dt=300.0, n_cycles=3, cavity_radiat
     for rot in rotations:
         t_run = time.perf_counter()
         g = build_grid(pattern, d, S_cav, S_h, rot, dx=dx, min_wall=min(res.webs.values()) if res.webs else None,
-                       l_oct=l_oct, r_heater=r_el)
+                       l_oct=l_oct, r_heater=r_el, hcav_ab=hcav_ab, hrot=hrot, legs=legs)
         n = int(g['solid'].sum())
         A_cell = g['dx'] * g['dy']
         C = rc_v * A_cell                                             # J/K per m height, per cell
@@ -540,7 +614,9 @@ def run_plan2d(res, rotations=None, dx=None, dt=300.0, n_cycles=3, cavity_radiat
             cycle_drift=float(s['mean'][-1] - s['mean'][i_cycle - 1]) if i_cycle > 0 else np.nan,
             n_cells=n, dx=g['dx'], graphite_per_stick_m2=n * A_cell / n_s,
             one_d_graphite_per_stick_m2=V_s / H, heat_scale_stick=f_s, heat_scale_heater=f_h,
-            F_stick_mean=Fm['stick'], F_heater_mean=Fm['heater'], webs=LY.webs(pattern, S_cav, S_h, d, rot=rot)[1],
+            F_stick_mean=Fm['stick'], F_heater_mean=Fm['heater'],
+            webs=(LY.webs_rect(pattern, S_cav, hcav_ab[0], hcav_ab[1], d, rot=rot, hrot=hrot)[2] if hairpin
+                  else LY.webs(pattern, S_cav, S_h, d, rot=rot)[1]),
             T_heater_implied_max=float(np.nanmax([s['T_body'][i] for i in i_chg])) if i_chg else np.nan,
             T_heater_1d_max=out['info']['one_d']['T_heater_max_C'],
             notes=notes)
@@ -563,8 +639,13 @@ def run_plan2d(res, rotations=None, dx=None, dt=300.0, n_cycles=3, cavity_radiat
 def summary(out):
     """Text summary of run_plan2d."""
     i = out['info']
-    L = [f"2-D plan view ({i['pattern']}, spacing {i['d']:.3f} m, square cavities: stick {i['S_cav'] * 1e3:.0f} mm, "
-         f"heater {i['S_hcav'] * 1e3:.0f} mm; k {i['k']:g} W/mK, rho cp {i['rho'] * i['cp'] / 1e6:.2f} MJ/m3K; "
+    hab = i.get('heater_cavity_ab')
+    L = [f"2-D plan view ({i['pattern']}, spacing {i['d']:.3f} m, "
+         + (f"cavities: stick {i['S_cav'] * 1e3:.0f} mm square, heater {hab[0] * 1e3:.0f} x {hab[1] * 1e3:.0f} mm "
+            f"(hairpin, turned {i.get('hrot', 0.0):g} deg more, 2 legs {2e3 * i['legs']['r']:.0f} mm at "
+            f"{i['legs']['pitch'] * 1e3:.0f} mm pitch)" if hab else
+            f"square cavities: stick {i['S_cav'] * 1e3:.0f} mm, heater {i['S_hcav'] * 1e3:.0f} mm")
+         + f"; k {i['k']:g} W/mK, rho cp {i['rho'] * i['cp'] / 1e6:.2f} MJ/m3K; "
          f"cavity radiation h {i['h_rad']:,.0f} W/m2K; stick / heater heat by radiation (view factor x T^4) to / "
          f"from the body temperature that carries the 1-D heat; dt {i['dt']:g} s, {i['n_cycles']} cycles)"]
     for rot, c in out['cases'].items():
@@ -589,10 +670,15 @@ def _outline(ax, g, color='k'):
         for a in (-1, 0, 1):
             for b in (-1, 0, 1):
                 c = cav['c'] + [a * Lx, b * Ly]
-                ax.add_patch(Polygon(LY._square(cav['side'], cav['rot']) + c, fc='white', ec=color, lw=.8,
+                P = LY._rect(cav['a'], cav['b'], cav['rot']) if 'a' in cav else LY._square(cav['side'], cav['rot'])
+                ax.add_patch(Polygon(P + c, fc='white', ec=color, lw=.8,
                                      ls='-' if cav['kind'] == 'stick' else '--'))
                 if cav['kind'] == 'stick' and oct0 is not None:
                     ax.add_patch(Polygon(oct0 + c, fc='#c8d6f0', ec='#3a6fc4', lw=.6))
+                elif cav['kind'] == 'heater' and g.get('legs'):          # hairpin: the two legs
+                    for s in (1, -1):
+                        o = _rotm(cav['rot']) @ np.array([s * 0.5 * g['legs']['pitch'], 0.0])
+                        ax.add_patch(Circle(c + o, g['legs']['r'], fc='#f2c4bf', ec='#d43c2c', lw=.6))
                 elif cav['kind'] == 'heater' and g.get('r_heater'):
                     ax.add_patch(Circle(c, g['r_heater'], fc='#f2c4bf', ec='#d43c2c', lw=.6))
 

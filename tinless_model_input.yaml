@@ -152,9 +152,15 @@ tank:
   thermax: {rho: 640.0, cp: 2000.0}     # kg/m3, J/kgK (cp: whole-plant 2-D only); k(T) in properties.thermax_tcx
   columns:
     thickness: 0.23         # m graphite column thickness (constant); the width varies with height
-    w_max: 0.513            # m largest graphite width (hot face). Pitch = sqrt(capacity / areal load),
-                            #   capacity = sigma_allow(T_max) * w_max * thickness (v3: 333 kN, 1.70 m)
-    w_min: 0.135            # m minimum graphite width (v3 column foot)
+    w_max: 0.513            # m largest graphite width (hot face). Capacity area = sigma_allow(T_max) * w_max *
+                            #   thickness / areal load (v3: 333 kN, 1.70 m pitch)
+    block_length: 1.0       # m storage-block brick length (PLACEHOLDER). Each brick rests on 2 columns, so the
+    block_width: 0.5        # m   area per column = min(length x width / 2, capacity area); null -> capacity area
+    w_min: null             # m minimum graphite width; null -> the buckling check sets the neck (v3 foot: 0.135)
+    round_below_thickness: true  # sections narrower than the thickness are round (same area)
+    E_graphite: 10.0e+9     # Pa graphite Young's modulus (ISO-68 class, PLACEHOLDER)
+    buckling_K: 1.0         # effective-length factor (1 = pinned ends) on L_bot
+    buckling_sf: 3.0        # neck Euler load / column load: the neck grows to meet it (PLACEHOLDER)
     sigma_ref: 2.81e+6      # Pa creep allowable at T_ref: 1% strain / 30 yr, no extra factor (v3 column-creep slide)
     T_ref: 2400.0           # C
     n: 3.8                  # creep stress exponent

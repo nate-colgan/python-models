@@ -376,7 +376,7 @@ Records are one JSON line per design in `evals_<pid>.jsonl`. Each record include
 - Open issue: the withdrawn W pin reaches about 1390 °C and plugs back into the 150 °C louver; the transient isn't modeled.
 
 **Tank and plant**
-- Column creep basis: σ_ref 2.81 MPa at 2400 °C (1 % in 30 yr), n 3.8, Q 50 kcal/mol. Pitch is computed. Rectangular columns, 230 mm thick, width 0.513 → 0.135 m.
+- Column creep basis: σ_ref 2.81 MPa at 2400 °C (1 % in 30 yr), n 3.8, Q 50 kcal/mol. Area per column = min(half a storage brick, `columns.block_length` × `block_width` / 2; the w_max 0.513 m creep capacity area) (2026-12-23). Sections are load-sized, rectangular 230 mm thick where at least 230 mm wide, round below; the neck is sized by Euler buckling over L_bot (`buckling_sf` 3, E 10 GPa, placeholders) instead of the old 0.135 m minimum width.
 - f_3D = 0.85 for the total column heat (confirmed). The floor hot spot = f_foot 1.21 × the 1-D column heat over a 0.36 m² bearing plate, under the column at the **air-outlet end**.
 - Rectangular floor with single-pass air at 10 m/s.
 - Floor limit 120 °C (below Annex M's 200 °C, to leave fan-failure headroom).

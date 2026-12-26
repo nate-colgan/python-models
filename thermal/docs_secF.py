@@ -398,7 +398,7 @@ def _sec_ss_bear(doc, cfg, p_bull):
           "cells. On the Dec 11 NOAK weekly comparison (capex vs RTE curves, batch_20261211_174134), with every loss "
           "of the cycle counted, the bull optima reached 40.7-41.5% and the bear optima 33.6-34.7%.")
     doc.review("Which contractor cell version is closer to a real cell is open: bear (v4) is about 7 points of "
-               "plant RTE below bull (v3). FOAK and NOAK use bull unless a run sets cells.case '2J_SS_bear'. The "
+               "plant RTE below bull (v3). FOAK uses bull and NOAK bear (Nate 2026-12-24), unless a run sets cells.case. The "
                "reading of her 10% / 10% subtitle (shares of the incident above-gap light) is our interpretation.")
 
 

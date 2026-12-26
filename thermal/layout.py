@@ -443,6 +443,37 @@ def webs(name, S_cav, S_hcav, d, rot=None):
 
 
 ROTATIONS = (0.0, 45.0)                 # deg: the cavity orientations considered (buildable)
+# deg: rectangular (hairpin) heater cavity, its long side turned from the stick cavities' orientation
+HEATER_RECT_ROTATIONS = (0.0, 30.0, 45.0, 60.0, 90.0, 120.0, 135.0, 150.0)
+
+
+def _rect(a, b, rot_deg):
+    """Rectangle a (along x before turning) by b, centered, turned rot_deg."""
+    t = math.radians(rot_deg)
+    R = np.array([[math.cos(t), -math.sin(t)], [math.sin(t), math.cos(t)]])
+    return (0.5 * np.array([[a, b], [-a, b], [-a, -b], [a, -b]], float)) @ R.T
+
+
+def webs_rect(name, S_cav, a_h, b_h, d, rot=None, hrot=None):
+    """webs() with a rectangular heater cavity a_h x b_h (hairpin heater, Nate 2026-12-24): stick cavities
+    squares turned `rot`, every heater cavity turned rot + hrot (the same for all heaters). rot None: ROTATIONS,
+    hrot None: HEATER_RECT_ROTATIONS, whichever pair has the thicker thinnest wall.
+    -> (rot, hrot, {'stick-heater', 'stick-stick', 'heater-heater'})"""
+    name = pattern(name)
+    vsh, vss, vhh = (v * d for v in _nearest_vectors(name))
+
+    def walls(r, hr):
+        sq, hq = _square(S_cav, r), _rect(a_h, b_h, r + hr)
+        sh = min(_poly_poly(sq, hq + v) for v in vsh)
+        ss = min(_poly_poly(sq, sq + v) for v in vss)
+        hh = min(_poly_poly(hq, hq + v) for v in vhh)
+        return {'stick-heater': sh, 'stick-stick': ss, 'heater-heater': hh}
+    if rot is None:
+        rot = PATTERNS[name]['stick_rot']
+    rots = ROTATIONS if rot is None else (float(rot),)
+    hrots = HEATER_RECT_ROTATIONS if hrot is None else (float(hrot),)
+    best = max(((r, hr) for r in rots for hr in hrots), key=lambda x: min(walls(*x).values()))
+    return best[0], best[1], walls(*best)
 
 
 # --------------------------------------------------------------------------

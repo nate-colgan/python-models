@@ -19,13 +19,13 @@ Entry points
 import copy
 import math
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
 import numpy as np
 from scipy.integrate import quad
 from scipy.optimize import brentq
 
-from .properties import thermax_tcx, thermax_tcx_integral
+from .properties import ins_tcx, thermax_tcx, thermax_tcx_integral
 
 SIGMA = 5.670374419e-8
 G = 9.81
@@ -47,7 +47,29 @@ TANK_DEFAULTS = {
     'H_wd': None, 'H_deck': 2.0, 'c_shell': 0.05,
     'soil_allowable': 225e3,
     'thermax': {'rho': 640.0},           # k(T) in properties.thermax_tcx
-    'columns': {'pitch': None, 'thickness': 0.23, 'w_max': 0.513, 'w_min': 0.135, 'sigma_ref': 2.81e6, 'T_ref': 2400.0, 'n': 3.8, 'Q_kcal': 50.0,
+    # rigid graphite felt (RGF) sheet under the whole storage zone: between the block and the column tops and the
+    # bottom Thermax (Nate 2026-12-26: 2 in), on top of L_bot. Heat: in series with each column (through the sheet
+    # over the column head, widened by 45 deg spreading) and with the bottom Thermax; k(T) = properties.ins_tcx.
+    # Load: the column heads bear on it (F / A_top, warned above sigma_allow). thickness 0 / None -> no sheet.
+    'base_rgf': {'thickness': 0.0508,
+                 'rho': 180.0,           # kg/m3 (PLACEHOLDER: typical RGF board 0.15-0.20 g/cm3)
+                 'sigma_allow': 1.0e6},  # Pa compressive allowable under the column heads (PLACEHOLDER, no
+                                         #   supplier data; typical RGF board crush strength ~1 MPa at room T)
+    'columns': {'pitch': None, 'thickness': 0.23, 'w_max': 0.513,
+                # w_min: smallest graphite width (None -> the buckling check sets the smallest section; Nate
+                # 2026-12-23: columns just large enough for their load). The v3 design used 0.135 m.
+                'w_min': None,
+                # storage-block bricks: each rests on 2 columns, so one column carries at most half a brick's
+                # footprint (Nate 2026-12-23); None -> no brick limit (area from w_max and the creep allowable)
+                'block_length': None, 'block_width': None,
+                # sections narrower than the thickness are round, the same area (Nate 2026-12-23); False -> the
+                # v3 rectangle (thickness x width) at every size
+                'round_below_thickness': True,
+                # Euler buckling at the neck: P_cr = pi^2 E I / (K L_bot)^2 >= buckling_sf x F, with the neck's
+                # weakest-axis I over the whole column height (conservative: the graded top is stiffer). The
+                # neck section grows to meet it. E: ISO-68 class graphite ~10 GPa (PLACEHOLDER)
+                'E_graphite': 10.0e9, 'buckling_K': 1.0, 'buckling_sf': 3.0,
+                'sigma_ref': 2.81e6, 'T_ref': 2400.0, 'n': 3.8, 'Q_kcal': 50.0,
                 'sigma_cap': 20e6, 'T1': 1200.0, 'L_graphite': None,
                 # oxide post material (k_oxide): dense sintered alumina (Nate 2026-12-21: the performant kind,
                 # its cost is small next to the heat loss) or 'high_al' refractory (the earlier model, 3 MPa).
@@ -95,6 +117,8 @@ TANK_DEFAULTS = {
         'floor_per_m2': [720, 935, 1150], 'slab_per_m2': [330, 470, 610],
         'cellular_glass_per_m2': [110, 165, 220], 'mat_per_m3': [870, 1300, 1800], 'mat_thickness': 1.0,
         'fans_per_m3s': [7500, 10000, 15000],
+        'base_rgf_per_m3': [10000, 15000, 20000],  # $/m3 RGF board under the storage zone (PLACEHOLDER: central
+                                                   #   = the shade vanes' machined RGF, costs.shade_rgf_per_m3)
         'storage_graphite_per_kg': [1.0, 1.0, 1.0],
     },
     'economics': {'elec_price': 87.0, 'heater_eff': 0.9},
@@ -202,6 +226,78 @@ def psi_oxide(a, b, kind='dense_alumina'):
     return _AL_A * (b - a) + _AL_B / _AL_C * (math.exp(-_AL_C * (a - 20.0)) - math.exp(-_AL_C * (b - 20.0)))
 
 
+def rgf_thickness(c):
+    """Base RGF sheet thickness [m] (tank.base_rgf.thickness; 0 = no sheet)."""
+    return float((c.get('base_rgf') or {}).get('thickness') or 0.0)
+
+
+# RGF k (properties.ins_tcx, piecewise linear in C with integer breakpoints): exact cumulative integral on a 1 K
+# grid, and the graphite one tabulated for inversion
+_RGF_T = np.arange(0.0, 3501.0, 1.0)
+_RGF_K = ins_tcx(_RGF_T + C2K)
+_RGF_CUM = np.concatenate([[0.0], np.cumsum(0.5 * (_RGF_K[1:] + _RGF_K[:-1]))])
+_KG_GRID = np.arange(-100.0, 3501.0, 1.0)
+_KG_GRID_CUM = _cum_kg(_KG_GRID)
+
+
+def _cum_rgf(T):
+    """int_0^T k_RGF dT [W/m], T in C (linear beyond the table)."""
+    T = np.asarray(T, float)
+    return (np.interp(T, _RGF_T, _RGF_CUM) + _RGF_K[-1] * np.maximum(T - _RGF_T[-1], 0.0)
+            - _RGF_K[0] * np.maximum(_RGF_T[0] - T, 0.0))
+
+
+def psi_rgf(a, b):
+    """int_a^b k_RGF dT [W/m] (properties.ins_tcx)."""
+    return float(_cum_rgf(b) - _cum_rgf(a))
+
+
+def rgf_head_area(cd, c, t=None):
+    """Area of the base RGF sheet that feeds one column [m2]: the column head section widened by 45 deg spreading
+    to the sheet's mid-thickness (round head: diameter + t; rectangle: (width + t)(thickness + t)), at most the area
+    per column. An estimate: the block above and the head below are graphite (near isothermal faces)."""
+    t = rgf_thickness(c) if t is None else t
+    col, A = c['columns'], cd.A_top
+    if _round(col, A):
+        a = math.pi / 4.0 * (math.sqrt(4.0 * A / math.pi) + t) ** 2
+    else:
+        a = (A / col['thickness'] + t) * (col['thickness'] + t)
+    return min(a, cd.pitch ** 2)
+
+
+def column_heat_rgf(cd, T_hot, T_floor, c):
+    """1-D heat through one built column under the base RGF sheet (sheet over the head area rgf_head_area, then
+    the column's graphite and oxide, the same heat in all three). -> (Q_1D, T_joint, T_column_top). No sheet ->
+    column_heat with the top at T_hot."""
+    t = rgf_thickness(c)
+    if t <= 0.0:
+        Q, Tj = column_heat(cd, T_hot, T_floor)
+        return Q, Tj, float(T_hot)
+    A_r = rgf_head_area(cd, c, t)
+    c_h = float(_cum_rgf(T_hot))
+
+    def temps(Q):
+        Tc = float(np.interp(c_h - Q * t / A_r, _RGF_CUM, _RGF_T))
+        Tj = float(np.interp(float(_cum_kg(Tc)) - Q * cd.S_g, _KG_GRID_CUM, _KG_GRID))
+        return Tc, Tj
+    Q0 = column_heat(cd, T_hot, T_floor)[0]          # no sheet: an upper bound
+    Q = brentq(lambda q: psi_oxide(T_floor, temps(q)[1], cd.oxide) / cd.S_ox - q, 0.0, Q0, xtol=1e-6)
+    Tc, Tj = temps(Q)
+    return Q, Tj, Tc
+
+
+def thermax_heat(T_hot, T_floor, c):
+    """Bottom Thermax heat flux [W/m2] under the base RGF sheet (sheet and Thermax in series) and the
+    sheet / Thermax interface temperature. -> (q, T_interface)"""
+    t, L = rgf_thickness(c), c['L_bot']
+    if t <= 0.0:
+        return float(phi_thermax(T_floor, T_hot)) / L, float(T_hot)
+    c_h = float(_cum_rgf(T_hot))
+    Ti = brentq(lambda x: (c_h - float(_cum_rgf(x))) / t - float(phi_thermax(T_floor, x)) / L,
+                T_floor, T_hot, xtol=1e-6)
+    return float(phi_thermax(T_floor, Ti)) / L, Ti
+
+
 def sigma_allow(T, col):
     """Creep-limited column allowable [Pa], T in C (brief §5.3):
     sigma_ref * exp[Q/(nR) (1/T - 1/T_ref)], capped at sigma_cap."""
@@ -272,8 +368,9 @@ def _stick_geometry(m):
     hc = m.cfg.get('heater', {}) if isinstance(m.cfg, dict) else {}
     A_h = None
     if hc.get('area_ratio'):
-        from .heater import element
-        A_h = (math.pi * element(hc, H, T_lo)['r_h'] * hc['area_ratio'] / 2.0) ** 2   # square cavity, side pi r / 2
+        from .heater import element, cavity
+        el = element(hc, H, T_lo)
+        A_h = cavity(el, el['r_h'] * hc['area_ratio'])['A']   # square (tube) or rectangle (hairpin)
     return dict(r_in=rin, r_out=rout, H=H, V=V, T_lo=T_lo, T_hi=T_hi, rho=rho, E_th=E_th, A_h=A_h,
                 L=float(m.L))
 
@@ -345,17 +442,31 @@ class HotZone:
         return math.pi * self.D_hot ** 2 / 4
 
 
-def cavity_webs(r_in, r_out, r_hcav, rot=None, layout='checkerboard', t_s=0.0, t_h=0.0):
+def cavity_webs(r_in, r_out, r_hcav, rot=None, layout='checkerboard', t_s=0.0, t_h=0.0, hcav_ab=None, info=None):
     """Graphite wall ('web') thickness between neighboring cavities of the layout (thermal/layout.py):
     stick-heater spacing d from the plan area per stick (layout.spacing). Stick and heater cavities are
     squares of side pi r / 2 (r_in, r_hcav: their perimeter-equivalent radii in the 1-D models), both
     turned `rot` deg (None: 0 or 45 deg, whichever has the thicker thinnest wall). A particulate bed: t_s, t_h
     the stick / heater cavity-wall plates; the webs are then the bed between the plates' outer faces.
+    hcav_ab (a, b) [m]: a rectangular heater cavity (hairpin heater, thermal.heater.cavity) instead of the
+    square; its turn relative to the stick cavities is searched too (layout.webs_rect). info: a dict that
+    gets rot (and hrot) used.
     -> (d, {'stick-heater', 'stick-stick', 'heater-heater'} [m])"""
     from . import layout as LY
+    S = LY.square_side(r_in) + 2 * t_s
+    if hcav_ab is not None:
+        a, b = (float(x) + 2 * t_h for x in hcav_ab)
+        d = LY.spacing(layout, r_out, r_in, a * b, t_wall=t_s)
+        r, hr, w = LY.webs_rect(layout, S, a, b, d, rot=rot)
+        if info is not None:
+            info.update(rot=r, hrot=hr)
+        return d, w
     S_h = LY.square_side(r_hcav) + 2 * t_h
     d = LY.spacing(layout, r_out, r_in, S_h ** 2, t_wall=t_s)
-    return d, LY.webs(layout, LY.square_side(r_in) + 2 * t_s, S_h, d, rot=rot)[1]
+    r, w = LY.webs(layout, S, S_h, d, rot=rot)
+    if info is not None:
+        info.update(rot=r, hrot=0.0)
+    return d, w
 
 
 def size_hot_zone(st, P_rated, duration_hr, A_hcav, layout='checkerboard'):
@@ -411,11 +522,13 @@ def tank_geometry(hz, c):
     r_i = hz.D_hot / 2
     D_t = hz.D_hot + 2 * c['t_side'] + 2 * c['c_shell']
     H_wd = c['H_wd'] if c['H_wd'] is not None else hz.L_ps + c['t_top']
-    H_t = c['L_bot'] + hz.H_block + c['t_top'] + H_wd + c['H_deck']
+    t_r = rgf_thickness(c)
+    H_t = c['L_bot'] + t_r + hz.H_block + c['t_top'] + H_wd + c['H_deck']
     A_hot = math.pi * r_i ** 2
-    # storage graphite + top Thermax, carried by the columns (sticks, liners and
+    # storage graphite + top Thermax + the base RGF sheet, carried by the columns (sticks, liners and
     # heaters hang from the deck; shade vanes, ~1% of block mass, are neglected)
-    p = G * ((hz.m_graphite + hz.m_walls) / A_hot + c['thermax']['rho'] * c['t_top'])
+    p = G * ((hz.m_graphite + hz.m_walls) / A_hot + c['thermax']['rho'] * c['t_top']
+             + float((c.get('base_rgf') or {}).get('rho', 0.0)) * t_r)
     w = []
     if not 10 <= H_t <= 30:
         w.append(f"H_tank {H_t:.1f} m outside the usual API 650 range 10-30 m")
@@ -491,28 +604,117 @@ class ColumnDesign:
     L_flare: float = 0.0    # m flare length (0: no flare)
     T_neck: float = 0.0     # C at the top of the flare (= joint T without a flare), at the design point
     oxide: str = 'dense_alumina'
+    area_rule: str = 'w_max'    # what sets the area per column: 'w_max' (creep at the hot face) | 'block' | 'pitch'
+    A_min: float = 0.0      # m2 smallest graphite section allowed (max of buckling and w_min)
+    neck_rule: str = 'creep'    # what sets the neck: 'creep' | 'buckling' | 'w_min'
+    P_cr: float = 0.0       # N Euler load of the neck section over L_bot
+    A_plate: float = 0.0    # m2 bearing plate per column (columns.plate_area, at most the area per column)
     warnings: list = field(default_factory=list)
 
 
+def _round(col, A):
+    """True where a section of area A is round (narrower than the thickness, columns.round_below_thickness)."""
+    t = col['thickness']
+    return bool(col.get('round_below_thickness', True)) and A < t * t
+
+
+def section_width(A, col):
+    """Width of a column section of area A [m]: the diameter where it is round, else A / thickness."""
+    return math.sqrt(4.0 * A / math.pi) if _round(col, A) else A / col['thickness']
+
+
+def section_label(A, col):
+    """'101 mm dia' (round) or '513 x 230 mm' (rectangle)."""
+    w = section_width(A, col) * 1e3
+    return f"{w:.0f} mm dia" if _round(col, A) else f"{w:.0f} x {col['thickness'] * 1e3:.0f} mm"
+
+
+def section_I(A, col):
+    """Weakest-axis second moment of area [m4] of a column section of area A."""
+    if _round(col, A):
+        return A * A / (4.0 * math.pi)
+    t = col['thickness']
+    w = A / t
+    return min(w * t ** 3, t * w ** 3) / 12.0
+
+
+def buckling_area(F, L_bot, col):
+    """Smallest section whose Euler load over the column height, pi^2 E I / (K L_bot)^2, is buckling_sf x F."""
+    I_req = col.get('buckling_sf', 3.0) * F * (col.get('buckling_K', 1.0) * L_bot) ** 2 / (
+        math.pi ** 2 * col.get('E_graphite', 10.0e9))
+    hi = 1.0
+    while section_I(hi, col) < I_req:
+        hi *= 4.0
+    return brentq(lambda A: section_I(A, col) - I_req, 1e-12, hi, xtol=1e-12, rtol=1e-10)
+
+
+def min_section(col):
+    """Area of the w_min section [m2] (round of diameter w_min where narrower than the thickness); 0 if None."""
+    w = col.get('w_min')
+    if not w:
+        return 0.0
+    t = col['thickness']
+    if col.get('round_below_thickness', True) and w < t:
+        return math.pi * w * w / 4.0
+    return w * t
+
+
+def _flare_piece(A1, A2, col, tan):
+    """One flare piece of a single shape from A1 up to A2 (width or diameter grows by 2 tan per m)."""
+    if A2 <= A1:
+        return 0.0, 0.0, 0.0
+    if _round(col, 0.5 * (A1 + A2)):
+        D1, D2 = math.sqrt(4 * A1 / math.pi), math.sqrt(4 * A2 / math.pi)
+        return ((D2 - D1) / (2 * tan), 4.0 / math.pi * (1 / D1 - 1 / D2) / (2 * tan),
+                math.pi * (D2 ** 3 - D1 ** 3) / (24 * tan))
+    t = col['thickness']
+    L = 0.5 * (A2 - A1) / t / tan
+    return L, L * math.log(A2 / A1) / (A2 - A1), 0.5 * L * (A1 + A2)
+
+
 def flare_geometry(A_neck, A_ox, col):
-    """Graphite foot flare from the neck section A_neck out to the oxide post's section A_ox at the same
-    thickness: the width grows linearly, each side at columns.flare_angle from vertical. No flare when the
-    angle is None / 0 or the oxide post is not wider than the neck. -> (L_f, S_f = int dz/A, V_f)"""
+    """Graphite foot flare from the neck section A_neck out to the oxide post's section A_ox: the width (or
+    diameter, for a round section) grows linearly, each side at columns.flare_angle from vertical. A round
+    neck under a rectangular post flares round up to the thickness-square area, then as a rectangle. No flare
+    when the angle is None / 0 or the oxide post is not wider than the neck. -> (L_f, S_f = int dz/A, V_f)"""
     ang = col.get('flare_angle')
     if not ang or A_ox <= A_neck:
         return 0.0, 0.0, 0.0
-    t = col['thickness']
-    L_f = 0.5 * (A_ox - A_neck) / t / math.tan(math.radians(float(ang)))
-    return L_f, L_f * math.log(A_ox / A_neck) / (A_ox - A_neck), 0.5 * L_f * (A_ox + A_neck)
+    tan = math.tan(math.radians(float(ang)))
+    t2 = col['thickness'] ** 2
+    if col.get('round_below_thickness', True) and A_neck < t2 < A_ox:
+        parts = (_flare_piece(A_neck, t2, col, tan), _flare_piece(t2, A_ox, col, tan))
+        return tuple(sum(p[i] for p in parts) for i in range(3))
+    return _flare_piece(A_neck, A_ox, col, tan)
+
+
+def flare_profile(A_neck, A_ox, col, n=60):
+    """Flare section against height s up from the joint (0 .. L_f): -> (s, A(s)); empty without a flare."""
+    L_f = flare_geometry(A_neck, A_ox, col)[0]
+    if L_f == 0.0:
+        return np.zeros(0), np.zeros(0)
+    A = np.geomspace(A_ox, A_neck, n)
+    s = np.array([flare_geometry(a, A_ox, col)[0] for a in A])
+    return s, A
+
+
+def column_area(p_bear, T_hot, col):
+    """Load-bearing area per column [m2] and its rule: columns.pitch (if set) -> pitch^2 ('pitch'); else the
+    smaller of the capacity area, sigma_allow(T_hot) w_max thickness / p_bear ('w_max'), and half a storage
+    brick's footprint, block_length x block_width / 2 (each brick rests on 2 columns; 'block')."""
+    if col.get('pitch') is not None:
+        return float(col['pitch']) ** 2, 'pitch'
+    A_cap = float(sigma_allow(T_hot, col)) * col['w_max'] * col['thickness'] / p_bear
+    if col.get('block_length') and col.get('block_width'):
+        A_blk = 0.5 * float(col['block_length']) * float(col['block_width'])
+        if A_blk < A_cap:
+            return A_blk, 'block'
+    return A_cap, 'w_max'
 
 
 def column_pitch(p_bear, T_hot, col):
-    """Square-grid pitch [m]: tributary area = column capacity / areal load, where the
-    capacity is the largest graphite section (w_max x thickness, at the hot face) at its
-    creep allowable. columns.pitch (if set) overrides."""
-    if col.get('pitch') is not None:
-        return float(col['pitch'])
-    return math.sqrt(float(sigma_allow(T_hot, col)) * col['w_max'] * col['thickness'] / p_bear)
+    """Square-grid pitch [m] = sqrt(column_area): the grid spacing with the same column count."""
+    return math.sqrt(column_area(p_bear, T_hot, col)[0])
 
 
 def design_columns(A_hot, p_bear, T_hot, T_floor, L_bot, col, pitch=None):
@@ -530,13 +732,23 @@ def design_columns(A_hot, p_bear, T_hot, T_floor, L_bot, col, pitch=None):
     down to the neck temperature T_n) and a flare of fixed shape (the neck section A_g(T_n) widening to A_ox
     at the joint). With the joint at T1 the neck temperature solves Q S_f = Psi_g(T1, T_n), where
     Q = (I(T_n) + A_ox Psi_ox(T_floor, T1)) / (L_bot - L_f): the 1-D heat is the same in every part and the
-    three lengths add to L_bot."""
-    p = column_pitch(p_bear, T_hot, col) if pitch is None else float(pitch)
-    N = A_hot / p ** 2
-    F = p_bear * p ** 2
+    three lengths add to L_bot.
+
+    Area per column (column_area): the w_max creep capacity, or half a storage brick where that is smaller.
+    The section is A_g(T) = max(F / sigma_allow(T), A_min) at every height, so the column is just large enough
+    for its load; A_min = the larger of the buckling section (buckling_area: Euler at the neck over L_bot)
+    and the optional w_min. Sections narrower than the thickness are round (columns.round_below_thickness)."""
+    if pitch is None:
+        A_c, rule = column_area(p_bear, T_hot, col)
+    else:
+        A_c, rule = float(pitch) ** 2, 'pitch'
+    p = math.sqrt(A_c)
+    N = A_hot / A_c
+    F = p_bear * A_c
     T1 = col['T1']
     ox = col.get('oxide', 'dense_alumina')
-    A_min = col['w_min'] * col['thickness']      # rectangular section: width varies, thickness fixed
+    A_bk, A_w = buckling_area(F, L_bot, col), min_section(col)
+    A_min = max(A_bk, A_w)
     A_ox = F / col['sigma_ox']
     w = []
     Tg = np.linspace(T_floor, T_hot, 4001)
@@ -600,10 +812,25 @@ def design_columns(A_hot, p_bear, T_hot, T_floor, L_bot, col, pitch=None):
         w.append(f"oxide segment length {L_ox:.3f} m <= 0")
     V_g = J_of(Tn) / Q1 + V_f
     V_ox = A_ox * max(L_ox, 0.0)
+    A_n = A_g(Tn)
+    neck = 'creep' if F / float(sigma_allow(Tn, col)) >= A_min else ('buckling' if A_bk >= A_w else 'w_min')
+    P_cr = math.pi ** 2 * col.get('E_graphite', 10.0e9) * section_I(A_n, col) / (
+        col.get('buckling_K', 1.0) * L_bot) ** 2
     return ColumnDesign(N_col=N, pitch=p, F=F, A_top=A_g(T_hot), A_joint=A_ox if L_f > 0 else A_g(Tj), A_ox=A_ox,
                         L_g=L_g, L_ox=L_ox, V_g=V_g, V_ox=V_ox, A_mean=(V_g + V_ox) / L_bot,
                         S_g=psi_graphite(Tj, T_hot) / Q1, S_ox=max(L_ox, 1e-9) / A_ox, T_design=T_hot,
-                        T_floor_design=T_floor, A_neck=A_g(Tn), L_flare=L_f, T_neck=Tn, oxide=ox, warnings=w)
+                        T_floor_design=T_floor, A_neck=A_n, L_flare=L_f, T_neck=Tn, oxide=ox, area_rule=rule,
+                        A_min=A_min, neck_rule=neck, P_cr=P_cr, A_plate=min(col['plate_area'], A_c), warnings=w)
+
+
+def rgf_bearing(cd, c):
+    """Bearing stress of a column head on the base RGF sheet [Pa] (F / A_top) and whether it is within
+    base_rgf.sigma_allow (None when there is no sheet or no allowable). -> (stress, ok)"""
+    if rgf_thickness(c) <= 0.0:
+        return 0.0, None
+    s = cd.F / cd.A_top
+    sa = (c.get('base_rgf') or {}).get('sigma_allow')
+    return s, (None if not sa else bool(s <= float(sa)))
 
 
 def column_heat(cd, T_hot, T_floor):
@@ -616,15 +843,18 @@ def column_heat(cd, T_hot, T_floor):
 
 
 def bottom_heat(cd, A_hot, T_hot, T_floor, c):
-    """Total bottom heat [W] at the given faces -> dict."""
+    """Total bottom heat [W] at the given faces (T_hot = the block's underside; with the base RGF sheet the
+    columns and the bottom Thermax start below it: column_heat_rgf, thermax_heat) -> dict."""
     col = c['columns']
-    Q1, Tj = column_heat(cd, T_hot, T_floor)
+    Q1, Tj, T_top = column_heat_rgf(cd, T_hot, T_floor, c)
+    q_thx, T_thx = thermax_heat(T_hot, T_floor, c)
     Q_col = col['f_3D'] * Q1
-    Q_thx = (A_hot - cd.N_col * cd.A_mean) * phi_thermax(T_floor, T_hot) / c['L_bot']
+    Q_thx = (A_hot - cd.N_col * cd.A_mean) * q_thx
     Q = cd.N_col * Q_col + Q_thx
     return dict(Q_bot=Q, Q_col_each=Q_col, Q_col_total=cd.N_col * Q_col, Q_thx=Q_thx,
-                q_bot=Q / A_hot, col_share=cd.N_col * Q_col / Q, T_joint=Tj,
-                Q_col_foot=col.get('f_foot', 1.0) * Q1)      # heat at the column foot (spot check)
+                q_bot=Q / A_hot, col_share=cd.N_col * Q_col / Q, T_joint=Tj, T_col_top=T_top, T_thx_top=T_thx,
+                Q_col_foot=col.get('f_foot', 1.0) * Q1,      # heat at the column foot (spot check)
+                A_plate=getattr(cd, 'A_plate', 0.0) or col['plate_area'])
 
 
 # --------------------------------------------------------------------------
@@ -637,11 +867,12 @@ def floor_limit(c):
     return float(f['T_limit_design']) if f.get('T_limit_design') is not None else float(f['T_limit_annexM'])
 
 
-def floor_air(Q_bot, q_bot, Q_col_foot, D_tank, T_in, c):
+def floor_air(Q_bot, q_bot, Q_col_foot, D_tank, T_in, c, A_plate=None):
     """Finned floor, single pass across the tank (flow length = D_tank). The air warms
     linearly along the path, so the floor maximum and the column hot spot are at the
     OUTLET end: T_air,out = T_in + dT_air. Column spot: the column-foot heat (Q_col_foot,
-    f_foot x 1-D) over the bearing plate area, above the background flux q_bot."""
+    f_foot x 1-D) over the bearing plate area (A_plate; None -> columns.plate_area), above the background
+    flux q_bot."""
     f = c['floor']
     s = f['fin_pitch'] - f['fin_t']
     H_ch = f['fin_h'] + f['channel_clearance']
@@ -656,7 +887,7 @@ def floor_air(Q_bot, q_bot, Q_col_foot, D_tank, T_in, c):
     Vdot = f['v_air'] * D_tank * s * H_ch / f['fin_pitch']
     dT = Q_bot / (AIR['rho'] * Vdot * AIR['cp'])
     T_max = T_in + dT + q_bot / h_eff
-    q_col = Q_col_foot / c['columns']['plate_area']
+    q_col = Q_col_foot / (A_plate or c['columns']['plate_area'])
     dp = (ff * D_tank / D_h + f['K_minor']) * AIR['rho'] * f['v_air'] ** 2 / 2
     return dict(h=h, Re=Re, eta_fin=eta, h_eff=h_eff, Vdot=Vdot, dT_air=dT,
                 T_floor_avg=T_in + 0.5 * dT + q_bot / h_eff, T_floor_max=T_max,
@@ -668,12 +899,12 @@ def bottom_and_floor(cd, A_hot, D_tank, T_hot, T_in, c, tol=1e-3, max_iter=60, T
     """Bottom stack + floor solved together (floor average = cold face). T_floor pins it."""
     if T_floor is not None:
         b = bottom_heat(cd, A_hot, T_hot, T_floor, c)
-        fl = floor_air(b['Q_bot'], b['q_bot'], b['Q_col_foot'], D_tank, T_in, c)
+        fl = floor_air(b['Q_bot'], b['q_bot'], b['Q_col_foot'], D_tank, T_in, c, b['A_plate'])
         return b, fl, dict(converged=True, n_iter=0, T_floor=T_floor)
     Tf = T_in + 30.0
     for it in range(max_iter):
         b = bottom_heat(cd, A_hot, T_hot, Tf, c)
-        fl = floor_air(b['Q_bot'], b['q_bot'], b['Q_col_foot'], D_tank, T_in, c)
+        fl = floor_air(b['Q_bot'], b['q_bot'], b['Q_col_foot'], D_tank, T_in, c, b['A_plate'])
         if abs(fl['T_floor_avg'] - Tf) < tol:
             return b, fl, dict(converged=True, n_iter=it + 1, T_floor=Tf)
         Tf = fl['T_floor_avg']
@@ -693,7 +924,8 @@ def losses(T_side, T_top, T_bot, geo, hz, cd, c, T_air=None):
     tot = Q_side + Q_edge + Q_top + b['Q_bot']
     return dict(Q_side=Q_side, Q_edge=Q_edge, Q_top=Q_top, Q_bot=b['Q_bot'], Q_bot_col=b['Q_col_total'],
                 Q_bot_thx=b['Q_thx'], Q_total=tot, q_bot=b['q_bot'], T_shell=T_shell,
-                T_ins_top=T_ins_top, T_deck=T_deck, T_joint=b['T_joint'], T_floor_avg=fl['T_floor_avg'],
+                T_ins_top=T_ins_top, T_deck=T_deck, T_joint=b['T_joint'], T_col_top=b['T_col_top'],
+                T_thx_top=b['T_thx_top'], T_floor_avg=fl['T_floor_avg'],
                 T_floor_max=fl['T_floor_max'], P_fan=fl['P_fan'], floor_converged=it['converged'])
 
 
@@ -723,16 +955,20 @@ def costs(hz, geo, cd, fl_design, c):
     n_pen = hz.N_ps + hz.N_h
     lines['gas tightness, nozzles'] = dict(qty=[n_pen] * 3, unit='penetrations',
                                            cost=[k['gas_tight_fixed'][i] + k['per_penetration'][i] * n_pen for i in i3])
-    H_side = c['L_bot'] + hz.H_block + c['t_top']
+    t_r = rgf_thickness(c)
+    H_side = c['L_bot'] + t_r + hz.H_block + c['t_top']
     V_side = math.pi * (geo.r_o ** 2 - geo.r_i ** 2) * H_side
     V_top = geo.A_hot * c['t_top']
     V_bot = geo.A_hot * c['L_bot'] - cd.N_col * (cd.V_g + cd.V_ox)
     for nm, V in (('Thermax side', V_side), ('Thermax top', V_top), ('Thermax bottom', V_bot)):
         add(nm, V * th['rho'], k['thermax_per_kg'], 'kg')
+    V_rgf = geo.A_hot * t_r
+    add('base RGF sheet', V_rgf, k.get('base_rgf_per_m3', 0.0), 'm3')
     col = c['columns']
     add('column graphite', cd.N_col * cd.V_g * col['rho_graphite'], k['column_graphite_per_kg'], 'kg')
     add('oxide posts', cd.N_col * cd.V_ox * col['rho_oxide'], k['oxide_per_kg'], 'kg')
-    add('bearing plates', cd.N_col * c['columns']['plate_area'] * k['bearing_plate_t'] * RHO_STEEL,
+    add('bearing plates', cd.N_col * (getattr(cd, 'A_plate', 0.0) or c['columns']['plate_area'])
+        * k['bearing_plate_t'] * RHO_STEEL,
         k['structural_steel_per_kg'], 'kg')
     add('column tie grid', cd.N_col, k['tie_grid'], 'columns')
     add('floor plate, fins, welds', A_t, k['floor_per_m2'], 'm2')
@@ -744,7 +980,7 @@ def costs(hz, geo, cd, fl_design, c):
     groups = {
         'containment': ('tank shell', 'tank bottom', 'roof, ring girder, wind girders', 'deck trusses',
                         'gas tightness, nozzles'),
-        'insulation': ('Thermax side', 'Thermax top', 'Thermax bottom'),
+        'insulation': ('Thermax side', 'Thermax top', 'Thermax bottom', 'base RGF sheet'),
         'supports': ('column graphite', 'oxide posts', 'bearing plates', 'column tie grid'),
         'floor & foundation': ('floor plate, fins, welds', 'HT slab, rails, firebrick', 'cellular glass',
                                'structural mat', 'fans, louvres, exhaust, controls'),
@@ -754,7 +990,8 @@ def costs(hz, geo, cd, fl_design, c):
     weights = dict(steel_t=m_shell + m_bot + m_roof, deck_t=float(m_deck[1]),
                    thermax_t=(V_side + V_top + V_bot) * th['rho'] / 1e3,
                    column_graphite_t=cd.N_col * cd.V_g * col['rho_graphite'] / 1e3,
-                   oxide_t=cd.N_col * cd.V_ox * col['rho_oxide'] / 1e3)
+                   oxide_t=cd.N_col * cd.V_ox * col['rho_oxide'] / 1e3,
+                   base_rgf_t=V_rgf * float((c.get('base_rgf') or {}).get('rho', 0.0)) / 1e3)
     return dict(lines=lines, groups=by_group, total=tot.tolist(), storage_graphite=storage_g, weights=weights)
 
 
@@ -791,7 +1028,7 @@ class TankResult:
     def summary(self):
         """Printable report (multi-line str)."""
         hz, g, cd, L = self.hz, self.geo, self.cols, self.loss_cycle
-        _t = self.cfg['columns']['thickness']
+        _c = self.cfg['columns']
         E = hz.E_th
         lo, mid, hi = self.cost['total']
         e_th = E / 3.6e6
@@ -807,12 +1044,21 @@ class TankResult:
             f"Tank: D {g.D_tank:.1f} m x H {g.H_tank:.1f} m (withdrawal {g.H_wd:.1f} m), bearing "
             f"{g.p_bear / 1e3:.0f} kPa, foundation {self.foundation_pressure / 1e3:.0f} kPa "
             f"(allowable {self.cfg['soil_allowable'] / 1e3:.0f})",
-            f"Columns: {cd.N_col:.0f} @ {cd.pitch:.2f} m pitch ({cd.F / 1e3:.0f} kN each), graphite width "
-            f"{cd.A_top / _t * 1e3:.0f} -> {cd.A_neck / _t * 1e3:.0f} mm"
-            + (f", flared to {cd.A_joint / _t * 1e3:.0f} mm over {cd.L_flare:.2f} m" if cd.L_flare > 0 else '')
-            + f" x {_t * 1e3:.0f} mm ({cd.L_g:.2f} m) + {cd.oxide.replace('_', ' ')} "
-            f"{cd.A_ox / _t * 1e3:.0f} mm wide ({cd.L_ox:.2f} m), graphite {self.cost['weights']['column_graphite_t']:.0f} t, f_3D "
-            f"{self.cfg['columns']['f_3D']:.2f}",
+            f"Columns: {cd.N_col:.0f} @ {cd.pitch:.2f} m pitch ({cd.pitch ** 2:.2f} m2 each, set by "
+            f"{_AREA_RULE.get(cd.area_rule, cd.area_rule)}; {cd.F / 1e3:.0f} kN each), graphite "
+            f"{section_label(cd.A_top, _c)} -> neck {section_label(cd.A_neck, _c)} ({cd.neck_rule})"
+            + (f", flared to {section_label(cd.A_joint, _c)} over {cd.L_flare:.2f} m" if cd.L_flare > 0 else '')
+            + f" ({cd.L_g:.2f} m) + {cd.oxide.replace('_', ' ')} {section_label(cd.A_ox, _c)} ({cd.L_ox:.2f} m); "
+            f"neck buckling {cd.P_cr / cd.F:.1f} x load; graphite {self.cost['weights']['column_graphite_t']:.0f} t, "
+            f"f_3D {self.cfg['columns']['f_3D']:.2f}",
+        ]
+        t_r = rgf_thickness(self.cfg)
+        if t_r > 0:
+            s_r = rgf_bearing(cd, self.cfg)[0]
+            lines.append(f"Base RGF sheet: {t_r * 1e3:.1f} mm under the whole storage zone ({self.geo.A_hot * t_r:.0f} m3); "
+                         f"at the peak the column tops run at {self.loss_peak['T_col_top']:.0f} C and the bottom "
+                         f"Thermax top at {self.loss_peak['T_thx_top']:.0f} C; head bearing {s_r / 1e6:.2f} MPa")
+        lines += [
             "Losses [kW]       side   edges     top  bottom (col / Thermax)   total   %/day",
         ]
         for nm, d in (('peak (T_max)', self.loss_peak), ('cycle average', L)):
@@ -845,6 +1091,86 @@ class TankResult:
                          f"{sc['E_stick_e_net_kWh']:.0f} kWh ({sc['penalty_frac'] * 100:.1f}%)")
         lines += [f"WARNING: {w}" for w in self.warnings]
         return '\n'.join(lines)
+
+
+_AREA_RULE = {'w_max': 'w_max creep capacity', 'block': 'half a storage brick', 'pitch': 'columns.pitch'}
+
+
+def column_record(tr):
+    """JSON-ready record of a TankResult's support columns (the optimizer row's 'columns'; the run report's
+    support-column section rebuilds the ColumnDesign from it with column_design_from)."""
+    import dataclasses as _dc
+    cd, c = tr.cols, tr.cfg
+    col = {k: v for k, v in c['columns'].items() if v is None or isinstance(v, (int, float, str, bool))}
+    cl = tr.cost['lines']
+    return dict(
+        design={k: v for k, v in _dc.asdict(cd).items() if k != 'warnings'}, cfg=col,
+        p_bear=float(tr.geo.p_bear), A_hot=float(tr.geo.A_hot), L_bot=float(c['L_bot']),
+        T_joint_C=float(tr.design['T_joint']),
+        rgf_t=rgf_thickness(c), T_col_top_C=float(tr.design['T_col_top']), T_thx_top_C=float(tr.design['T_thx_top']),
+        rgf_bearing_MPa=rgf_bearing(cd, c)[0] / 1e6,
+        rgf_sigma_allow_MPa=(float(c['base_rgf']['sigma_allow']) / 1e6
+                             if (c.get('base_rgf') or {}).get('sigma_allow') else None),
+        Q_col_peak_kW=tr.loss_peak['Q_bot_col'] / 1e3, Q_thx_peak_kW=tr.loss_peak['Q_bot_thx'] / 1e3,
+        Q_col_cycle_kW=tr.loss_cycle['Q_bot_col'] / 1e3, Q_thx_cycle_kW=tr.loss_cycle['Q_bot_thx'] / 1e3,
+        Q_total_cycle_kW=tr.loss_cycle['Q_total'] / 1e3,
+        T_floor_col_C=float(tr.floor_design['T_floor_col']), T_floor_max_C=float(tr.floor_design['T_floor_max']),
+        column_graphite_t=float(tr.cost['weights']['column_graphite_t']),
+        oxide_t=float(tr.cost['weights']['oxide_t']),
+        costs={k: float(cl[k]['cost'][1]) for k in ('column graphite', 'oxide posts', 'bearing plates',
+                                                     'column tie grid') if k in cl})
+
+
+def column_profile(cd, col, T_hot=None):
+    """Width and 1-D temperature against height for a column at its design point (T_hot None -> cd.T_design):
+    oxide post, the graphite flare (fixed linear shape) and the graded graphite section (area from the creep
+    allowable, at least cd.A_min). -> dict(Tg, wg, Ag, yg (graphite, from the joint up), To, wo, yo (oxide),
+    Tj joint T, Q1 1-D heat [W]); heights from the floor plate, widths = width or diameter [m]."""
+    T_hot = cd.T_design if T_hot is None else T_hot
+    Q1, Tj = column_heat(cd, T_hot, cd.T_floor_design)
+    Tn = cd.T_neck if cd.L_flare > 0 else Tj
+    Tg = np.linspace(Tn, T_hot, 600)
+    Ag = np.maximum(cd.F / sigma_allow(Tg, col), cd.A_min)
+    kA = k_graphite(Tg) * Ag
+    zg = np.concatenate([[0.0], np.cumsum(0.5 * (kA[1:] + kA[:-1]) * np.diff(Tg))]) / Q1
+    if cd.L_flare > 0:
+        s, A_s = flare_profile(cd.A_neck, cd.A_ox, col, n=60)       # up from the joint
+        S_s = np.concatenate([[0.0], np.cumsum(0.5 * (1 / A_s[1:] + 1 / A_s[:-1]) * np.diff(s))])
+        Tf = np.array([Tj] + [brentq(lambda x: psi_graphite(Tj, x) - Q1 * v, Tj, T_hot, xtol=1e-6)
+                              for v in S_s[1:]])
+        Tg, Ag = np.concatenate([Tf, Tg[1:]]), np.concatenate([A_s, Ag[1:]])
+        zg = np.concatenate([s, cd.L_flare + zg[1:]])
+    To = np.linspace(cd.T_floor_design, Tj, 100)
+    zo = np.array([cd.A_ox * psi_oxide(cd.T_floor_design, x, cd.oxide) / Q1 for x in To])
+    wd = np.vectorize(lambda a: section_width(float(a), col))
+    return dict(Tg=Tg, wg=wd(Ag), Ag=Ag, yg=cd.L_ox + zg, To=To, wo=np.full_like(To, section_width(cd.A_ox, col)),
+                yo=zo, Tj=Tj, Q1=Q1)
+
+
+def column_profile_rgf(cd, col, t_rgf):
+    """column_profile of the same column (designed at cd.T_design) under a base RGF sheet of thickness t_rgf:
+    the 1-D heat through sheet + column at the design point (column_heat_rgf) and the temperatures it gives at
+    the column's heights. -> column_profile's dict with Tg, To, Tj, Q1 replaced, plus T_top (column top) and
+    T_block (= cd.T_design); without a sheet column_profile's own, T_top = T_block."""
+    pr = column_profile(cd, col)
+    if not t_rgf or t_rgf <= 0.0:
+        return dict(pr, T_top=cd.T_design, T_block=cd.T_design)
+    c = dict(columns=col, base_rgf=dict(thickness=float(t_rgf)))
+    Q, Tj, Tc = column_heat_rgf(cd, cd.T_design, cd.T_floor_design, c)
+    y, inv = pr['yg'], 1.0 / pr['Ag']
+    seg = 0.5 * (inv[1:] + inv[:-1]) * np.diff(y)
+    S = np.concatenate([np.cumsum(seg[::-1])[::-1], [0.0]])     # int_y^top dz/A
+    Tg = np.interp(float(_cum_kg(Tc)) - Q * S, _KG_GRID_CUM, _KG_GRID)
+    Tf = cd.T_floor_design
+    To = np.array([Tf] + [brentq(lambda x: psi_oxide(Tf, x, cd.oxide) - Q * yo / cd.A_ox, Tf, Tc, xtol=1e-6)
+                          for yo in pr['yo'][1:]])
+    return dict(pr, Tg=Tg, To=To, Tj=Tj, Q1=Q, T_top=Tc, T_block=cd.T_design)
+
+
+def column_design_from(rec):
+    """ColumnDesign from a column_record (fields the record lacks keep their defaults)."""
+    names = {f.name for f in fields(ColumnDesign)}
+    return ColumnDesign(**{k: v for k, v in rec['design'].items() if k in names})
 
 
 def _design_bottom(geo, c, T_max):
@@ -916,6 +1242,11 @@ def _system(hz, c, T_max, hist=None, stick=None):
         warn.append(f"column spot {fl['T_floor_col']:.0f} C > {T_lim:.0f} C (floor design limit; "
                     "known fix: concentrate fins under column lines; not modeled)")
     peak = losses(T_max, T_max, T_max, geo, hz, cd, c)
+    s_rgf, s_rgf_ok = rgf_bearing(cd, c)
+    if s_rgf_ok is False:
+        warn.append(f"column heads bear {s_rgf / 1e6:.2f} MPa on the base RGF sheet > its allowable "
+                    f"{c['base_rgf']['sigma_allow'] / 1e6:.2f} MPa (base_rgf.sigma_allow, PLACEHOLDER): the heads "
+                    "need a bearing cap or a stronger sheet (not modeled)")
 
     def loss_fn(T_hot, T_top=None, T_bot=None):
         return losses(T_hot, T_hot if T_top is None else T_top, T_hot if T_bot is None else T_bot,
@@ -943,7 +1274,8 @@ def _system(hz, c, T_max, hist=None, stick=None):
                                  + fl_c['fin_h'] * fl_c['fin_t'] / fl_c['fin_pitch']))
     m_hung = fd['hung_kg_per_pair'] * 0.5 * (hz.N_ps + hz.N_h)
     W = (hz.m_graphite + hz.m_walls + m_hung + m_floor_m2 * geo.A_tank
-         + 1e3 * (w['thermax_t'] + w['column_graphite_t'] + w['oxide_t'] + w['steel_t'] + w['deck_t'])) * G
+         + 1e3 * (w['thermax_t'] + w['column_graphite_t'] + w['oxide_t'] + w['steel_t'] + w['deck_t']
+                  + w.get('base_rgf_t', 0.0))) * G
     p_found = W / geo.A_tank
     if p_found > c['soil_allowable']:
         warn.append(f"foundation pressure {p_found / 1e3:.0f} kPa > soil allowable {c['soil_allowable'] / 1e3:.0f} kPa")
@@ -1079,8 +1411,11 @@ def calibrate_f3d(cfg_tank=None, Q_target=774e3, A_hot=982.0, pitch=1.70, L_bot=
     L_graphite: v3 graphite segment length if known (joint T becomes an output).
     Valid only near the v3 column geometry. -> dict."""
     c = merge_defaults(cfg_tank)
-    c['columns'] = dict(c['columns'], pitch=pitch, T1=T1, L_graphite=L_graphite)   # FEA pitch, not computed
+    # FEA pitch, not computed; the v3 column itself: rectangular, 135 mm foot, no brick limit or buckling floor
+    c['columns'] = dict(c['columns'], pitch=pitch, T1=T1, L_graphite=L_graphite, w_min=0.135,
+                        round_below_thickness=False, block_length=None, block_width=None, buckling_sf=1e-9)
     c['L_bot'] = L_bot
+    c['base_rgf'] = dict(c['base_rgf'], thickness=0.0)     # the v3 FEA had no base RGF sheet
     p_bear = G * (m_graphite / A_hot + c['thermax']['rho'] * t_top)
     cd = design_columns(A_hot, p_bear, T_hot, T_floor, L_bot, c['columns'])
 

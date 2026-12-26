@@ -57,7 +57,7 @@ from scipy.sparse.linalg import splu
 from . import layout as LY
 from . import plan2d as P2
 from .properties import (storage_rho, storage_cp, storage_tcx, graphite_emissivity, thermax_tcx,
-                         THERMAX_K0, THERMAX_B)
+                         THERMAX_K0, THERMAX_B, thermax_k_mult)
 
 SIGMA = 5.670374419e-8
 C2K = 273.15
@@ -127,11 +127,13 @@ def _calibrate(tab, rd):
 # --------------------------------------------------------------------------
 # grid
 # --------------------------------------------------------------------------
-def build_plant_grid(lay, d, S_cav, S_hcav, rot, R_hot, R_o, dx, l_oct=None, r_heater=None):
+def build_plant_grid(lay, d, S_cav, S_hcav, rot, R_hot, R_o, dx, l_oct=None, r_heater=None, hcav_ab=None, hrot=0.0,
+                     legs=None):
     """Grid of the whole plant: cavities (square, turned rot), graphite (inside layout.graphite_outline, less
-    the cavities), Thermax (the rest inside R_o). -> dict like plan2d.build_grid plus mat (graphite / thermax
-    per unknown), r (radius per unknown), outer [(cell, ell)] boundary faces, region (nearest heater per
-    graphite unknown, -1 for Thermax), sites."""
+    the cavities), Thermax (the rest inside R_o). Hairpin heater: hcav_ab = (a, b) rectangular heater cavities
+    turned rot + hrot, legs = dict(r, pitch) the two leg circles (as plan2d.build_grid). -> dict like
+    plan2d.build_grid plus mat (graphite / thermax per unknown), r (radius per unknown), outer [(cell, ell)]
+    boundary faces, region (nearest heater per graphite unknown, -1 for Thermax), sites."""
     from scipy.spatial import cKDTree
     st = np.asarray(lay['sticks'], float) * d
     he = np.asarray(lay['heaters'], float) * d
@@ -142,11 +144,17 @@ def build_plant_grid(lay, d, S_cav, S_hcav, rot, R_hot, R_o, dx, l_oct=None, r_h
     x = -Lh + (np.arange(nx) + 0.5) * h
     X, Y = np.meshgrid(x, x)
     R = np.hypot(X, Y)
+    hx = {} if hcav_ab is None else dict(a=float(hcav_ab[0]), b=float(hcav_ab[1]), rot=float(rot) + float(hrot))
     cavities = [dict(kind='stick', c=c, rot=float(rot), side=float(S_cav), n=i) for i, c in enumerate(st)] + \
-               [dict(kind='heater', c=c, rot=float(rot), side=float(S_hcav), n=i) for i, c in enumerate(he)]
+               [dict(dict(kind='heater', c=c, rot=float(rot), side=float(S_hcav), n=i), **hx) for i, c in enumerate(he)]
     cav_id = -np.ones(X.shape, int)
     for k, cav in enumerate(cavities):
-        cav_id[P2._in_square(X, Y, cav['c'], cav['side'], rot)] = k
+        if 'a' in cav:
+            cav_id[P2._in_rect(X, Y, cav['c'], cav['a'], cav['b'], cav['rot'])] = k
+        else:
+            cav_id[P2._in_square(X, Y, cav['c'], cav['side'], rot)] = k
+    leg_off = ([P2._rotm(float(rot) + float(hrot)) @ np.array([s * 0.5 * float(legs['pitch']), 0.0]) for s in (1, -1)]
+               if legs else None)
     from matplotlib.path import Path
     outline = LY.graphite_outline(lay) * d
     inside = Path(outline).contains_points(np.column_stack([X.ravel(), Y.ravel()]), radius=1e-9).reshape(X.shape)
@@ -165,10 +173,15 @@ def build_plant_grid(lay, d, S_cav, S_hcav, rot, R_hot, R_o, dx, l_oct=None, r_h
             k = int(nb[i, jj])
             cav = cavities[k]
             px, py = x[jj] + dj * h / 2, x[i] + di * h / 2
-            ng = P2._normal(px, py, cav['c'], rot)
+            ng = (P2._normal_rect(px, py, cav['c'], cav['a'], cav['b'], cav['rot']) if 'a' in cav
+                  else P2._normal(px, py, cav['c'], rot))
             ell = flen / (abs(ng[0]) + abs(ng[1]))
-            body = (('poly', oct0 + cav['c']) if oct0 is not None else None) if cav['kind'] == 'stick' else \
-                (('circle', cav['c'], r_heater) if r_heater else None)
+            if cav['kind'] == 'stick':
+                body = ('poly', oct0 + cav['c']) if oct0 is not None else None
+            elif legs:                                               # hairpin: the two legs
+                body = ('circles', [(cav['c'] + o, legs['r']) for o in leg_off])
+            else:
+                body = ('circle', cav['c'], r_heater) if r_heater else None
             F = P2.view_factor(np.array([px, py]), -np.array(ng), body) if body else 0.0
             w = walls[k].setdefault(int(idx[i, jj]), [0.0, 0.0])
             w[0] += ell
@@ -185,7 +198,8 @@ def build_plant_grid(lay, d, S_cav, S_hcav, rot, R_hot, R_o, dx, l_oct=None, r_h
     return dict(x=x, y=x, dx=h, dy=h, Lx=2 * Lh, Ly=2 * Lh, x0=-Lh, solid=solid, idx=idx, cav_id=cav_id, outline=outline,
                 cavities=cavities, walls=walls, mat=np.where(graphite[solid], 'graphite', 'thermax'),
                 r=R[solid], outer=outer, region=region, sticks=st, heaters=he, S_cav=S_cav, S_hcav=S_hcav,
-                rot=rot, d=d, R_hot=R_hot, R_o=R_o, l_oct=l_oct, r_heater=r_heater, pattern=lay['pattern'])
+                rot=rot, d=d, R_hot=R_hot, R_o=R_o, l_oct=l_oct, r_heater=r_heater, pattern=lay['pattern'],
+                hcav_ab=hcav_ab, hrot=hrot, legs=legs)
 
 
 def _conduction(g, kc):
@@ -208,11 +222,12 @@ def _thermax_profile(r, r_i, r_o, T_i_C, h, T_amb_C):
     """Steady radial temperature [C] in a Thermax wall from T_i at r_i to a convective outer face at r_o
     (exact for k = K0 exp(B T): Kirchhoff potential linear in ln r)."""
     from scipy.optimize import brentq
-    phi = lambda T: THERMAX_K0 / THERMAX_B * np.exp(THERMAX_B * np.asarray(T, float))
+    K0 = THERMAX_K0 * thermax_k_mult()                  # sensitivity override (properties.apply_overrides)
+    phi = lambda T: K0 / THERMAX_B * np.exp(THERMAX_B * np.asarray(T, float))
     ln = math.log(r_o / r_i)
     Ts = brentq(lambda Ts: (phi(T_i_C) - phi(Ts)) / ln - r_o * h * (Ts - T_amb_C), T_amb_C, T_i_C)
     p = phi(T_i_C) - (phi(T_i_C) - phi(Ts)) * np.log(np.clip(r, r_i, r_o) / r_i) / ln
-    return np.log(p * THERMAX_B / THERMAX_K0) / THERMAX_B
+    return np.log(p * THERMAX_B / K0) / THERMAX_B
 
 
 # --------------------------------------------------------------------------
@@ -255,8 +270,19 @@ def run_plant2d(res, dx=0.05, dt=600.0, n_cycles=3, rot=None, cp_ins=None, refac
               f"{n_cycles} x {res.cycle_hr:.0f} h cycles ...", flush=True)
     H = float(m.H_block)
     S_cav, S_h = LY.square_side(m.r_in), LY.square_side(hm.r_in)
-    d = LY.spacing(pattern, float(m.r_out), float(m.r_in), S_h ** 2)
-    rot0 = LY.webs(pattern, S_cav, S_h, d)[0] if rot is None else float(rot)
+    el = hm.element
+    if el.get('type') == 'hairpin':                  # rectangular heater cavities with two legs (plan2d)
+        from .heater import cavity as heater_cavity
+        hcav = heater_cavity(el, hm.r_in)
+        hcav_ab, S_h = (hcav['a'], hcav['b']), max(hcav['a'], hcav['b'])
+        d = LY.spacing(pattern, float(m.r_out), float(m.r_in), hcav['A'])
+        rot_l, hrot, _ = LY.webs_rect(pattern, S_cav, hcav['a'], hcav['b'], d)
+        rot0 = rot_l if rot is None else float(rot)
+        legs = dict(r=0.5 * float(el['D']), pitch=float(el['pitch']))
+    else:
+        hcav_ab, hrot, legs = None, 0.0, None
+        d = LY.spacing(pattern, float(m.r_out), float(m.r_in), S_h ** 2)
+        rot0 = LY.webs(pattern, S_cav, S_h, d)[0] if rot is None else float(rot)
     if frame_dt_h:
         dt = frame_dt_h * 3600.0 / math.ceil(frame_dt_h * 3600.0 / dt)
     rd, rc = res.r_dis, res.r_chg
@@ -290,14 +316,14 @@ def run_plant2d(res, dx=0.05, dt=600.0, n_cycles=3, rot=None, cp_ins=None, refac
 
     g = build_plant_grid(lay, d, S_cav, S_h, rot0, hz.D_hot / 2, float(geo.r_o), dx,
                          l_oct=float(getattr(m, 'shade_side_len', 0.0) or 0.0) / (1.0 + math.sqrt(2.0)) or None,
-                         r_heater=float(hm.r_heater))
+                         r_heater=None if legs else float(hm.r_heater), hcav_ab=hcav_ab, hrot=hrot, legs=legs)
     n = int(g['solid'].sum())
     A = g['dx'] ** 2
     is_g = g['mat'] == 'graphite'
     in_hot = g['r'] <= hz.D_hot / 2
     rc_cell = np.where(is_g, rho * cp, rho_ins * cp_ins) * A                     # J/K per m height
     # roof / floor: over the hot-zone circle; the cavities' plan area drawn from the graphite
-    A_cav = sum(cav['side'] ** 2 for cav in g['cavities'])
+    A_cav = sum(cav['a'] * cav['b'] if 'a' in cav else cav['side'] ** 2 for cav in g['cavities'])
     w_rf = np.where(in_hot, A, 0.0)
     w_rf[is_g] *= 1.0 + A_cav / max(float(np.sum(A * (is_g & in_hot))), 1e-9)
     oi = np.fromiter(g['outer'].keys(), int)
@@ -582,7 +608,8 @@ def run_plant2d(res, dx=0.05, dt=600.0, n_cycles=3, rot=None, cp_ins=None, refac
         flux_target=float(m.avg_flux), flux_start=flux_t, cycle_drift=float(s['mean'][-1] - s['mean'][i_cycle - 1]),
         T_ins_out_mean=float(np.mean(s['T_ins_out'][lc])),
         calibration=dict(offset_K=off_K, scale=f_q, **cal), notes=notes)
-    info = dict(pattern=pattern, rot=rot0, d=d, S_cav=S_cav, S_hcav=S_h, H=H, N_ps=n_s, N_h=n_h, R_hot=hz.D_hot / 2,
+    info = dict(pattern=pattern, rot=rot0, d=d, S_cav=S_cav, S_hcav=S_h, heater_cavity_ab=hcav_ab, hrot=hrot, legs=legs,
+                H=H, N_ps=n_s, N_h=n_h, R_hot=hz.D_hot / 2,
                 R_o=float(geo.r_o), t_side=float(c.get('t_side', np.nan)), rho=rho, cp=cp, k=kg, rho_ins=rho_ins,
                 cp_ins=cp_ins, h_out=h_out, T_amb=T_amb, dt=dt, n_cycles=n_cycles, T_target_C=T_target - C2K,
                 P_heater_kW=P_h / 1e3, t_dis_h=res.t_discharge_hr, cycle_h=res.cycle_hr, t_dis0_h=t_dis0 / 3600,
@@ -638,10 +665,15 @@ def _outline(ax, g, labels=True):
     from matplotlib.patches import Polygon, Circle
     oct0 = P2.octagon(g['l_oct'], g['rot']) if g.get('l_oct') else None
     for cav in g['cavities']:
-        ax.add_patch(Polygon(LY._square(cav['side'], cav['rot']) + cav['c'], fc='white', ec='k', lw=.6,
+        P = LY._rect(cav['a'], cav['b'], cav['rot']) if 'a' in cav else LY._square(cav['side'], cav['rot'])
+        ax.add_patch(Polygon(P + cav['c'], fc='white', ec='k', lw=.6,
                              ls='-' if cav['kind'] == 'stick' else '--'))
         if cav['kind'] == 'stick' and oct0 is not None:
             ax.add_patch(Polygon(oct0 + cav['c'], fc='#c8d6f0', ec='#3a6fc4', lw=.5))
+        elif cav['kind'] == 'heater' and g.get('legs'):                 # hairpin: the two legs
+            for s in (1, -1):
+                o = P2._rotm(cav['rot']) @ np.array([s * 0.5 * g['legs']['pitch'], 0.0])
+                ax.add_patch(Circle(cav['c'] + o, g['legs']['r'], fc='#f2c4bf', ec='#d43c2c', lw=.5))
         elif cav['kind'] == 'heater' and g.get('r_heater'):
             ax.add_patch(Circle(cav['c'], g['r_heater'], fc='#f2c4bf', ec='#d43c2c', lw=.5))
         if labels:

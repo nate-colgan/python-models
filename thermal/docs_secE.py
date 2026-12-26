@@ -243,6 +243,59 @@ def sec_heater_leads(doc, ctx):
                "mechanical clearance is an estimate for a long hanging tube. The 5 mm wall of large tubes sets their "
                "diameter: check that a thin, large tube is strong and straight enough.")
 
+    # ------------------------------------------------------------------ hairpin
+    hp = H.HAIRPIN_DEFAULTS
+    doc.h3('Hairpin element (option)')
+    doc.p("Optimizer input heater.type 'hairpin' (Nate 2026-12-24; the default stays 'tube'). The element is two "
+          "round graphite tubes, the legs, hanging straight down from the two current leads and running the block "
+          "height. A CFC (carbon-fiber-reinforced carbon) bus bar joins them at the bottom. CFC expands very little "
+          "in-plane as it heats, so the leg pitch, and the leads above the legs, stay aligned. The current goes down "
+          f"one leg, across the bar and up the other ({_ref('heater.py', 'def _hairpin')}).")
+    doc.eq(r'R = \frac{V^2}{P} = \frac{\rho_e\,2H}{a} + R_{bus},\qquad p = \max(D, D_{lead}) + s,\qquad '
+           r'a_{cav} = p + D + 2g,\quad b_{cav} = D + 2g,\qquad b_{bus}^3 = \frac{\rho_{bus}\,a\,\pi D}{4\,\rho_e}',
+           where='a: one leg\'s cross-section [m2], sized with the same wall rule as the tube; since the current '
+                 'runs down and back up, each leg needs about twice the cross-section of a single tube at the same '
+                 'voltage and power; R_bus: the bus bar\'s resistance (the legs are sized for R - R_bus, by fixed '
+                 'point); p: leg pitch (center to center); D: leg outer diameter; D_lead: the hot-end diameter of the '
+                 'heater lead at this current (from the run\'s lead table); s: clearance between the legs; g: gap '
+                 'from a leg to the cavity wall; a_cav x b_cav: the rectangular cavity; b_bus: the bus bar\'s '
+                 f'square side (at least {hp["bus_t_min"] * 1e3:g} mm), its length is p + D.')
+    doc.bl([
+        "Spacing. The supply is center-tapped to the grounded block (+V/2 and -V/2), so each leg is at most V / 2 "
+        "from the cavity wall: g = max(mechanical gap, (V / 2) / E), E the arcing field "
+        "(geometry.heater_arc_V_per_in). The two legs are the full V apart at the top: s = max(mechanical gap, "
+        "V / E). The leads hang straight above the legs, so the wider of the leg and the lead sets the pitch.",
+        "Bus bar. Sized so its surface power density is no more than the legs', so it runs no hotter than they "
+        "do (the rule above, at the room-temperature in-plane resistivity). Its resistance is part of R.",
+        f"CFC values: in-plane resistivity {hp['bus_rho_e'] * 1e6:g} uOhm m and density {hp['bus_density']:g} "
+        "kg/m3 (supplier data sheets, Ceramaterials). Price costs.cfc_per_kg, $300/kg (US retail plate prices "
+        "found online; the assumptions workbook has only a $1000/m2 liner-floor placeholder with no thickness). "
+        "Chinese volume listings are $13-40/kg.",
+        "Cost per heater: heater_fixed + graphite of both legs (2 a x length x density, at heater_graphite_per_kg) "
+        "+ bus bar mass x cfc_per_kg (heater cost part cfc_bus).",
+        "1-D heater cell. One cylinder of radius D (1 - F_ll) stands in for the two legs: their radiating area "
+        "less the share they exchange with each other (F_ll, the view factor between two long parallel "
+        "cylinders). The cavity is its perimeter-equivalent circle, a_cav + b_cav = pi r_hc.",
+        "Run records add heater_cavity_a, heater_cavity_b, heater_cavity_gap, cavity_rot and heater_cavity_rot, "
+        "and the element carries the pitch, the leg clearance, the lead diameter, F_ll and the bus bar size, "
+        "resistance, power and mass.",
+    ])
+    doc.p("Example (the 2026-12-22 NOAK $25/MWh optimum, hex6, re-evaluated with a 100 mm heater gap and "
+          "everything else as logged): 2 legs of 50 mm OD x 5 mm wall at 135 mm pitch (lead hot end about 110 mm "
+          "+ 25 mm clearance), F_ll 0.06; bus bar 43 mm square x 185 mm, 0.5 kg, 2.3 kW; cavity 385 x 250 mm. "
+          "The objective came out about the same as the tube's (within 0.1 %), with about a third less heater-"
+          "cavity plan area.")
+    doc.review("Hairpin caveats. (1) CFC temperature: Ceramaterials rates its CFC to 2200 C in inert gas, but the "
+               "bus bar sits at about the heater temperature, up to heater.max_temperature (2700 C). It needs a grade "
+               "graphitized above its service temperature; Nate is asking suppliers. (2) The bus bar resistivity is "
+               "held at the room-temperature in-plane value; the bar is about 0.7 % of the heater resistance, so "
+               "the effect is small. (3) The 1-D equivalent cylinder overstates the legs' surface resistance by "
+               "1 / (1 - F_ll), about 6 %: conservative, the legs run slightly hotter in the model. (4) For a "
+               "particulate bed (petcoke) the wall plate takes the rectangle as a square of its long side "
+               "(conservative); the carbon block is not affected. (5) The tube has no return conductor in the "
+               "model (its current returns through a separate path that isn't costed or sized), so tube-vs-hairpin "
+               "comparisons flatter the tube.")
+
     # ------------------------------------------------------------------ lead geometry
     doc.h3('Current leads: geometry')
     doc.p(f"Each heater has n_leads = {li['n_leads']} leads (optimizer input leads.n_per_heater). A lead starts at "

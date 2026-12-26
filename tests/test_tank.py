@@ -92,9 +92,12 @@ def test_dense_alumina_k():
         T.k_oxide(500.0, 'zirconia')
 
 
+V3_COLUMN = dict(w_min=0.135, round_below_thickness=False, buckling_sf=1e-9)   # the v3 rectangle, no buckling floor
+
+
 def _flare_case(**kw):
-    """A column with a clear flare: oxide at 3 MPa (452 mm wide vs the 135 mm neck)."""
-    col = dict(T.merge_defaults({})['columns'], sigma_ox=3.0e6, **kw)
+    """A v3-shape column with a clear flare: oxide at 3 MPa (452 mm wide vs the 135 mm neck)."""
+    col = dict(T.merge_defaults({})['columns'], sigma_ox=3.0e6, **dict(V3_COLUMN, **kw))
     return col, T.design_columns(858.0, 108e3, 2467.0, 54.0, 3.86, col)
 
 
@@ -132,6 +135,44 @@ def test_flare_off_reproduces_step_column():
     assert cf.V_g > cd.V_g and T.column_heat(cf, 2467.0, 54.0)[0] > T.column_heat(cd, 2467.0, 54.0)[0]
 
 
+def test_block_limited_round_columns_and_buckling():
+    """Half a storage brick caps the area per column; the section is then load-sized (F / sigma_allow at the hot
+    face), round below the thickness, and the neck grows to the Euler section: P_cr = buckling_sf x F."""
+    col0 = T.merge_defaults({})['columns']
+    free = T.design_columns(915.0, 84e3, 2478.0, 110.0, 2.18, col0)
+    assert free.area_rule == 'w_max' and abs(free.A_top - col0['w_max'] * col0['thickness']) < 1e-9
+    col = dict(col0, block_length=1.0, block_width=0.5)
+    cd = T.design_columns(915.0, 84e3, 2478.0, 110.0, 2.18, col)
+    assert cd.area_rule == 'block' and abs(cd.pitch ** 2 - 0.25) < 1e-12 and abs(cd.N_col - 915.0 / 0.25) < 1e-9
+    assert abs(cd.F - 84e3 * 0.25) < 1e-6 and abs(cd.A_top - cd.F / float(T.sigma_allow(2478.0, col))) < 1e-12
+    assert T._round(col, cd.A_top) and T.section_label(cd.A_top, col).endswith('mm dia')
+    assert cd.neck_rule == 'buckling' and abs(cd.P_cr / cd.F - col['buckling_sf']) < 1e-6
+    assert abs(cd.A_plate - 0.25) < 1e-12 and free.A_plate == col0['plate_area']
+    # Euler by hand for the round neck: I = A^2 / (4 pi)
+    D = T.section_width(cd.A_neck, col)
+    assert abs(math.pi ** 2 * col['E_graphite'] * math.pi * D ** 4 / 64 / 2.18 ** 2 / cd.P_cr - 1) < 1e-9
+    # a brick bigger than the capacity area changes nothing
+    big = T.design_columns(915.0, 84e3, 2478.0, 110.0, 2.18, dict(col0, block_length=10.0, block_width=10.0))
+    assert big.area_rule == 'w_max' and abs(big.N_col - free.N_col) < 1e-9
+
+
+def test_round_and_mixed_flare():
+    """Round flare = a cone (diameter grows 2 tan per m); a round neck under a rectangular post flares round to the
+    thickness-square area, then as a rectangle; shape integral and volume match a numeric integral."""
+    col = T.merge_defaults({})['columns']
+    t2 = col['thickness'] ** 2
+    for A1, A2 in ((0.01, 0.03), (0.02, 0.09), (0.06, 0.12)):
+        L, S, V = T.flare_geometry(A1, A2, col)
+        s, A = T.flare_profile(A1, A2, col, n=4001)
+        assert abs(s[-1] - L) < 1e-12 and abs(A[0] - A2) < 1e-12 and abs(A[-1] - A1) < 1e-12
+        assert abs(np.trapz(1 / A, s) / S - 1) < 1e-4 and abs(np.trapz(A, s) / V - 1) < 1e-4
+    L, S, V = T.flare_geometry(0.01, 0.03, col)
+    D1, D2 = math.sqrt(0.04 / math.pi), math.sqrt(0.12 / math.pi)
+    assert abs(L - (D2 - D1) / 2) < 1e-12                                      # 45 deg cone
+    Lm = T.flare_geometry(0.02, 0.09, col)[0]
+    assert abs(Lm - (T.flare_geometry(0.02, t2, col)[0] + T.flare_geometry(t2, 0.09, col)[0])) < 1e-12
+
+
 def test_flare_with_fixed_graphite_length():
     """columns.L_graphite fixed: the flare is inside that length and the joint T is an output."""
     col, cd = _flare_case(L_graphite=2.5)
@@ -148,8 +189,10 @@ def test_reference_design_point():
     3 MPa, no flare)."""
     res = T.tank_system_reference({'columns': {'f_3D': 0.54, 'T1': 1150.0, 'pitch': 1.5, 'sigma_ref': 1.62e6,
                                                'w_min': 0.0225 / 0.23, 'oxide': 'high_al', 'sigma_ox': 3.0e6,
-                                               'flare_angle': None, 'rho_oxide': 3000.0},
+                                               'flare_angle': None, 'rho_oxide': 3000.0,
+                                               'round_below_thickness': False, 'buckling_sf': 1e-9},
                                    't_side': 1.03, 't_top': 1.03,
+                                   'base_rgf': {'thickness': 0.0},        # the v3 design had no base RGF sheet
                                    'floor': {'v_air_auto': False}})       # the brief's fixed 6 m/s floor air
     near = lambda v, ref, tol=0.30: abs(v / ref - 1) <= tol
     assert near(res.cols.N_col, 437, 0.02)
@@ -389,7 +432,7 @@ def test_cost_scenario_heater_fixed():
 
 def test_cost_scenario_cell_efficiency():
     """Cell model per scenario (Nate, 2026-12-07; 2026-12-04 FOAK 2J_opt, NOAK 3J_opt; 2026-11-25 Pilot / FOAK fit,
-    NOAK flat 55%): Pilot the quadratic fit, FOAK and NOAK 2J_SS; design_cfg carries it to powerstick.cell_case, build_tinless to the
+    NOAK flat 55%; NOAK bear 2026-12-24): Pilot the quadratic fit, FOAK 2J_SS, NOAK 2J_SS_bear; design_cfg carries it to powerstick.cell_case, build_tinless to the
     simulation (sim.cell_case, the design emitter temperature); properties.cell_efficiency returns a flat value
     (or the fit with None)."""
     from thermal import optimize as O
@@ -398,7 +441,7 @@ def test_cost_scenario_cell_efficiency():
     from thermal.properties import cell_efficiency, panel_efficiency
     base = load_config(os.path.join(ROOT, 'tinless_model_input.yaml'))
     d = O.design_from_cfg(base)
-    for sc, case in (('Pilot', None), ('FOAK', '2J_SS'), ('NOAK', '2J_SS'), (None, None)):
+    for sc, case in (('Pilot', None), ('FOAK', '2J_SS'), ('NOAK', '2J_SS_bear'), (None, None)):
         opt = O.build_opt({'economics': {'cost_scenario': sc}})
         assert opt['cells']['efficiency'] is None and opt['cells']['case'] == case
         cfg = O.design_cfg(base, d, opt)
@@ -551,3 +594,45 @@ def test_floor_air_sized_to_limit():
     assert T._floor_T(slower.floor_design) > lim                    # any slower is too hot
     fixed = T.tank_system_reference({'floor': {'T_limit_design': 150.0, 'v_air_auto': False, 'v_air': 10.0}})
     assert fixed.floor_design['v_air'] == 10.0 and fixed.loss_peak['P_fan'] > r.loss_peak['P_fan']
+
+
+def test_base_rgf_sheet():
+    """Base RGF sheet under the storage zone (Nate 2026-12-26): in series with the columns and the bottom Thermax;
+    taller tank, its own cost line and weight; head bearing check. Thickness 0 = the model without it."""
+    from thermal.properties import ins_tcx
+    assert abs(T.psi_rgf(300.0, 2450.0) / quad(lambda x: float(ins_tcx(x + 273.15)), 300.0, 2450.0,
+                                                 points=[400, 800, 1000, 2000, 2500], limit=200)[0] - 1) < 1e-6
+    cfg = {'columns': {'block_length': 1.83, 'block_width': 0.61}}
+    off = T.tank_system_reference(dict(cfg, base_rgf={'thickness': 0.0}))
+    on = T.tank_system_reference(dict(cfg, base_rgf={'thickness': 0.0508}))
+    c, cd = on.cfg, on.cols
+    # thickness 0: the earlier bottom stack exactly
+    Q0, Tj0 = T.column_heat(off.cols, 2300.0, 60.0)
+    assert T.column_heat_rgf(off.cols, 2300.0, 60.0, off.cfg) == (Q0, Tj0, 2300.0)
+    assert abs(T.thermax_heat(2300.0, 60.0, off.cfg)[0] - float(T.phi_thermax(60.0, 2300.0)) / off.cfg['L_bot']) < 1e-9
+    # with the sheet: the same heat through the sheet, the graphite and the oxide
+    Q, Tj, Tc = T.column_heat_rgf(cd, 2300.0, 60.0, c)
+    A_r, t = T.rgf_head_area(cd, c), 0.0508
+    assert cd.A_top < A_r <= cd.pitch ** 2 and 60.0 < Tj < Tc < 2300.0
+    assert abs(A_r * T.psi_rgf(Tc, 2300.0) / t / Q - 1) < 1e-4
+    assert abs(T.psi_graphite(Tj, Tc) / cd.S_g / Q - 1) < 1e-4
+    assert abs(T.psi_oxide(60.0, Tj, cd.oxide) / cd.S_ox / Q - 1) < 1e-4
+    assert Q < T.column_heat(cd, 2300.0, 60.0)[0]
+    q, Ti = T.thermax_heat(2300.0, 60.0, c)
+    assert 60.0 < Ti < 2300.0 and abs(T.psi_rgf(Ti, 2300.0) / t / q - 1) < 1e-6
+    assert abs(float(T.phi_thermax(60.0, Ti)) / c['L_bot'] / q - 1) < 1e-6
+    # plant: lower bottom loss, taller tank, sheet volume costed, weight carried by the columns
+    assert on.loss_peak['Q_bot'] < off.loss_peak['Q_bot']
+    assert abs(on.geo.H_tank - off.geo.H_tank - 0.0508) < 1e-9
+    ln = on.cost['lines']['base RGF sheet']
+    assert abs(ln['qty'][1] - on.geo.A_hot * 0.0508) < 1e-9 and ln['cost'][1] == ln['qty'][1] * 15000.0
+    assert off.cost['lines']['base RGF sheet']['cost'][1] == 0.0
+    assert on.geo.p_bear > off.geo.p_bear and on.cost['weights']['base_rgf_t'] > 0
+    rec = T.column_record(on)
+    assert rec['rgf_t'] == 0.0508 and rec['T_col_top_C'] < 2400.0 and rec['rgf_bearing_MPa'] > 0
+    # bearing check against base_rgf.sigma_allow
+    s, ok = T.rgf_bearing(cd, c)
+    assert abs(s - cd.F / cd.A_top) < 1e-6 and ok is (s <= 1.0e6)
+    weak = T.tank_system_reference(dict(cfg, base_rgf={'sigma_allow': 1e3}))
+    strong = T.tank_system_reference(dict(cfg, base_rgf={'sigma_allow': 1e9}))
+    assert any('base RGF' in w for w in weak.warnings) and not any('base RGF' in w for w in strong.warnings)

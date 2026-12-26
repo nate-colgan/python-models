@@ -55,6 +55,10 @@ SETTINGS_DEFAULTS = dict(
     # opt_inputs['P_rated'] (the cost scenarios themselves only change costs and efficiencies)
     rated_MW={},
     use_lead_table=True,         # heater leads modeled (lead table per case); False: not modeled
+    # a lead table file (e.g. a baseline run's lead_table.json) used as it is for every case: copied into the run
+    # folder, nothing built or looked up by key (sensitivity runner, 2026-12-25). None = build / look up per case
+    lead_table_file=None,
+    seed_frac=None,               # share of the first population seeded from seed_runs (None = run_de's 0.3)
     rebuild_lead_table=False,     # False: reuse a saved lead table built with exactly the case's inputs
     n_verify=3,                   # top designs re-checked at detailed settings
     cycle_hr=168.0,               # full-cycle check: cycle length [h]
@@ -389,8 +393,13 @@ def _lead_settings(lead_table, no_price):
 
 
 def _lead_hash(st, lead_inputs, lead_table, no_price):
-    return _hash(dict(use=bool(st['use_lead_table']), inputs=lead_inputs,
-                      table=_lead_settings(lead_table, no_price) if st['use_lead_table'] else None))
+    d = dict(use=bool(st['use_lead_table']), inputs=lead_inputs,
+             table=_lead_settings(lead_table, no_price) if st['use_lead_table'] else None)
+    if st['use_lead_table'] and st.get('lead_table_file'):     # a given table: its content (older hashes unchanged)
+        import hashlib
+        with open(st['lead_table_file'], 'rb') as fh:
+            d['file'] = hashlib.sha1(fh.read()).hexdigest()[:12]
+    return _hash(d)
 
 
 def inputs_key(opt):
@@ -403,6 +412,17 @@ def inputs_key(opt):
         o.pop(k, None)
     o['leads'] = dict(o.get('leads') or {}, table=bool((o.get('leads') or {}).get('table')))
     o['design_vars'] = [list(v) for v in O.design_vars(o) if v[0] != 'lead_w']
+    ps = {k: v for k, v in (o.pop('powerstick', None) or {}).items() if v is not None}
+    if ps:                                       # coolant override (2026-12-24); unset = as runs logged before it
+        o['powerstick'] = ps
+    h = o.get('heater') or {}                    # hairpin heater (2026-12-24): unset = as runs logged before it
+    if h.get('type') is None:
+        h.pop('type', None)
+    if not h.get('hairpin'):
+        h.pop('hairpin', None)
+    c = o.get('costs') or {}
+    if h.get('type') == 'tube' or (h.get('type') is None and c.get('cfc_per_kg') == O.OPT_DEFAULTS['costs']['cfc_per_kg']):
+        c.pop('cfc_per_kg', None)
     if O.capex_modes(o):
         (o.get('economics') or {}).pop('elec_price', None)
     return json.dumps(_norm(o), sort_keys=True, default=str)
@@ -860,8 +880,18 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
         lead_table_in = lead_table
         if st['use_lead_table']:
             lead_table = _lead_settings(lead_table, no_price)   # the leads' capex vs loss range: no electricity price
-            lt = step('lead table', lambda: HL.build_lead_table(base_cfg, inputs, lead_inputs, lead_table,
-                                                                force=st['rebuild_lead_table']))
+            if st.get('lead_table_file'):                # a given table, used as it is (copied into the run folder)
+                def _given():
+                    with open(st['lead_table_file']) as fh:
+                        t = HL.LeadTable(json.load(fh), st['lead_table_file'])
+                    if no_price and not t.data['grid'].get('w'):
+                        raise ValueError(f"lead_table_file {st['lead_table_file']} has no loss-weight axis (w), "
+                                         "which a capex-mode case needs")
+                    return t
+                lt = step(f"lead table reused from {st['lead_table_file']}", _given)
+            else:
+                lt = step('lead table', lambda: HL.build_lead_table(base_cfg, inputs, lead_inputs, lead_table,
+                                                                    force=st['rebuild_lead_table']))
             if lt is None:
                 return out
             if no_price:                                 # lead_w spans the table's weights (within any narrower bounds)
@@ -917,7 +947,9 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
                                                  workers=st['workers'], seed=st['seed'], x0=x0, callback=cb,
                                                  seed_rows=seed_rows or None, stall_gens=st['stall_gens'],
                                                  stall_tol=st['stall_tol'], min_gen=st['min_gen'],
-                                                 nofeas_gens=st.get('nofeas_gens', 0) if min_capex else 0))
+                                                 nofeas_gens=st.get('nofeas_gens', 0) if min_capex else 0,
+                                                 **({'seed_frac': float(st['seed_frac'])}
+                                                    if st.get('seed_frac') is not None else {})))
         with open(os.path.join(log_dir, 'inputs.json'), 'w') as fh:
             json.dump(dict(opt=opt, base_yaml=st['yaml_path'], batch_case=name, case_setup=setup, rte_target=rte_target,
                            cfg_hash=_hash(base_cfg), lead_hash=_lead_hash(st, lead_inputs, lead_table_in, no_price),
@@ -1059,7 +1091,8 @@ def run_case(scenario, price, base_cfg, opt_inputs, lead_inputs, lead_table, set
                      BATCH_CASE=name),
             de=de, verified=verified or None, cycle=cy, plan2d=plan2d, lead_detail=lead_detail, lead_inputs=lead_inputs,
             matched=matched, plant2d=plant2d, trim=trim,
-            lead_table_settings=lead_table, yaml_path=st['yaml_path'], notebook=st['notebook']))
+            lead_table_settings=lead_table, yaml_path=st['yaml_path'], notebook=st['notebook'],
+            lead_table_source=st.get('lead_table_file'), lead_detail_auto=bool(st['run_lead_detail'])))
     out['report'] = step('report', report)
     b = best[0]
     out['best'] = dict(lifetime_cost=b['lifetime_cost'], obj_cost=O.obj_cost(b), capex_total=b['capex_total'],

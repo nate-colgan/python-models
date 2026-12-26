@@ -133,12 +133,15 @@ _K_TABLES = {}
 
 
 def bed_k_table(name):
-    """(T grid [K], k [W/mK]) of bed material `name`, computed once."""
-    if name not in _K_TABLES:
+    """(T grid [K], k [W/mK]) of bed material `name`, computed once per particle conductivity (a storage_k
+    override, properties.apply_overrides, gives its own table)."""
+    from . import properties as P
+    key = (name, float(P.storage_tcx(1500.0)))
+    if key not in _K_TABLES:
         lo, hi, step = BED_DEFAULTS['T_grid']
         Tg = np.arange(lo, hi + step / 2, step)
-        _K_TABLES[name] = (Tg, bed_k(name, Tg))
-    return _K_TABLES[name]
+        _K_TABLES[key] = (Tg, bed_k(name, Tg))
+    return _K_TABLES[key]
 
 
 def bed_k_fn(name):

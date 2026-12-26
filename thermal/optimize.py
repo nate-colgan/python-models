@@ -79,6 +79,7 @@ import numpy as np
 
 from .build import build_tinless, build_heater
 from .heater import heater_max_power, element as heater_element, element_mass, describe as describe_heater
+from .heater import cavity as heater_cavity, cavity_min_rcav
 from .sizing import run_discharge, shade_open_resize, FluxUnreachable
 from .cells import CellDesignOutOfRange
 from .properties import storage_rho, storage_cp, BASE_STORAGE
@@ -96,7 +97,13 @@ C2K = 273.15
 #   2026-12-10b: coolant 25 C, bare areas / bottom cap +25 K (powerstick.bare_temp_rise), deposition emis_end 0.7
 #   2026-12-10c: floor air speed sized per design (tank.floor.v_air_auto)
 #   2026-12-10d: heat-rejection parasitic 1/30 Pilot, 1/50 FOAK / NOAK (was 1/20)
-MODEL_REV = '2026-12-10d coolant 25 C, bare +25 K, emis_end 0.7, floor air sized, rejection 1/30, 1/50'
+#   2026-12-23: column flare + dense alumina posts (12-21/22), heater voltage / gap / 5 mm wall (12-22), columns
+#               per storage brick, round below the thickness, neck sized by buckling (12-23)
+#   (2026-12-24: NOAK cells 2J_SS_bear and coolant 40 C are scenario inputs, so they change the batch's inputs
+#   and need no revision; the hairpin heater option leaves tube results unchanged)
+#   2026-12-26: base RGF sheet under the storage zone (tank.base_rgf, 2 in by default: in series with the columns
+#               and the bottom Thermax, taller tank, its cost)
+MODEL_REV = '2026-12-26 base RGF sheet under the storage zone'
 INFEASIBLE = 1e4
 FAILED = 1e5
 OBJECTIVE_MODES = ('lifetime_cost', 'min_capex', 'max_rte')
@@ -147,15 +154,24 @@ OPT_DEFAULTS = {
     # optimized 2- / 3-junction cells designed for the design's emitter temperature: design_T_C [C], None = the
     # liner inner face at the design's target flux; '2J_SS' = 2-junction tandem on Sylvia Spruytte's model (lookup
     # table; table: another table file, None = data/ss_tandem_2J.npz; dEg [eV] = its bottom-gap offset, -0.40..0, or
-    # the optional design variable cell_dEg). Set by the cost scenarios: Pilot the fit, FOAK and NOAK 2J_SS (Nate
-    # 2026-12-07; 2J_opt / 3J_opt before). Wear applies in every case.
+    # the optional design variable cell_dEg; '2J_SS_bull' = '2J_SS', '2J_SS_bear' = her v4 model). Set by the cost
+    # scenarios: Pilot the fit, FOAK 2J_SS, NOAK 2J_SS_bear (Nate 2026-12-24; 2J_SS from 12-07, 2J_opt / 3J_opt
+    # before). Wear applies in every case.
     'cells': {'efficiency': None, 'case': None, 'design_T_C': None, 'dEg': 0.0, 'table': None},
+    # powerstick coolant temperature [C] (the YAML powerstick.cooling_temp, in K, when None): set by the cost
+    # scenarios (NOAK 40 C, Nate 2026-12-24). The cell efficiency tables do not depend on it (cells at a fixed sink).
+    'powerstick': {'cooling_temp_C': None},
     # heater DC supply voltage [V] at full power (tube element sizing, heater current I = P / V for the leads,
     # arcing-clearance heater gap). voltage: None = the YAML heater.voltage; set by the cost scenarios
     # (Pilot 60, FOAK 80, NOAK 100 V). voltage_override: wins over both and over heater_V (heater supply
     # voltage study). voltage_var: True = the voltage is the design variable heater_V (HEATER_V_VAR, added by
     # build_opt; Nate 2026-12-22), the voltage above then only fills in designs logged without it.
-    'heater': {'voltage': None, 'voltage_override': None, 'voltage_var': True},
+    'heater': {'voltage': None, 'voltage_override': None, 'voltage_var': True,
+               # element: None = the YAML heater.type ('tube' when absent); 'tube' = one tube (legs: the YAML's);
+               # 'hairpin' = two tube legs joined at the bottom by a CFC bus bar, in a rectangular cavity, supply
+               # center-tapped to the grounded block (thermal/heater.py; Nate 2026-12-24). hairpin: overrides of
+               # heater.HAIRPIN_DEFAULTS (bus bar CFC resistivity, density, min side, surface power ratio)
+               'type': None, 'hairpin': {}},
     'costs': {
         'cell_per_cm2': 1.0,      # $/cm2 of cell-covered powerstick face (incl. at replacement)
         'stick_per_m': 100.0,     # $/m of stick length
@@ -178,6 +194,9 @@ OPT_DEFAULTS = {
         'liner_wall_per_m2': 55.0,         # $/m2 grafoil
         'liner_floor_per_m2': 1000.0,      # $/m2 CFC
         'liner_floor_area_factor': 2.0,
+        # CFC $/kg: the hairpin heater's bottom bus bar (US retail CFC plate, Ceramaterials list Dec 2026:
+        # PC 70 chopped 6 / 10 / 13 mm and CM 147 woven 6.35 mm plate, $280-310/kg) PLACEHOLDER
+        'cfc_per_kg': 300.0,
         # shades: 8 RGF vanes per stick, full block height; one graphite / CFC axle per vane up through
         # the top insulation (t_top + shade_axle_extra) to the drive
         'shade_rgf_per_m3': 15000.0,       # $/m3 rigid graphite felt, machined (PLACEHOLDER)
@@ -520,7 +539,7 @@ def petcoke_price(opt):
     return float(PRICE_PER_KG if v is None else v)
 
 
-def with_walls(st, m, r_cav, counts, cfg):
+def with_walls(st, m, r_cav, counts, cfg, el=None):
     """A particulate bed's cavity-wall plates for the plant (thermal/bed.py wall_design): Janssen pressure with
     the real wall perimeter (stick cavities + N_h / N_ps heater cavities per stick), plate thicknesses for the
     stick and heater cavity sides, then the stick inputs with the plates' plan areas (layout spacing, bed
@@ -530,11 +549,13 @@ def with_walls(st, m, r_cav, counts, cfg):
         return st, None
     from . import bed as BED
     col = dict(tk.TANK_DEFAULTS['columns'], **((cfg.get('tank') or {}).get('columns') or {}))
-    S, S_h = math.pi * m.r_in / 2, math.pi * r_cav / 2
+    S = math.pi * m.r_in / 2
+    cav = heater_cavity(el, r_cav) if el else dict(a=math.pi * r_cav / 2, b=math.pi * r_cav / 2)
+    S_h = cav['a']              # the plate span: the long side (a hairpin's rectangle taken as a square of it)
     w = BED.wall_design(float(mat.rho(m.T_max)), float(m.H_block), st.T_max, S, S_h, m.r_in, m.r_out,
                         counts[1] / counts[0], col, wall=(cfg.get('storage') or {}).get('wall'))
-    A_h_out = (S_h + 2 * w['t_h']) ** 2
-    st = dataclasses.replace(st, A_hcav_default=A_h_out, wall_t=w['t_s'], wall_A_h=A_h_out - S_h ** 2,
+    A_h_out = (cav['a'] + 2 * w['t_h']) * (cav['b'] + 2 * w['t_h'])
+    st = dataclasses.replace(st, A_hcav_default=A_h_out, wall_t=w['t_s'], wall_A_h=A_h_out - cav['a'] * cav['b'],
                              wall_rho=w['rho'])
     return st, w
 
@@ -608,10 +629,15 @@ def design_from_cfg(cfg):
 
 
 def supply_voltage(cfg, opt):
-    """Heater supply voltage [V] of a run: opt heater.voltage_override, else opt heater.voltage (cost
-    scenario), else the YAML heater.voltage (None if none is given)."""
+    """Heater supply voltage [V] of a run: opt heater.voltage_override, else a design's own voltage (config
+    heater.voltage_design, set by design_cfg from heater_V), else opt heater.voltage (cost scenario), else the YAML
+    heater.voltage (None if none is given)."""
     h = (opt or {}).get('heater') or {}
-    for v in (h.get('voltage_override'), h.get('voltage'), ((cfg or {}).get('heater') or {}).get('voltage')):
+    hc = (cfg or {}).get('heater') or {}
+    # voltage_design: a design's own heater_V (design_cfg), kept when the design's config goes through case_cfg
+    # again (cycle.run_cycle on cycle_setup's config); before 2026-12-24 the full-cycle check fell back to the
+    # scenario voltage here
+    for v in (h.get('voltage_override'), hc.get('voltage_design'), h.get('voltage'), hc.get('voltage')):
         if v:
             return float(v)
     return None
@@ -619,11 +645,21 @@ def supply_voltage(cfg, opt):
 
 def case_cfg(base_cfg, opt):
     """base_cfg (deep copy) with the run's optimizer-input overrides of YAML physics applied: the heater
-    supply voltage (supply_voltage)."""
-    cfg = copy.deepcopy(base_cfg)
+    supply voltage (supply_voltage), the powerstick coolant temperature (powerstick.cooling_temp_C).
+    Sensitivity runner (2026-12-25): opt['yaml_overrides'] (a nested dict of YAML settings) is merged on first
+    (dicts merge, lists replace), and opt['properties'] (material property overrides: storage_rho / storage_cp /
+    storage_k / thermax_k_mult) is applied to thermal.properties in this process (it resets to the code
+    defaults when absent). Both travel inside opt, so they reach the spawned pool workers."""
+    from . import properties as _props
+    _props.apply_overrides((opt or {}).get('properties'))
+    yo = (opt or {}).get('yaml_overrides')
+    cfg = merge(base_cfg, yo) if yo else copy.deepcopy(base_cfg)
     V = supply_voltage(cfg, opt)
     if V:
         cfg.setdefault('heater', {})['voltage'] = V
+    T_cool = ((opt or {}).get('powerstick') or {}).get('cooling_temp_C')
+    if T_cool is not None:
+        cfg.setdefault('powerstick', {})['cooling_temp'] = float(T_cool) + C2K
     gc = (opt or {}).get('gas_curtain')          # gas director (thermal/gas_curtain.py): the run's overrides
     if gc:
         cfg['gas_curtain'] = merge(cfg.get('gas_curtain') or {}, gc)
@@ -685,8 +721,15 @@ def design_cfg(base_cfg, d, opt):
     set_cells(cfg, opt)
     if d.get('heater_V') and not (opt.get('heater') or {}).get('voltage_override'):
         cfg['heater']['voltage'] = float(d['heater_V'])   # design variable (the voltage study's override wins)
+        cfg['heater']['voltage_design'] = float(d['heater_V'])   # kept by case_cfg (full-cycle check)
     if d.get('heater_gap') is not None:
         cfg['heater']['gap'] = float(d['heater_gap'])     # design variable: the heater search's minimum gap
+    cfg['heater']['type'] = heater_type(opt, cfg)
+    if cfg['heater']['type'] == 'hairpin':               # leg clearance at V, lead diameters at this t_top / T_max
+        hp = dict(cfg['heater'].get('hairpin') or {}, **((opt.get('heater') or {}).get('hairpin') or {}))
+        hp['leg_clearance'] = leg_clearance(opt, cfg)
+        hp['lead_D'] = lead_D_table(opt, d['t_top'], d['T_max_C'], w=d.get('lead_w'))
+        cfg['heater']['hairpin'] = hp
     if d.get('cell_dEg') is not None:                    # optional design variable (2J_SS bottom-gap offset)
         p['cell_dEg'] = float(d['cell_dEg'])
     cfg.setdefault('shade', {})['thickness'] = d['shade_thickness']
@@ -836,7 +879,38 @@ def heater_gap(opt, cfg):
     V = float(cfg['heater'].get('voltage') or 0.0)
     if V <= 0:
         raise ValueError("heater gap from the arc clearance needs heater.voltage (or set geometry.heater_min_gap)")
+    if cfg['heater'].get('type') == 'hairpin':     # supply center-tapped to the grounded block: a leg is <= V / 2 from it
+        V = 0.5 * V
     return max(float(g.get('heater_gap_mech') or 0.0), V / float(g.get('heater_arc_V_per_in', 7.5)) * 0.0254, want)
+
+
+def heater_type(opt, cfg):
+    """'tube' or 'hairpin': opt heater.type, else the YAML heater.type, else 'tube'."""
+    t = (opt.get('heater') or {}).get('type') or cfg['heater'].get('type') or 'tube'
+    if t not in ('tube', 'hairpin'):
+        raise ValueError(f"heater.type {t!r}: 'tube' or 'hairpin'")
+    return t
+
+
+def leg_clearance(opt, cfg):
+    """Hairpin leg-leg clearance [m], surface to surface: the legs are the full supply voltage V apart at the
+    top, so the larger of the mechanical clearance and V / heater_arc_V_per_in; geometry.heater_min_gap
+    (a number) fixes it, as it fixes the wall gap."""
+    g = opt['geometry']
+    if g.get('heater_min_gap') is not None:
+        return float(g['heater_min_gap'])
+    V = float(cfg['heater'].get('voltage') or 0.0)
+    return max(float(g.get('heater_gap_mech') or 0.0), V / float(g.get('heater_arc_V_per_in', 7.5)) * 0.0254)
+
+
+def lead_D_table(opt, t_top, T_max_C, w=None):
+    """Hot-end diameter [m] of the run's optimal heater leads vs current, at this design's top insulation and
+    block T_max (the lead table's current grid) -> {'I_A', 'D_m'}, or None without a lead table."""
+    lt = lead_table(opt)
+    if lt is None:
+        return None
+    I = [float(x) * 1e3 for x in lt.axes[0]]
+    return {'I_A': I, 'D_m': [lt.d_hot(i, t_top, T_max_C, w=w) for i in I]}
 
 
 def charge_window(opt, t_dis_hr, cycle_hr=None):
@@ -852,7 +926,8 @@ def heater_search(m, cfg, opt):
     heater.max_power_per_m x heater length (= block height).
       - cavity at its minimum (a square of side 2 (element radius + heater_gap), the gap at its face
         centers; the 1-D heater cell uses its perimeter-equivalent radius 4 (r_h + gap) / pi; the gap is the arc clearance of the
-        heater voltage, or a fixed geometry.heater_min_gap) meets the target at the cap: the heater
+        heater voltage, or a fixed geometry.heater_min_gap; a hairpin: the rectangle with that gap all round its
+        two legs, heater.cavity_min_rcav) meets the target at the cap: the heater
         power is cut to the smallest that still meets it (electrics costed on that);
       - otherwise the cavity grows at the cap: smallest area_ratio that meets it.
     The element is sized for each power tried (thermal.heater.element: a tube from the
@@ -867,9 +942,9 @@ def heater_search(m, cfg, opt):
     gap = heater_gap(opt, cfg)
     sink_obj = tk.cell_loss_sink(m, cfg['tank'])   # roof / floor sink, once per search (all charges)
 
-    def ar_min(P):                       # square cavity at the minimum heater gap, element sized for P
-        r = heater_element(h, m.H_block, T_lo, P=P)['r_h']
-        return 4.0 * (r + gap) / (math.pi * r)     # side 2 (r + gap) -> equivalent radius 2 side / pi
+    def ar_min(P):                       # cavity at the minimum heater gap (square / hairpin rectangle), element sized for P
+        el = heater_element(h, m.H_block, T_lo, P=P)
+        return cavity_min_rcav(el, gap) / el['r_h']
 
     if h['max_temperature'] <= m.T_max + 1.0:
         return dict(ok=False, violation=(m.T_max + 1.0 - h['max_temperature']) / 100.0,
@@ -955,13 +1030,13 @@ def pinned_heater(m, cfg, opt):
         return dict(ok=False, violation=(m.T_max + 1.0 - h['max_temperature']) / 100.0,
                     reason='heater max temperature <= block T_max')
     gap = heater_gap(opt, cfg)
-    r_h = heater_element(h, m.H_block, float(m.T_min), P=P)['r_h']
+    el = heater_element(h, m.H_block, float(m.T_min), P=P)
     c = _charge(m, cfg, ar, 2.0 * opt['charge_hr'], opt['fidelity']['dt_scale'], P=P)
     if not np.isfinite(c['t_charge']):
         return dict(c, ok=False, violation=1.0, min_gap=gap, pinned=True,
                     reason=f"pinned heater: charge not finished within {2 * opt['charge_hr']:g} h")
     return dict(c, ok=True, violation=0.0, min_gap=gap, pinned=True,
-                gap_ok=bool(math.pi * c['r_cav'] / 2 >= 2.0 * (r_h + gap) - 1e-6))
+                gap_ok=bool(c['r_cav'] >= cavity_min_rcav(el, gap) - 1e-6))
 
 
 def cycle_setup(base_cfg, row, opt_det):
@@ -1088,8 +1163,8 @@ def plant_counts(st, m, cfg, opt, n_iter=4):
     eo = opt['economics']['eta_out']
     ph = pinned(opt).get('heater')
     if ph:                               # pinned heater: its cavity as given
-        r_h = heater_element(h, m.H_block, float(m.T_min), P=float(ph['P_heater']))['r_h']
-        A = (math.pi * pinned_area_ratio(ph, h, m.H_block, float(m.T_min)) * r_h / 2) ** 2
+        el = heater_element(h, m.H_block, float(m.T_min), P=float(ph['P_heater']))
+        A = heater_cavity(el, pinned_area_ratio(ph, h, m.H_block, float(m.T_min)) * el['r_h'])['A']
         _, tank, _ = _plant(dataclasses.replace(st, A_hcav_default=A), cfg, eo)
         return tank.hz.N_ps, tank.hz.N_h
     gap = heater_gap(opt, cfg)
@@ -1097,8 +1172,9 @@ def plant_counts(st, m, cfg, opt, n_iter=4):
     counts = None
     for _ in range(n_iter):
         P0 = min(st.E_stick_th * ratio / (opt['charge_hr'] * 3600), heater_max_power(h, m.H_block))
-        r_h = heater_element(h, m.H_block, float(m.T_min), P=P0)['r_h']
-        _, tank, _ = _plant(dataclasses.replace(st, A_hcav_default=(2.0 * (r_h + gap)) ** 2), cfg, eo)   # square
+        el = heater_element(h, m.H_block, float(m.T_min), P=P0)
+        A = heater_cavity(el, cavity_min_rcav(el, gap))['A']       # square, or the hairpin's rectangle
+        _, tank, _ = _plant(dataclasses.replace(st, A_hcav_default=A), cfg, eo)
         new = (tank.hz.N_ps, tank.hz.N_h)
         if new == counts:
             break
@@ -1233,16 +1309,16 @@ def evaluate_design(d, base_cfg, opt):
             cfg['heater']['cell_graphite_ratio'] = counts[0] / counts[1]
             hs = pinned_heater(m0, cfg, opt)
             if hs['ok']:
-                st_f = dataclasses.replace(st_f, A_hcav_default=(math.pi * hs['r_cav'] / 2) ** 2)
-                st_f, wall = with_walls(st_f, m, hs['r_cav'], counts, cfg)
+                st_f = dataclasses.replace(st_f, A_hcav_default=heater_cavity(hs['element'], hs['r_cav'])['A'])
+                st_f, wall = with_walls(st_f, m, hs['r_cav'], counts, cfg, el=hs['element'])
                 _, tank, pf = _plant(st_f, cfg, eo)
         for _ in range(0 if pinned(opt).get('heater') else 2):
             cfg['heater']['cell_graphite_ratio'] = counts[0] / counts[1]
             hs = heater_search(m0, cfg, opt_h)
             if not hs['ok']:
                 break
-            st_f = dataclasses.replace(st_f, A_hcav_default=(math.pi * hs['r_cav'] / 2) ** 2)   # searched (square)
-            st_f, wall = with_walls(st_f, m, hs['r_cav'], counts, cfg)        # petcoke bed: cavity-wall plates
+            st_f = dataclasses.replace(st_f, A_hcav_default=heater_cavity(hs['element'], hs['r_cav'])['A'])   # searched
+            st_f, wall = with_walls(st_f, m, hs['r_cav'], counts, cfg, el=hs['element'])   # petcoke bed: wall plates
             _, tank, pf = _plant(st_f, cfg, eo)
             if (tank.hz.N_ps, tank.hz.N_h) == counts:
                 break
@@ -1258,8 +1334,14 @@ def evaluate_design(d, base_cfg, opt):
         hz, geo, c = tank.hz, tank.geo, tank.cfg
         N, N_h = hz.N_ps, hz.N_h
         # graphite walls between neighboring cavities of the layout
+        hcav = heater_cavity(hs['element'], hs['r_cav'])
+        rot_info = {}
         pitch, webs = tk.cavity_webs(m.r_in, m.r_out, hs['r_cav'], layout=hz.layout,
-                                     t_s=wall['t_s'] if wall else 0.0, t_h=wall['t_h'] if wall else 0.0)
+                                     t_s=wall['t_s'] if wall else 0.0, t_h=wall['t_h'] if wall else 0.0,
+                                     hcav_ab=(hcav['a'], hcav['b']) if hs['element'].get('type') == 'hairpin' else None,
+                                     info=rot_info)
+        out.update(heater_cavity_a=hcav['a'], heater_cavity_b=hcav['b'], heater_cavity_gap=hcav['gap'],
+                   cavity_rot=rot_info.get('rot'), heater_cavity_rot=rot_info.get('hrot'))
         out.update(pitch=pitch, webs=webs, min_wall=min(webs.values()), layout_tier=hz.cluster['tier'],
                    layout_group=hz.cluster['group'])
         if out['min_wall'] < g['min_wall']:
@@ -1372,6 +1454,8 @@ def evaluate_design(d, base_cfg, opt):
         if heater_per_kg is None:                                # iso-molded graphite, as the support columns
             heater_per_kg = _central(c['costs']['column_graphite_per_kg'])
         hc_parts = {'fixed': float(cost.get('heater_fixed', 0.0) or 0.0), 'graphite': m_heater * heater_per_kg}
+        if hs['element'].get('type') == 'hairpin':               # CFC bus bar joining the legs at the bottom
+            hc_parts['cfc_bus'] = float(hs['element']['m_bus']) * float(cost.get('cfc_per_kg', 300.0))
         hc = dict(total=sum(hc_parts.values()), parts=hc_parts)
         P_ac_peak = N * max(mf['P_elec_peak'], md['P_elec_peak']) * eo
         inv_kW = max(opt['P_rated'], P_ac_peak) / 1e3
@@ -1473,7 +1557,7 @@ def evaluate_design(d, base_cfg, opt):
             foundation_kPa=tank.foundation_pressure / 1e3,
             r_in=m.r_in, r_out=m.r_out, liner_cost=ls['liner'], shade_cost=ls['shade'],
             shade_rgf_m3=ls['shade_rgf_m3'], shade_parts=ls['shade_parts'],
-            flux_fresh=mf, flux_deg=md, tank_warnings=tank.warnings,
+            flux_fresh=mf, flux_deg=md, tank_warnings=tank.warnings, columns=tk.column_record(tank),
             leads=ld, E_lead_joule_MWh=E_lead_joule * MWh, E_lead_drain_MWh=E_lead_drain * MWh,
             E_lead_lost_MWh=(E_lead_joule + E_lead_drain) * MWh,
             storage_material=m.storage.mat.name, m_storage_t=hz.m_graphite / 1e3,
@@ -1909,10 +1993,17 @@ def summary(res):
     if 'capex_total' not in res:
         return '\n'.join(L + [f"INFEASIBLE before sizing: {res.get('violations')} ({h.get('reason', '')})"])
     ff = res['flux_fresh']
+
+    def _hcav_str(r):
+        ca, cb = r.get('heater_cavity_a'), r.get('heater_cavity_b')
+        if ca and cb and abs(ca - cb) > 1e-6:
+            return f"{ca * 1e3:.0f} x {cb * 1e3:.0f} mm (hairpin)"
+        return f"{r.get('heater_cavity_side', r['heater_cavity_D']) * 1e3:.0f} mm square"
+
     L += [
         f"Plant: {res['N_ps']} sticks + {res.get('N_h', res['N_ps'])} heaters ({res.get('layout', 'checkerboard')}), hot zone {res['D_hot']:.1f} m, tank {res['D_tank']:.1f} x {res['H_tank']:.1f} m; "
         f"stick cavity {math.pi * res['r_in'] / 2 * 1e3:.0f} mm square, cell outer radius {res['r_out']:.3f} m, T {res['T_min_C']:.0f}-{d['T_max_C']:.0f} C (shade-open sizing: "
-        f"volume x{res['volume_factor']:.3f}, {res['sizing_runs']} runs{'' if res['sizing_converged'] else ', NOT converged'}); heater {res['heater'].get('P_heater', 0)/1e3:,.0f} kW, cavity {res.get('heater_cavity_side', res['heater_cavity_D'])*1e3:.0f} mm square "
+        f"volume x{res['volume_factor']:.3f}, {res['sizing_runs']} runs{'' if res['sizing_converged'] else ', NOT converged'}); heater {res['heater'].get('P_heater', 0)/1e3:,.0f} kW, cavity {_hcav_str(res)} "
         f"(area_ratio {res['heater_area_ratio']:.2f})"
         + (f"; element {describe_heater(h['element'])}, {res.get('m_heater_kg', np.nan):,.0f} kg" if h.get('element') else ''),
         f"Layout: stick-heater spacing {res['pitch']:.3f} m, block walls " + ', '.join(f"{k} {v*1e3:.0f}" for k, v in res['webs'].items())

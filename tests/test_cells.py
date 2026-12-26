@@ -232,12 +232,14 @@ def test_flat_efficiency_wins_and_heater_gray():
 
 def test_scenarios_cells():
     import thermal.optimize as O
-    for scen, case in (('Pilot', None), ('FOAK', '2J_SS'), ('NOAK', '2J_SS')):        # Nate 2026-12-07
+    # Nate 2026-12-07; NOAK bear cells + 40 C coolant 2026-12-24 (the others keep the input file's coolant)
+    for scen, case, T_cool in (('Pilot', None, 298.15), ('FOAK', '2J_SS', 298.15), ('NOAK', '2J_SS_bear', 313.15)):
         opt = O.build_opt({'economics': {'cost_scenario': scen}})
         assert opt['cells']['case'] == case and opt['cells']['efficiency'] is None
-        cfg = O.design_cfg({'heater': {'max_power_per_m': 5e4}, 'powerstick': {}},
+        cfg = O.design_cfg({'heater': {'max_power_per_m': 5e4}, 'powerstick': {'cooling_temp': 298.15}},
                            O.decode(np.array([v[1] for v in O.design_vars(opt)]), opt), opt)
         assert cfg['powerstick']['cell_case'] == case and cfg['powerstick']['cell_design_T'] is None
+        assert abs(cfg['powerstick']['cooling_temp'] - T_cool) < 1e-9
 
 
 def test_liner_T_at_flux():

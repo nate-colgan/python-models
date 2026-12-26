@@ -41,6 +41,11 @@ def _heater_V(ctx):
     return f"Pilot / FOAK / NOAK: {vals} V"
 
 
+def _tank_defaults():
+    from .tank import TANK_DEFAULTS
+    return TANK_DEFAULTS
+
+
 def O_(path, unit='', fmt='{:g}', scale=1.0, note=''):
     """Value from the optimizer inputs (scenario applied)."""
     def f(ctx):
@@ -124,9 +129,9 @@ PARAMS = [
     ('TPV cells and powerstick', [
         ('cell model', 'cell efficiency model per scenario',
          "Pilot: quadratic fit in emitter T with flux derate (John's 1eV current cell model); FOAK / NOAK: "
-         "Sylvia's optimized 2-junction tandem model: bull (her Dec 7 v3, the default) or bear (her Dec 9 v4, "
-         "cells.case 2J_SS_bear)",
-         'John, Sylvia Spruytte', 5, 3),
+         "Sylvia's optimized 2-junction tandem model: FOAK bull (her Dec 7 v3, cells.case 2J_SS), NOAK bear "
+         "(her Dec 9 v4, cells.case 2J_SS_bear)",
+         'John, Sylvia Spruytte; NOAK bear: Nate 2026-12-24', 5, 3),
         ('2J_SS parameters', 'tandem cell model inputs',
          'bull: blackbody emitter, view factor 1, R_sub 0.98, f_parasitic 0.10, Voc = Eg - 0.2 V, -2 mV/K, '
          'diode maximum power point, R_th 0.5 K cm2/W, 25 C sink; bear: gray 0.88 emitter, 10% of the above-gap '
@@ -142,8 +147,9 @@ PARAMS = [
         ('f_active', 'active fraction of the cell-covered face', Y_('powerstick.f_active'),
          'input file (design estimate)', 4, 3),
         ('cooling_temp', 'module coolant temperature',
-         lambda c: f"{_get(c['base_cfg'], 'powerstick.cooling_temp'):.0f} K",
-         'input file', 2, 4),
+         lambda c: (f"{_get(c['base_cfg'], 'powerstick.cooling_temp') - 273.15:.0f} C (input file); NOAK "
+                    f"{_get(SCENARIOS['noak'], 'powerstick.cooling_temp_C'):g} C (scenario)"),
+         'input file; NOAK 40 C: Nate 2026-12-24', 2, 4),
         ('bare_temp_rise', 'bare stick areas and the bottom cap run this much above the coolant (fixed offset; '
                            'a thermal resistance could replace it later); sets the default bottom-cap T',
          lambda c: f"{float(_get(c['base_cfg'], 'powerstick.bare_temp_rise') or 25.0):.0f} K",
@@ -243,6 +249,11 @@ PARAMS = [
                        if _get(c['base_cfg'], 'heater.wall_max') else '')
                     + f", {_get(c['base_cfg'], 'heater.legs')} leg"),
          'Nate guess, based on Demo; fixed 5 mm wall above 50 mm OD: Nate 2026-12-22', 2, 2),
+        ('heater type', "element type: 'tube' (one graphite tube) or 'hairpin' (two legs + CFC bus bar, rectangular "
+         "cavity)", lambda c: str((c['opt'].get('heater') or {}).get('type') or _get(c['base_cfg'], 'heater.type') or 'tube'),
+         'hairpin option: Nate 2026-12-24', 2, 2),
+        ('cfc_per_kg', 'CFC price (hairpin bus bar)', O_('costs.cfc_per_kg', '$/kg', note='(every scenario)'),
+         'US retail plate prices found online (Claude); Chinese volume $13-40/kg', 1, 1),
         ('heater graphite resistivity', 'element resistivity vs T',
          'Mersen data 18-2002 C (min ~10.2 uOhm m near 950 C), extrapolated linearly above (12.2 at 2600 C)',
          'Mersen 2020 data; extrapolation above 2002 C', 3, 4),
@@ -287,7 +298,21 @@ PARAMS = [
          'FEA, hot spot at the outlet column', 2, 3),
         ('column geometry', 'graphite column thickness / hot-face width / foot width',
          lambda c: f"{_get(c['base_cfg'], 'tank.columns.thickness'):g} / {_get(c['base_cfg'], 'tank.columns.w_max'):g} / "
-                   f"{_get(c['base_cfg'], 'tank.columns.w_min'):g} m", 'input file (v3 design)', 2, 3),
+                   + (f"{_get(c['base_cfg'], 'tank.columns.w_min'):g} m" if _get(c['base_cfg'], 'tank.columns.w_min')
+                      else "set by buckling (no minimum width); round below the thickness"),
+         'input file (v3 design); foot from buckling, round sections: Nate 2026-12-23', 2, 3),
+        ('storage-block brick', 'brick length x width; each rests on 2 columns, so one column carries at most half '
+         'a brick (area per column = the smaller of that and the w_max creep capacity)',
+         lambda c: (f"{_get(c['base_cfg'], 'tank.columns.block_length'):g} x "
+                    f"{_get(c['base_cfg'], 'tank.columns.block_width'):g} m"
+                    if _get(c['base_cfg'], 'tank.columns.block_length') else 'none (capacity area)'),
+         'rule: Nate 2026-12-23; size a placeholder (Claude)', 4, 1),
+        ('column buckling', 'Euler check at the neck over L_bot: graphite modulus, effective-length factor, '
+         'required margin (the neck grows to meet it)',
+         lambda c: (f"E {_get(c['base_cfg'], 'tank.columns.E_graphite', 10e9) / 1e9:g} GPa, K "
+                    f"{_get(c['base_cfg'], 'tank.columns.buckling_K', 1.0):g}, P_cr >= "
+                    f"{_get(c['base_cfg'], 'tank.columns.buckling_sf', 3.0):g} F"),
+         'check: Nate 2026-12-23; E (ISO-68 class), K and margin placeholders (Claude)', 3, 2),
         ('oxide posts', 'oxide material, allowable and graphite-oxide joint T; graphite flare',
          lambda c: (f"{_get(c['base_cfg'], 'tank.columns.oxide', 'dense_alumina')}, "
                     f"{_get(c['base_cfg'], 'tank.columns.sigma_ox') / 1e6:g} MPa, joint at "
@@ -295,6 +320,12 @@ PARAMS = [
                     + (f"{_get(c['base_cfg'], 'tank.columns.flare_angle'):g} deg"
                        if _get(c['base_cfg'], 'tank.columns.flare_angle', None) else 'off')),
          'input file; dense alumina and 45 deg flare: Nate 2026-12-21; 10 MPa an estimate (no creep data)', 2, 2),
+        ('base RGF sheet', 'rigid graphite felt under the whole storage zone (between the block and the column tops '
+                           'and bottom Thermax): thickness, density, allowable bearing under the column heads',
+         lambda c: (lambda r: f"{float(r['thickness'] or 0) * 1e3:.1f} mm, {r['rho']:g} kg/m3, "
+                              f"{r['sigma_allow'] / 1e6:g} MPa")(
+             dict(_tank_defaults()['base_rgf'], **(_get(c['base_cfg'], 'tank.base_rgf') or {}))),
+         'thickness: Nate 2026-12-26 (2 in); density and allowable placeholders (Claude)', 3, 2),
         ('floor limit', 'floor design temperature limit', Y_('tank.floor.T_limit_design', 'C', note='(API 650 Annex M: 200 C)'),
          'design choice under API 650. Headroom to allow for LOCA transient, maybe not needed', 3, 2),
         ('floor cooling', 'floor air velocity (sized per design: the lowest meeting the floor limit on the '
@@ -326,6 +357,9 @@ PARAMS = [
          lambda c: f"{_get(c['opt'], 'tank_costs.steel_per_t'):g} / {_get(c['opt'], 'tank_costs.deck_per_t'):g} $/t (scenarios: 5030)",
          'cost model v6 / inputs', 4, 3),
         ('Thermax price', 'insulation price', O_('tank_costs.thermax_per_kg', '$/kg'), 'Cost model', 4, 3),
+        ('base RGF price', 'RGF board price (base sheet)',
+         lambda c: f"{_get(c['opt'], 'tank_costs.base_rgf_per_m3') or _tank_defaults()['costs']['base_rgf_per_m3'][1]:,.0f} $/m3",
+         "placeholder: the shade vanes' RGF price (Claude)", 3, 1),
         ('floor, slab, mat', 'floor plate + fins / HT slab / structural mat',
          lambda c: (f"{_get(c['opt'], 'tank_costs.floor_per_m2'):g} $/m2 / {_get(c['opt'], 'tank_costs.slab_per_m2'):g} $/m2 / "
                     f"{_get(c['opt'], 'tank_costs.mat_per_m3'):g} $/m3"), 'Claude', 2, 2),

@@ -803,6 +803,19 @@ def sec_overview(doc, ctx):
           "over 50 mm OD have a fixed 5 mm wall instead of a 0.1 wall ratio. The lead table's current axis runs "
           "from 0.2 to 12 kA (was 4 and 10 kA). An optional design variable, heater_gap, lets the optimizer "
           "widen the gap the heater search starts from, trading cavity size against heater power.", {})],
+        [("NOAK baseline: bear cells and 40 C coolant (4.5, 9.6; 2026-12-24). ", {'bold': True}),
+         ("The NOAK cost scenario now uses the contractor's v4 (bear) cell model, 2J_SS_bear, instead of the Dec 7 "
+          "(bull) model, and sets the powerstick coolant to 40 C through a new optimizer input, "
+          "powerstick.cooling_temp_C. FOAK keeps bull and Pilot the fit; both keep the input file's coolant "
+          "temperature. The coolant temperature does not enter the cell efficiency.", {})],
+        [("Support columns per storage brick (5.4; 2026-12-23). ", {'bold': True}),
+         ("The storage block is built of discrete bricks, each resting on two columns, so one column carries at "
+          "most half a brick (columns.block_length x block_width / 2; the size is a placeholder) or the w_max "
+          "capacity area, whichever is smaller. Each column is then just large enough for its load, round where "
+          "it would be narrower than the 230 mm thickness, and its neck is sized by an Euler buckling check "
+          "instead of the fixed 135 mm minimum width. Bearing plates are at most the area per column. Smaller "
+          "bricks mean more, thinner columns and more column heat loss, since buckling needs a section that "
+          "grows only as the square root of the load.", {})],
     ])
     doc.p("Earlier changes (2026-11-25 to 2026-12-10):")
     doc.bl([

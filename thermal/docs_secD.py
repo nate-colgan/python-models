@@ -43,11 +43,28 @@ DESC = {
     'soil_allowable': ('Pa', 'allowable foundation pressure on the soil (warning; optimizer constraint)', '_system'),
     'thermax.rho': ('kg/m3', 'Thermax density (column load, mass, cost); conductivity k(T) is in '
                              'properties.thermax_tcx', 'tank_geometry, costs'),
-    'columns.pitch': ('m', 'column spacing on the square grid; null -> computed from column capacity and the load '
-                           'per m2', 'column_pitch'),
-    'columns.thickness': ('m', 'column thickness (constant; the width varies with height)', 'design_columns'),
-    'columns.w_max': ('m', 'largest graphite width (at the hot face); sets the pitch', 'column_pitch'),
-    'columns.w_min': ('m', 'smallest graphite width (bottom of the tapered section)', 'design_columns'),
+    'base_rgf.thickness': ('m', 'rigid graphite felt (RGF) sheet under the whole storage zone, between the block and '
+                                'the column tops and bottom Thermax (2 in); 0 -> none', 'bottom_heat, tank_geometry, costs'),
+    'base_rgf.rho': ('kg/m3', 'RGF sheet density (column load, foundation weight) (PLACEHOLDER)', 'tank_geometry, costs'),
+    'base_rgf.sigma_allow': ('Pa', 'compressive allowable of the RGF sheet under the column heads (warning only; '
+                                   'PLACEHOLDER)', 'rgf_bearing, _system'),
+    'columns.pitch': ('m', 'column spacing on the square grid; null -> computed from the area per column '
+                           '(column_area)', 'column_area'),
+    'columns.thickness': ('m', 'column thickness of rectangular sections (the width varies with height)',
+                          'design_columns'),
+    'columns.w_max': ('m', 'largest graphite width (at the hot face); sets the capacity area per column',
+                      'column_area'),
+    'columns.block_length': ('m', 'storage-block brick length; with block_width, one column carries at most half a '
+                                  'brick (2 columns per brick); null -> no brick limit', 'column_area'),
+    'columns.block_width': ('m', 'storage-block brick width (see block_length)', 'column_area'),
+    'columns.w_min': ('m', 'smallest graphite width; null -> none (the buckling section is the minimum)',
+                      'min_section, design_columns'),
+    'columns.round_below_thickness': ('-', 'sections narrower than the thickness are round, same area; false -> '
+                                           'thickness x width at every size', 'section_width, section_I'),
+    'columns.E_graphite': ('Pa', 'graphite Young\'s modulus (neck buckling)', 'buckling_area'),
+    'columns.buckling_K': ('-', 'effective-length factor on L_bot (1 = pinned ends)', 'buckling_area'),
+    'columns.buckling_sf': ('-', 'required neck Euler load / column load; the neck grows to meet it',
+                            'buckling_area'),
     'columns.sigma_ref': ('Pa', 'creep allowable stress at T_ref (gives 1 % strain in 30 yr; no extra safety '
                                 'factor)', 'sigma_allow'),
     'columns.T_ref': ('C', 'temperature at which sigma_ref applies', 'sigma_allow'),
@@ -70,7 +87,8 @@ DESC = {
                           '(calibrated to the v3 FEA)', 'bottom_heat'),
     'columns.f_foot': ('-', 'heat at the column foot / 1-D column heat, for the floor hot-spot check only '
                             '(v3 FEA: 2.1 / 1.73 kW)', 'bottom_heat, floor_air'),
-    'columns.plate_area': ('m2', 'bearing plate area per column (floor hot-spot check)', 'floor_air'),
+    'columns.plate_area': ('m2', 'bearing plate area per column (floor hot-spot check, cost), at most the area per '
+                                 'column', 'floor_air, costs'),
     'floor.plate_t': ('m', 'floor plate thickness: foundation mass only (the part thicker than costs.t_bottom); '
                            'not in the heat calculation', '_system'),
     'floor.k_steel': ('W/m-K', 'fin conductivity', 'floor_air'),
@@ -325,6 +343,11 @@ def _fig_losses(res, c):
     return fig
 
 
+def cd_neck_name(cd):
+    """What sets the smallest column section, in words."""
+    return {'buckling': 'buckling', 'w_min': 'w_min', 'creep': 'creep alone'}.get(cd.neck_rule, cd.neck_rule)
+
+
 def cd_ox_name(col):
     """Plain name of the oxide post material (columns.oxide)."""
     return {'dense_alumina': 'dense sintered alumina', 'high_al': 'a high-alumina refractory'}.get(
@@ -332,29 +355,8 @@ def cd_ox_name(col):
 
 
 def _column_profile(cd, c, T_hot):
-    """Width and 1-D temperature against height for the design point (T_hot = the design T): oxide post, the
-    graphite flare (fixed linear shape) and the graded graphite section (width from the creep allowable)."""
-    from scipy.optimize import brentq
-    col = c['columns']
-    t = col['thickness']
-    Q1, Tj = tk.column_heat(cd, T_hot, cd.T_floor_design)
-    A_min = col['w_min'] * t
-    Tn = cd.T_neck if cd.L_flare > 0 else Tj
-    Tg = np.linspace(Tn, T_hot, 600)
-    Ag = np.maximum(cd.F / tk.sigma_allow(Tg, col), A_min)
-    kA = tk.k_graphite(Tg) * Ag
-    zg = np.concatenate([[0.0], np.cumsum(0.5 * (kA[1:] + kA[:-1]) * np.diff(Tg))]) / Q1
-    if cd.L_flare > 0:
-        s = np.linspace(0.0, cd.L_flare, 60)             # up from the joint
-        A_s = cd.A_ox + (cd.A_neck - cd.A_ox) * s / cd.L_flare
-        S_s = np.where(s > 0, s * np.log(cd.A_ox / np.maximum(A_s, 1e-12)) / (cd.A_ox - cd.A_neck), 0.0)
-        Tf = np.array([Tj] + [brentq(lambda x: tk.psi_graphite(Tj, x) - Q1 * v, Tj, T_hot, xtol=1e-6)
-                              for v in S_s[1:]])
-        Tg, Ag = np.concatenate([Tf, Tg[1:]]), np.concatenate([A_s, Ag[1:]])
-        zg = np.concatenate([s, cd.L_flare + zg[1:]])
-    To = np.linspace(cd.T_floor_design, Tj, 100)
-    zo = np.array([cd.A_ox * tk.psi_oxide(cd.T_floor_design, x, cd.oxide) / Q1 for x in To])
-    return dict(Tg=Tg, wg=Ag / t, yg=cd.L_ox + zg, To=To, wo=np.full_like(To, cd.A_ox / t), yo=zo, Tj=Tj, Q1=Q1)
+    """tank.column_profile of the design point (T_hot = the design T)."""
+    return tk.column_profile(cd, c['columns'], T_hot)
 
 
 def _fig_columns(res, c, T_hot):
@@ -365,9 +367,11 @@ def _fig_columns(res, c, T_hot):
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(7.0, 3.6), gridspec_kw=dict(width_ratios=[1.15, 1]))
     T = np.linspace(800, 2550, 300)
     a1.semilogy(T, tk.sigma_allow(T, col) / 1e6, color='k', label='sigma_allow(T)')
-    A_min = col['w_min'] * col['thickness']
-    for v, lab, ls, f in ((cd.F / cd.A_top / 1e6, f'F / A_top (w_max) = {cd.F / cd.A_top / 1e6:.2f} MPa', '--', 0.9),
-                          (cd.F / A_min / 1e6, f'F / A_min (w_min) = {cd.F / A_min / 1e6:.1f} MPa', ':', 1.06),
+    A_min = cd.A_min
+    top = 'w_max' if cd.area_rule == 'w_max' else 'load-sized'
+    low = {'buckling': 'buckling', 'w_min': 'w_min'}.get(cd.neck_rule, 'buckling')
+    for v, lab, ls, f in ((cd.F / cd.A_top / 1e6, f'F / A_top ({top}) = {cd.F / cd.A_top / 1e6:.2f} MPa', '--', 0.9),
+                          (cd.F / A_min / 1e6, f'F / A_min ({low}) = {cd.F / A_min / 1e6:.1f} MPa', ':', 1.06),
                           (col['sigma_ox'] / 1e6, f"sigma_ox = {col['sigma_ox'] / 1e6:.1f} MPa (oxide, up to T1)", '-.',
                            1.06)):
         a1.axhline(v, ls=ls, lw=0.9, color='#2f5f9e')
@@ -385,7 +389,9 @@ def _fig_columns(res, c, T_hot):
     a1.grid(alpha=0.3, which='both')
     for y, w, fc in ((pr['yg'], pr['wg'], '#6e6e6e'), (pr['yo'], pr['wo'], '#b87d5b')):
         a2.fill_betweenx(y, -w * 500, w * 500, color=fc)
-    a2.set_xlabel('column width [mm] (thickness %.0f mm)' % (col['thickness'] * 1e3))
+    a2.set_xlabel('width or diameter [mm]'
+                  if col.get('round_below_thickness', True) else
+                  'column width [mm] (thickness %.0f mm)' % (col['thickness'] * 1e3))
     a2.set_ylabel('height above floor plate [m]')
     a2.set_xlim(-max(pr['wg']) * 650, max(pr['wg']) * 650)
     t2 = a2.twiny()
@@ -517,9 +523,10 @@ COST_LINES = [   # name, quantity basis, rate key, rate unit
     ('roof, ring girder, wind girders', 'A_tank roof_kg_m2', 'steel_per_t', '$/t'),
     ('deck trusses', 'A_tank deck_kg_m2 (low/central/high)', 'deck_per_t', '$/t'),
     ('gas tightness, nozzles', 'fixed + per penetration x (N_ps + N_h)', None, '$ + $/pen.'),
-    ('Thermax side', 'pi (r_o^2 - r_i^2)(L_bot + H + t_top) rho_thx', 'thermax_per_kg', '$/kg'),
+    ('Thermax side', 'pi (r_o^2 - r_i^2)(L_bot + t_rgf + H + t_top) rho_thx', 'thermax_per_kg', '$/kg'),
     ('Thermax top', 'A_hot t_top rho_thx', 'thermax_per_kg', '$/kg'),
     ('Thermax bottom', '(A_hot L_bot - N_col (V_g + V_ox)) rho_thx', 'thermax_per_kg', '$/kg'),
+    ('base RGF sheet', 'A_hot t_rgf', 'base_rgf_per_m3', '$/m3'),
     ('column graphite', 'N_col V_g rho_graphite', 'column_graphite_per_kg', '$/kg'),
     ('oxide posts', 'N_col V_ox rho_oxide', 'oxide_per_kg', '$/kg'),
     ('bearing plates', 'N_col plate_area bearing_plate_t rho_steel', 'structural_steel_per_kg', '$/kg'),
@@ -583,11 +590,13 @@ def _summary_vals(res):
         ('tank D x H (H_wd)', 'm', f"{g.D_tank:.1f} x {g.H_tank:.1f} ({g.H_wd:.2f})"),
         ('column-grid load p_bear', 'kPa', f"{g.p_bear / 1e3:.0f}"),
         ('columns: number, pitch, load', '-, m, kN', f"{cd.N_col:.0f}, {cd.pitch:.2f}, {cd.F / 1e3:.0f}"),
-        ('graphite width top -> neck (-> flare), length', 'mm, m',
-         f"{cd.A_top / t * 1e3:.0f} -> {cd.A_neck / t * 1e3:.0f}"
-         + (f" (-> {cd.A_joint / t * 1e3:.0f} over {cd.L_flare * 1e3:.0f} mm)" if cd.L_flare > 0 else '')
-         + f", {cd.L_g:.2f}"),
-        ('oxide width, length', 'mm, m', f"{cd.A_ox / t * 1e3:.0f}, {cd.L_ox:.2f}"),
+        ('area per column, set by', 'm2', f"{cd.pitch ** 2:.2f}, {tk._AREA_RULE.get(cd.area_rule, cd.area_rule)}"),
+        ('graphite top -> neck (-> flare), length', 'mm, m',
+         f"{tk.section_label(cd.A_top, c['columns'])} -> {tk.section_label(cd.A_neck, c['columns'])} ({cd.neck_rule})"
+         + (f" (-> {tk.section_label(cd.A_joint, c['columns'])} over {cd.L_flare * 1e3:.0f} mm)" if cd.L_flare > 0
+            else '') + f", {cd.L_g:.2f}"),
+        ('neck Euler load / column load', '-', f"{cd.P_cr / cd.F:.2f}"),
+        ('oxide post, length', 'mm, m', f"{tk.section_label(cd.A_ox, c['columns'])}, {cd.L_ox:.2f}"),
         ('peak loss: side / edges / roof', 'kW', f"{pk['Q_side'] / 1e3:.0f} / {pk['Q_edge'] / 1e3:.0f} / "
                                                  f"{pk['Q_top'] / 1e3:.0f}"),
         ('peak loss: bottom (columns / Thermax)', 'kW', f"{pk['Q_bot'] / 1e3:.0f} ({pk['Q_bot_col'] / 1e3:.0f} / "
@@ -769,6 +778,23 @@ def sec_tank(doc, ctx):
           "plant's graphite equals what the stick cells store. (Runs before 2026-12-01 used pi r_out^2 per stick "
           "and costed ~10 % more graphite than they stored.) The 2-D plan-view check (thermal/plan2d.py) models "
           "the square cavities directly.")
+    doc.p("Hairpin heater option (optimizer input heater.type 'hairpin', Nate 2026-12-24; section 4.8). The hairpin "
+          "has two round graphite legs joined at the bottom by a CFC bus bar, so its cavity is a rectangle around the "
+          "two legs instead of a square. The rectangle has the same gap g on every side: its long side is "
+          "a = pitch + D + 2 g and its short side b = D + 2 g (D: leg outer diameter). The 1-D heater cell keeps the "
+          "perimeter-equivalent radius, a + b = pi r_hc. The supply is center-tapped to the grounded block, so each "
+          "leg is at most V / 2 from the cavity wall and the wall gap is set by V / 2, while the two legs are the "
+          "full V apart at the top and their clearance is set by V. The leads hang straight above the legs, so the "
+          "leg pitch is the wider of the leg and the lead's hot end plus that clearance. Because a rectangle is not "
+          "symmetric, the walls between cavities depend on how it is turned: layout.webs_rect tries the stick "
+          "cavity turns (0 and 45 deg) together with eight heater-rectangle turns relative to them (0, 30, 45, 60, "
+          "90, 120, 135, 150 deg) and keeps the pair whose thinnest wall is thickest. The run logs both turns "
+          "(cavity_rot, heater_cavity_rot). In the 1-D heater cell the two legs become one cylinder of radius "
+          "D (1 - F_ll), their radiating area less the share they exchange with each other (F_ll: the view factor "
+          "between two long parallel cylinders). The plan and profile figures, the 2-D checks and the reports draw "
+          "the rectangle and the two legs. For a particulate storage bed (petcoke) the wall plate is sized with "
+          "the rectangle's long side, as if it were a square of that side (conservative); the carbon block is not "
+          "affected.")
     doc.review("Perimeter graphite and heaters. The graphite outside the stick cells (around the perimeter heaters, "
                "and the half-spacing ring at the edge) is costed and counted in the loads, but treated as held hot: "
                "it doesn't swing in temperature. The heater cell represents the average heater (N_ps / N_h of a "
@@ -869,6 +895,42 @@ def sec_tank(doc, ctx):
            where='N_col: number of columns; Q_1D: 1-D heat through one column; T_bot: hot-face temperature at the '
                  'bottom of the block; A_col bar: a column\'s average cross-section, from the volumes of its '
                  'graphite and oxide parts, V_g and V_ox.')
+    doc.p("Base RGF sheet (Nate, 2026-12-26). A sheet of rigid graphite felt, base_rgf.thickness (2 in = 50.8 mm), "
+          "lies under the whole storage zone: between the block and the column tops, and between the block and the "
+          "bottom Thermax. It sits on top of L_bot, so the tank is that much taller. The heat of each path crosses "
+          "the sheet first, in series:")
+    doc.bl([
+        "Column path: the sheet over the column head, then the column. The sheet area that feeds one column is the "
+        "head section widened by 45 deg spreading to the sheet's mid-thickness (a round head of diameter D: "
+        "pi (D + t_rgf)^2 / 4), at most the area per column. The block above and the head below are graphite, so "
+        "both faces are close to isothermal. The same heat crosses the sheet, the graphite and the oxide; one root "
+        "find on that heat gives the column-top and joint temperatures (column_heat_rgf).",
+        "Thermax path: the sheet and the Thermax in series over the Thermax area; one root find on the interface "
+        "temperature (thermax_heat).",
+        "RGF conductivity: properties.ins_tcx (carbon insulation in argon, about 0.94 W/mK at 2000 C), the same "
+        "curve as the shade vanes.",
+        "The columns are still sized at the block temperature (conservative). Under the sheet their tops run "
+        "several hundred kelvin cooler, so their creep margin is larger than the design assumes.",
+        "Load: the sheet's weight adds to the column load. The column heads bear on the sheet at F / A_top. "
+        "That stress is checked against base_rgf.sigma_allow (a placeholder of 1 MPa, typical of RGF board) and "
+        "warned when above. The fix (a graphite bearing cap on each head, or a stronger sheet) is not modeled.",
+        "Cost: the sheet volume A_hot t_rgf at costs.base_rgf_per_m3 (placeholder, the shade vanes' RGF price), in "
+        "the insulation group.",
+    ])
+    doc.eq(r'Q_{1D} = \frac{A_r\,\Psi_{RGF}(T_c, T_{bot})}{t_{rgf}} = \frac{\Psi_g(T_j, T_c)}{S_g} '
+           r'= \frac{\Psi_{ox}(T_f, T_j)}{S_{ox}},\qquad '
+           r'q_{thx} = \frac{\Psi_{RGF}(T_i, T_{bot})}{t_{rgf}} = \frac{\Phi(T_f, T_i)}{L_{bot}}',
+           where='A_r: sheet area over one column head; Psi_RGF: Kirchhoff integral of the RGF conductivity; '
+                 'T_c: column-top temperature; T_j: graphite / oxide joint temperature; T_i: sheet / Thermax '
+                 'interface temperature; q_thx: Thermax heat flux.')
+    doc.review("The 45 deg spreading area over each column head is an estimate; a 2-D or FEA check of the sheet "
+               "over a head would pin it. RGF conducts better in-plane than through its thickness, which spreads "
+               "the heat further (more column heat). [confidence medium; effect: the column heat under the sheet "
+               "within about +/-10%]")
+    doc.review("The column heads bear on the RGF sheet at the head stress F / A_top, about 2-3 MPa for creep-sized "
+               "heads, above the crush strength of typical RGF board (~1 MPa at room temperature; no data at 2000 C "
+               "for 30 years). The design needs a bearing cap or a load path through the sheet. [confidence high "
+               "that this needs a design answer]")
     doc.h3('Loss evaluations kept on the result')
     doc.p("losses(T_side, T_top, T_bot, ..., T_air) adds up the four paths for given hot-face temperatures. T_air "
           "sets only the floor-air inlet (default T_amb); the shell and deck always see T_amb. tank_system keeps "
@@ -922,7 +984,7 @@ def sec_tank(doc, ctx):
     doc.h2('5.4 Support columns')
     doc.p("The columns stand on a square grid. Each is a graphite member at the hot top, standing on an oxide "
           "(ceramic) post at the cooler bottom, with a steel bearing plate on the floor. The cross-section has a "
-          "constant thickness t_c. Its width follows the creep allowable at the local temperature: the column is "
+          "constant thickness t_c, or is round where it would be narrower than t_c. Its width follows the creep allowable at the local temperature: the column is "
           "only as wide as creep requires at each height, which keeps its cross-section, and so the heat it "
           "conducts to the floor, small. Where the oxide post is wider than the graphite above it, the graphite "
           "flares out to meet it (below). The columns are sized for the peak hot-face temperature T_max with the "
@@ -936,16 +998,38 @@ def sec_tank(doc, ctx):
                  f"activation energy; n = {col['n']:g}, the creep stress exponent; R: gas constant; so Q/(nR) = "
                  f"{col['Q_kcal'] * tk.KCAL / (col['n'] * tk.R_GAS):.0f} K. The allowable is capped at "
                  f"{col['sigma_cap'] / 1e6:g} MPa. T in K.")
-    doc.p("The column spacing (pitch) is set so that the widest section, w_max at the hot face, carries exactly "
-          "its creep allowable at T_max:")
-    doc.eq(r'p_{col} = \sqrt{\sigma_{allow}(T_{max})\,w_{max} t_c / p_{bear}},\qquad N_{col} = A_{hot}/p_{col}^2,'
-           r'\qquad F = p_{bear}\,p_{col}^2',
-           where='p_col: column pitch [m]; p_bear: load per m2 on the grid (section 5.2); N_col: number of columns '
-                 '(not rounded); F: load per column [N]. Setting columns.pitch overrides p_col.')
-    doc.eq(r'A_g(T) = \max\left(F/\sigma_{allow}(T),\; w_{min} t_c\right),\qquad A_{ox} = F/\sigma_{ox}',
-           where='A_g(T): graphite cross-section at temperature T, never narrower than w_min; A_ox: oxide post '
-                 'cross-section, at the oxide allowable sigma_ox (the same at every temperature up to T1), with '
-                 'the same thickness t_c as the graphite.')
+    blk = (f"{col['block_length']:g} x {col['block_width']:g} m" if col.get('block_length') and col.get('block_width')
+           else None)
+    doc.p("Area per column (Nate 2026-12-23). The storage block is built of discrete bricks, and each brick must "
+          "rest on its own supports: two columns per brick, so one column carries at most half a brick's footprint. "
+          "The area per column is the smaller of that and the capacity area, where the widest allowed section, "
+          "w_max at the hot face, carries exactly its creep allowable at T_max "
+          + (f"(bricks {blk} in the input file, a placeholder size):" if blk else "(no brick size in the input file, "
+             "so the capacity area applies):"))
+    doc.eq(r'A_{col} = \min\left(\frac{\sigma_{allow}(T_{max})\,w_{max} t_c}{p_{bear}},\ \frac{L_b W_b}{2}\right),'
+           r'\qquad p_{col} = \sqrt{A_{col}},\qquad N_{col} = A_{hot}/A_{col},\qquad F = p_{bear}\,A_{col}',
+           where='A_col: load-bearing area per column [m2]; L_b, W_b: brick length and width (columns.block_length, '
+                 'block_width); p_col: equivalent square-grid pitch [m]; p_bear: load per m2 on the grid (section '
+                 '5.2); N_col: number of columns (not rounded); F: load per column [N]. Setting columns.pitch '
+                 'overrides A_col = p_col^2.')
+    doc.p("Every section is then just large enough for its load, so the column conducts as little heat as it can. "
+          "Where the brick limit applies, the hot-face section is F / sigma_allow(T_max), smaller than w_max. "
+          "A section narrower than the thickness t_c is round, with the same area (columns.round_below_thickness). "
+          "The smallest graphite section, at the neck, is set by Euler buckling: the neck's critical load over the "
+          "whole column height must be buckling_sf times the column load. Taking the neck's stiffness over the "
+          "whole height is conservative, because the graded section above the neck is wider and stiffer.")
+    doc.eq(r'A_g(T) = \max\left(F/\sigma_{allow}(T),\; A_{min}\right),\qquad '
+           r'\frac{\pi^2 E\,I(A_{min})}{(K L_{bot})^2} = s_b F,\qquad A_{ox} = F/\sigma_{ox}',
+           where="A_g(T): graphite cross-section at temperature T; A_min: the buckling section (or w_min's section if "
+                 "that is larger and set); I(A): weakest-axis second moment of area, A^2 / (4 pi) for a round section "
+                 f"and A t_c^2 / 12 for a rectangle at least t_c wide; E = {col.get('E_graphite', 10e9) / 1e9:g} GPa "
+                 f"(columns.E_graphite); K = {col.get('buckling_K', 1.0):g} (buckling_K, 1 = pinned ends); s_b = "
+                 f"{col.get('buckling_sf', 3.0):g} (buckling_sf); A_ox: oxide post section at the oxide allowable "
+                 "sigma_ox (the same at every temperature up to T1). Before 2026-12-23 the column was a rectangle "
+                 "t_c thick at every size, with a fixed 135 mm minimum width (w_min) and no buckling check.")
+    doc.p("The bearing plate under each column is columns.plate_area, but never more than the area per column. Many "
+          "small columns therefore have small plates, which concentrates the column heat at the floor (the column "
+          "hot spot, section 5.5).")
     doc.p(f"The oxide post is {cd_ox_name(col)}. Its allowable sigma_ox = {col['sigma_ox'] / 1e6:g} MPa is an "
           "estimate for 30 years at up to T1, not yet backed by creep data. Dense alumina conducts several times "
           "better than a high-alumina refractory (about 32 against 5.5 W/m-K at 100 C, 6.2 against 3.5 at 1200 C), "
@@ -975,7 +1059,11 @@ def sec_tank(doc, ctx):
            r'Q_{1D} = \frac{I(T_n) + A_{ox}\Psi_{ox}(T_f, T_1)}{L_{bot} - L_f},\quad Q_{1D} S_f = \Psi_g(T_1, T_n)',
            where='w_n, A_n = A_g(T_n): neck width and area; w_ox = A_ox / t_c: oxide post width; theta: flare angle '
                  'from vertical; L_f, S_f: flare length and shape integral. Then L_g = I(T_n)/Q_1D + L_f and V_g = '
-                 'J(T_n)/Q_1D + L_f (A_n + A_ox)/2, with I and J now taken from T_n.')
+                 'J(T_n)/Q_1D + L_f (A_n + A_ox)/2, with I and J now taken from T_n. These are for a rectangular '
+                 'flare. A round flare is a cone: its diameter D grows at 2 tan(theta) per m, so L_f = (D_ox - D_n) / '
+                 '(2 tan theta), S_f = 4 (1/D_n - 1/D_ox) / (2 pi tan theta) and V_f = pi (D_ox^3 - D_n^3) / '
+                 '(24 tan theta). A round neck under a rectangular post flares round up to the t_c-square area, then '
+                 'as a rectangle (flare_geometry).')
     doc.p("Then L_ox = L_bot - L_g, V_ox = A_ox L_ox, S_g = Psi_g(T1, T_h)/Q_1D (graded section and flare together) "
           "and S_ox = L_ox/A_ox, and the geometry is frozen. For any other hot and cold face temperatures (the cycle "
           "history, the sink table), column_heat finds the joint temperature from the equation above with a root "
@@ -983,8 +1071,9 @@ def sec_tank(doc, ctx):
           "L_ox <= 0. Graphite k(T) is the Mersen 2020 table; oxide k(T) depends on columns.oxide (both in the "
           "constants table at the start of section 5).")
     figc, pr = _fig_columns(ref, c, T_ref_max)
-    doc.fig(figc, f"Left: creep allowable against temperature, with the section stresses. The graphite width shrinks "
-                  f"from w_max at the hot face until it reaches w_min (where sigma_allow = F/A_min). Right: the "
+    doc.fig(figc, f"Left: creep allowable against temperature, with the section stresses. The graphite section shrinks "
+                  f"from its hot-face size (F / sigma_allow(T_max)) until it reaches the smallest section A_min "
+                  f"(set by {cd_neck_name(ref.cols)}, where sigma_allow = F/A_min). Right: the "
                   f"reference-case column ({ref.cols.N_col:.0f} columns at {ref.cols.pitch:.2f} m, F = "
                   f"{ref.cols.F / 1e3:.0f} kN), with its width drawn to scale and its 1-D temperature profile at the "
                   f"design point.", width=6.6, name='Figure 5.5')
@@ -1004,9 +1093,14 @@ def sec_tank(doc, ctx):
                "temperature. It is one number fitted to one FEA point, so it is only valid near the v3 column "
                "geometry. [confidence medium; the column path is ~2/3 of the bottom loss] (input file tank.columns.f_3D; "
                "tank.py:935-954)")
-    doc.review("Only creep at the hot face is checked. Not checked: buckling (the tapered foot is "
-               f"{col['w_min'] * 1e3:.0f} x {col['thickness'] * 1e3:.0f} mm over ~{ref.cols.L_g:.1f} m; slenderness "
-               f"about the weak axis L/r ~ {ref.cols.L_g / (col['w_min'] / math.sqrt(12)):.0f}); oxide creep, and "
+    doc.review("Creep at every height and Euler buckling of the neck are checked. The buckling check uses an assumed "
+               f"modulus ({col.get('E_graphite', 10e9) / 1e9:g} GPa), pinned ends and a margin of "
+               f"{col.get('buckling_sf', 3.0):g}, all placeholders; creep buckling over 30 years at temperature "
+               "(the modulus falls in effect as the graphite creeps) and lateral support from the Thermax and the tie "
+               "grid are not modeled. The brick size is a placeholder, and the bricks' own seating on two columns "
+               "(alignment with the column grid, the cavities above) is not checked. f_3D was fitted to the v3 "
+               "column (about 250 large columns); hundreds or thousands of small round columns lose heat in a "
+               "different 3-D pattern. Not checked: oxide creep, and "
                f"oxide strength against temperature (sigma_ox is a constant {col['sigma_ox'] / 1e6:g} MPa up to T1, "
                f"an estimate for {cd_ox_name(col)} with no creep data behind it); "
                "contact stress at the bearing plate (the flare spreads the graphite load over the oxide post, but "
@@ -1218,8 +1312,8 @@ def sec_tank(doc, ctx):
     doc.fig(_fig_order(), "tank_system calculation order (tank.py:763-847).", width=5.6, name='Figure 5.8')
     doc.p("How the optimizer uses it (optimize.evaluate_design):")
     doc.nl([
-        "stick_from_run on the clean, shade-open-sized discharge run. Then cavity_webs (square cavities, turned "
-        "for the thickest thinnest wall) gives the minimum-wall constraint.",
+        "stick_from_run on the clean, shade-open-sized discharge run. Then cavity_webs (square cavities, or a "
+        "rectangular heater cavity for the hairpin, turned for the thickest thinnest wall) gives the minimum-wall constraint.",
         "Pass 1: tank_system with the heater cavity from the heater search gives the penalty f_pen (penalty_frac, "
         "section 5.3).",
         "AC energy per stick: E_ac = E_stick,e (1 - f_pen) eta_out, where eta_out is the DC-to-AC inverter "
@@ -1290,7 +1384,8 @@ def alternatives(doc, ctx):
         "losses(..., T_air=x) evaluates any loss state with a different floor-air inlet temperature; the design-day "
         "call uses T_air_design. The shell and roof always use T_amb.",
         "cavity_webs(..., rot=angle): the wall thicknesses with both squares turned by a fixed angle. The optimizer "
-        "and cycle use rot=None: 0 or 45 deg, whichever gives the thicker thinnest wall.",
+        "and cycle use rot=None: 0 or 45 deg, whichever gives the thicker thinnest wall. With hcav_ab=(a, b) "
+        "(hairpin) the heater cavity is that rectangle and its turn is searched too (layout.webs_rect).",
         "tank_system_reference(cfg, D_hot, H_block, m_graphite, E_th, T_min, T_max): the plant with the hot zone "
         "given directly; for the cycle average the hot face sweeps linearly and uniformly from T_max to T_min.",
         "calibrate_f3d(...): re-fits f_3D to an FEA bottom heat (default: the v3 point).",
