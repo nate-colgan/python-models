@@ -350,39 +350,45 @@ def sec_optimizer(doc, opt):
           "because the stick comes out when the block's average temperature reaches T_min while the temperature "
           "field is still uneven.")
     doc.h3('Degradation over the life')
-    doc.p("Carbon deposits on the cells and the bare areas every cycle (d, in nm, from the clean discharge; section "
-          "4.7). D = deposit / d_dead is the resulting degradation. Cells are replaced when D reaches D_c = "
-          f"{opt['deposition']['cell_replace_D']}, and the bare areas cleaned at D_b = "
-          f"{opt['deposition']['bare_clean_D']} (and also when cells are replaced). The deposit grows linearly with "
-          "the number of cycles, so D_c and D_b go up and down in a saw-tooth over the life. Performance is taken as "
-          "linear in D, so the life average is the clean run averaged with one run at twice the life-mean D:")
+    _dp = dict(O.OPT_DEFAULTS['deposition'], **(opt.get('deposition') or {}))
+    doc.p("Carbon deposits on the cells and the bare areas every cycle (d, in nm of a 2.0 g/cm3 film, from the clean "
+          "discharge; section 4.7). Cells are replaced when their deposit reaches d_rep = "
+          f"{_dp['cell_replace_nm']:g} nm (deposition.cell_replace_nm), and the bare areas (gold; the gas directors "
+          f"with the curtain on) cleaned at d_clean = {_dp['bare_clean_nm']:g} nm (bare_clean_nm), and also when "
+          "cells are replaced. The deposit grows linearly with the number of cycles, so the cell and bare deposits go "
+          "up and down in a saw-tooth over the life. Performance is taken as linear in the deposit, so the life "
+          "average is the clean run averaged with one run at twice the life-mean deposits (with the linear model "
+          "before 2026-12-30, D = deposit / d_dead in place of the deposit, and the thresholds cell_replace_D and "
+          "bare_clean_D):")
     surf = O.deposition_surfaces(opt)
     doc.p(("Deposition switch. ", {'bold': True}),
           "deposition.surfaces says where the deposit lands: 'all' (cells and bare area), 'bare' (none on the "
-          "cells: D_c = 0, no cell wear and no replacements; the bare area still darkens and is cleaned) or 'none' "
+          "cells: no cell wear and no replacements; the bare area still darkens and is cleaned) or 'none' "
           "(none on the stick: no wear, replacements or cleanings). The batch case key deposition sets it per "
           f"case. This build: '{surf}'. The same key's 'gas_director:<factor>' setting keeps 'all' and multiplies "
           "the cell deposit by the factor (sections 4.5 and 4.7).")
-    doc.eq(r'\bar{X} = \frac{X(0,0) + X(2\bar{D}_c,\,2\bar{D}_b)}{2},\qquad '
-           r'\bar{D} = \frac{1}{d_{life}}\int_0^{d_{life}} D(x)\,dx')
+    doc.eq(r'\bar{X} = \frac{X(0,0) + X(2\bar{d}_c,\,2\bar{d}_b)}{2},\qquad '
+           r'\bar{d} = \frac{1}{d_{life}}\int_0^{d_{life}} d(x)\,dx')
     doc.p("The numbers of replacements and cleanings over the life are counted from the same saw-tooth. A "
           "replacement costs the cells of every stick; a cleaning costs bare_clean_per_stick per stick.")
     doc.p(("Maintenance schedule with the gas director. ", {'bold': True}),
           "With a cell-deposit factor f the cells reach their replacement deposit d_rep after the bare area has "
           "collected d_rep / f, so, counted in bare-area deposit, a replacement comes every d_rep,b = d_rep / f "
-          "instead of every d_rep. Without the gas director (f = 1) and with the current inputs (cell_replace_D / "
-          "bare_clean_D a whole number) every replacement falls on a cleaning, and the count is as before. With "
+          "instead of every d_rep. Without the gas director (f = 1) and with the current inputs (cell_replace_nm / "
+          "bare_clean_nm a whole number) every replacement falls on a cleaning, and the count is as before. With "
           "f < 1 that generally isn't so: the bare area is then cleaned every d_clean counted from the last "
-          "replacement (the replacement cleans it too), which is how the life-mean D_b was already computed. Each "
+          "replacement (the replacement cleans it too), which is how the life-mean bare deposit was already computed. Each "
           f"cleaning is discounted at the year it happens ({_ref_code('optimize.py', 'def deposition_schedule')}). "
-          "The life-mean cell D is f times the mean of the saw-tooth with period d_rep,b.")
+          "The life-mean cell deposit is f times the mean of the saw-tooth with period d_rep,b.")
     doc.eq(r'd_{rep,b} = \frac{d_{rep}}{f},\qquad n_{rep} = \left\lceil \frac{d_{life}}{d_{rep,b}} \right\rceil - 1,'
-           r'\qquad \bar{D}_c = f\,\overline{\mathrm{mod}(x, d_{rep,b})}\,/\,d_{dead}',
+           r'\qquad \bar{d}_c = f\,\overline{\mathrm{mod}(x, d_{rep,b})}',
            where='d_life: the bare-area deposit over the life with no resets (cycles per year x years x deposit per '
                  'cycle); x: bare-area deposit, which grows linearly with the cycles.')
-    doc.review("Performance is assumed linear in D for the averaging. Cell efficiency is linear in D, but the "
-               "rising emissivity of the bare and inactive areas changes the heat balance and the discharge length "
-               "non-linearly. The error is small for small D but hasn't been checked at D ~ 0.1.")
+    doc.review("Performance is assumed linear in the deposit for the averaging. The thin-film fits bend over "
+               "slowly (the efficiency loss at 2 nm is about 1.8x the loss at 1 nm, not 2x), so averaging the clean "
+               "run with the run at the end of each interval slightly understates the life-average loss: by about "
+               "6 % of the loss for cells replaced at 1 nm, more for later replacement. The changed absorptances "
+               "also change the heat balance and the discharge length, which the end-point run includes.")
 
     # ---------------------------------------------------------------- 9.5
     doc.h2('9.5 Capital cost model')
@@ -763,32 +769,35 @@ def sec_overview(doc, ctx):
         ('d', 'c'), ('t', 'c'), ('c', 'f')], size=(7.0, 9.2))
     doc.fig(fig, 'Model hierarchy: what feeds what.', width=5.4, name='Figure 1.1')
     doc.h2('1.3 What changed in this version')
-    doc.p("The main changes since the previous version of this document (2026-12-10):")
+    doc.p("The main changes since the previous version of this document (2026-12-16):")
     doc.bl([
-        [("Gas director option (4.5, 4.7, 9.4, 9.8; 2026-12-15). ", {'bold': True}),
-         ("Argon blown across the cell faces to keep carbon off the cells. The stick gets a larger bare area (15%) "
-          "and a black 1% curtain gap, a blower per stick runs while it discharges, and the deposit on the cells is "
-          "multiplied by an assumed factor. Off by default; the batch deposition setting 'gas_director:<factor>' "
-          "turns it on, and the deposition batch now also runs factors 0.1 and 0.01. On the Dec 11 NOAK weekly "
-          "design it costs about 4.5 points of RTE and saves nothing, because that design never replaces cells.", {})],
-        [("Contractor cells, bull and bear (4.5; 2026-12-11). ", {'bold': True}),
-         ("2J_SS_bull (= 2J_SS, the FOAK / NOAK default) is the contractor's Dec 7 model (v3); 2J_SS_bear is her "
-          "Dec 9 model (v4): a gray 0.88 emitter, 10% of the above-gap light reflected, a 0.3 V voltage offset and "
-          "a fill factor of 0.85. Both are computed from her parameters through the same detailed-balance code. "
-          "On the Dec 11 NOAK weekly comparison bear is about 7 points of RTE below bull.", {})],
-        [("Maintenance schedule (9.4). ", {'bold': True}),
-         ("When cell replacements don't fall on bare-area cleanings (with a gas-director factor), the cleanings "
-          "restart at each replacement. Unchanged without the gas director.", {})],
-        [("Batch queue, breakeven price and elbow table (9.8; 2026-12-11). ", {'bold': True}),
-         ("Several batches can run back to back in one process; finished runs can be re-finished from their logs. "
-          "The batch summary gives each mode's elbow design and the breakeven electricity price along its front, "
-          "and names cases only by what varies.", {})],
-        [("Carbon block (5, 7.1). ", {'bold': True}),
-         ("The baseline storage medium is now called the carbon block (input key carbon_block; the old key "
-          "graphite is still read). Real graphite parts (liner, heaters, columns) are unchanged.", {})],
-        [("Heater surface limit 2700 C (4.6). ", {'bold': True}),
-         ("heater.max_temperature raised from 2600 C to 2700 C in the input file (Nate, 2026-12-11, for the 2600 C "
-          "block case).", {})],
+        [("Thin-film deposit optics (4.5, 4.7, 9.4; 2026-12-30). ", {'bold': True}),
+         ("The linear rule (cells dead at 10 nm of carbon, bare areas rising linearly to 0.7 emissivity) is "
+          "replaced by fits from a thin-film optical model of the carbon deposit. On the cells the deposit adds "
+          "below-gap absorption (heat taken by the cells without making power) and cuts the above-gap power. On "
+          "the gold inactive and bare areas (and the gas directors) it raises the emissivity slightly. The "
+          "replacement and cleaning thresholds are now in nm of deposit: cells at 1 nm, bare area at 0.1 nm by "
+          "default. The gas directors get the full deposit; only the cells get the gas-director factor. The old "
+          "rule stays selectable (deposition.model 'linear'). On the recent NOAK weekly optima (liner about "
+          "1600 C, 0.2-0.3 nm over the life) the deposit costs about 2.5% of the energy over the life, mostly "
+          "through the below-gap absorption. The deposit roughly triples per 50 C of liner temperature, which "
+          "keeps the optimum from a hotter liner. Batches with cell replacement thresholds from 0.25 to 10 nm "
+          "(2026-12-30/31) all found about the same design and never replace the cells: a replacement (about "
+          "$17M on 25 MW) costs far more than the energy the deposit takes.", {})],
+        [("Oxide post matches the column base (5.4; 2026-12-31). ", {'bold': True}),
+         ("The oxide post's section is now the larger of its stress area (F / sigma_ox) and the graphite section "
+          "at the joint temperature T1. Before, a buckling-sized graphite neck (about 0.013 m2 on the recent NOAK "
+          "optima) stood on a post sized only by the oxide stress (about 0.0067 m2), so the column base overhung "
+          "the post. The post now matches the neck, about twice the previous section; the oxide segment is longer "
+          "and its heat resistance about 10% lower.", {})],
+        [("Base RGF sheet (5.3, 5.4; 2026-12-26). ", {'bold': True}),
+         ("A rigid graphite felt sheet (2 in by default, tank.base_rgf) lies under the whole storage zone, between "
+          "the block and the column tops and bottom Thermax. It is in series with both heat paths, makes the tank "
+          "taller and is costed. Its bearing stress under the column heads is reported against a placeholder "
+          "allowable.", {})],
+        [("Hairpin heater option (4.8; 2026-12-24). ", {'bold': True}),
+         ("Optimizer input heater.type 'hairpin': a CFC element running down one leg, across the bar and up the "
+          "other, with both leads at the top. Off by default (heater.type 'tube'); tube results are unchanged.", {})],
         [("Column foot and oxide posts (5.4; 2026-12-22). ", {'bold': True}),
          ("The graphite column now flares at 45 deg from its neck out to the oxide post's width, so it bears on "
           "the whole post (before, it stepped straight onto a post three times its section). The posts are dense "
@@ -816,6 +825,33 @@ def sec_overview(doc, ctx):
           "instead of the fixed 135 mm minimum width. Bearing plates are at most the area per column. Smaller "
           "bricks mean more, thinner columns and more column heat loss, since buckling needs a section that "
           "grows only as the square root of the load.", {})],
+    ])
+    doc.p("Changes in the 2026-12-16 version (2026-12-11 to 2026-12-16):")
+    doc.bl([
+        [("Gas director option (4.5, 4.7, 9.4, 9.8; 2026-12-15). ", {'bold': True}),
+         ("Argon blown across the cell faces to keep carbon off the cells. The stick gets a larger bare area (15%) "
+          "and a black 1% curtain gap, a blower per stick runs while it discharges, and the deposit on the cells is "
+          "multiplied by an assumed factor. Off by default; the batch deposition setting 'gas_director:<factor>' "
+          "turns it on, and the deposition batch now also runs factors 0.1 and 0.01. On the Dec 11 NOAK weekly "
+          "design it costs about 4.5 points of RTE and saves nothing, because that design never replaces cells.", {})],
+        [("Contractor cells, bull and bear (4.5; 2026-12-11). ", {'bold': True}),
+         ("2J_SS_bull (= 2J_SS, the FOAK / NOAK default) is the contractor's Dec 7 model (v3); 2J_SS_bear is her "
+          "Dec 9 model (v4): a gray 0.88 emitter, 10% of the above-gap light reflected, a 0.3 V voltage offset and "
+          "a fill factor of 0.85. Both are computed from her parameters through the same detailed-balance code. "
+          "On the Dec 11 NOAK weekly comparison bear is about 7 points of RTE below bull.", {})],
+        [("Maintenance schedule (9.4). ", {'bold': True}),
+         ("When cell replacements don't fall on bare-area cleanings (with a gas-director factor), the cleanings "
+          "restart at each replacement. Unchanged without the gas director.", {})],
+        [("Batch queue, breakeven price and elbow table (9.8; 2026-12-11). ", {'bold': True}),
+         ("Several batches can run back to back in one process; finished runs can be re-finished from their logs. "
+          "The batch summary gives each mode's elbow design and the breakeven electricity price along its front, "
+          "and names cases only by what varies.", {})],
+        [("Carbon block (5, 7.1). ", {'bold': True}),
+         ("The baseline storage medium is now called the carbon block (input key carbon_block; the old key "
+          "graphite is still read). Real graphite parts (liner, heaters, columns) are unchanged.", {})],
+        [("Heater surface limit 2700 C (4.6). ", {'bold': True}),
+         ("heater.max_temperature raised from 2600 C to 2700 C in the input file (Nate, 2026-12-11, for the 2600 C "
+          "block case).", {})],
     ])
     doc.p("Earlier changes (2026-11-25 to 2026-12-10):")
     doc.bl([

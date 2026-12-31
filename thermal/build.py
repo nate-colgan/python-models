@@ -298,20 +298,51 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
         f"Mesh: H_block={H_block} m = L, {n_act} rings (dz={L/n_act:.3f} m)")
 
     # ── Deposition degradation (optimizer) ──────────────────────────────────
-    # cfg['degradation'] = {'cell': D_c, 'bare': D_b, 'emis_end': 0.7}
+    # Thin-film optics (thermal/deposit_optics.py; deposition.model 'film', the default since 2026-12-30):
+    #   cfg['degradation'] = {'cell_nm': d_c, 'bare_nm': d_b, 'cell_front': 'coated', 'optical_factor': 1,
+    #                         'tandem_factor': 1.1}
+    #   d_c [nm] on the cell-covered area: the cells' below-gap absorptance + dA_below(d_c), P_el x (1 - f_dep(d_c))
+    #     (x tandem_factor for 2- and 3-junction cells), the inactive (gold) emissivity + d_eps_gold(d_c);
+    #   d_b [nm] on the bare area (gold; the gas directors when the curtain is on): + d_eps_gold(d_b).
+    #   Deposits in 2.0 g/cm3 film nm, times optical_factor (4 ~ graphite-like carbon). The fit constants are taken
+    #   at the liner inner-face temperature of the target flux (the cells' design emitter for an _opt case).
+    # Linear (deposition.model 'linear', the model before 2026-12-30): {'cell': D_c, 'bare': D_b, 'emis_end': 0.7}
     #   D_c: cell efficiency x (1 - D_c); inactive (on-cell) emissivity rises linearly to emis_end
     #   D_b: bare-area emissivity rises linearly to emis_end (bare areas are cleaned separately)
-    # {'frac': D} sets both. The sizing above keeps the fresh table, so a degraded model has
-    # exactly the fresh geometry.
+    #   {'frac': D} sets both.
+    # The sizing above keeps the fresh table, so a degraded model has exactly the fresh geometry.
     deg = cfg.get('degradation') or {}
-    D_c = float(deg.get('cell', deg.get('frac', 0.0)) or 0.0)
-    D_b = float(deg.get('bare', deg.get('frac', 0.0)) or 0.0)
-    D_deg = D_c
     emis_run = emissivity_table
-    if D_c > 0 or D_b > 0:
-        e_end = float(deg.get('emis_end', 0.7))     # carbon at the cold stick, constant
-        emis_run = [(b, a, e_b + D_b * (e_end - e_b), e_i + D_c * (e_end - e_i))
-                    for (b, a, e_b, e_i) in emissivity_table]
+    dep_below_ratio, dep_info = 1.0, None
+    if 'cell_nm' in deg or 'bare_nm' in deg:
+        from . import deposit_optics as DO
+        k_opt = float(deg.get('optical_factor', 1.0) or 0.0)
+        d_c = float(deg.get('cell_nm') or 0.0) * k_opt
+        d_b = float(deg.get('bare_nm') or 0.0) * k_opt
+        D_c = D_b = 0.0
+        D_deg = 0.0
+        if d_c > 0 or d_b > 0:
+            if cells:
+                T_fit = cells['T_design_K']
+            else:
+                try:
+                    T_fit = CELLS.liner_T_at_flux(cfg, emissivity_table)
+                except ValueError:
+                    T_fit = T_avg_
+            name = cells['case'] if cells else ''
+            tandem = float(deg.get('tandem_factor', 1.1)) if name[:2] in ('2J', '3J') else 1.0
+            emis_run, eff_f, dep_below_ratio, dep_info = DO.degrade_table(
+                emissivity_table, d_c, d_b, T_fit - 273.15, deg.get('cell_front', 'coated'), tandem)
+            dep_info['optical_factor'] = k_opt
+            D_deg = 1.0 - eff_f
+    else:
+        D_c = float(deg.get('cell', deg.get('frac', 0.0)) or 0.0)
+        D_b = float(deg.get('bare', deg.get('frac', 0.0)) or 0.0)
+        D_deg = D_c
+        if D_c > 0 or D_b > 0:
+            e_end = float(deg.get('emis_end', 0.7))     # carbon at the cold stick, constant
+            emis_run = [(b, a, e_b + D_b * (e_end - e_b), e_i + D_c * (e_end - e_i))
+                        for (b, a, e_b, e_i) in emissivity_table]
 
     # ── Components ───────────────────────────────────────────────────────────
     block = GraphiteBlock(initial_temp_distribution=np.full((n_ax_tot, num_rad), float(T_max)),
@@ -353,6 +384,8 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
     sim.cell_case = cell_case
     sim.cell_T_design = cells['T_design_K'] if cells else None
     sim.cell_eff_factor = 1.0 - D_deg
+    # deposit optics: clean / deposited below-gap absorptance (a fit / flat efficiency is per clean absorbed heat)
+    sim.dep_below_ratio = dep_below_ratio
     # flat cell efficiency (None = the quadratic fit in the emitter temperature and flux)
     _fix = cfg['powerstick'].get('cell_efficiency')
     sim.cell_eff_fixed = None if _fix is None else float(_fix)
@@ -413,7 +446,7 @@ def build_tinless(cfg, overrides=None, verbose=False, geometry_only=False):
         liner_thickness=liner_thickness, vane_lay=vane_lay, shade_thickness=shade_thickness,
         f_shade_min=f_shade_min, f_shade_max=f_shade_max,
         T_min=T_min, T_max=T_max, E_req=E_req, V_block=V_block, f_Q=f_Q, A_ps=A_ps,
-        avg_flux=avg_flux, degradation=dict(cell=D_c, bare=D_b),
+        avg_flux=avg_flux, degradation=dict(cell=D_c, bare=D_b), deposit_optics=dep_info,
         cells=cells, graphite_emissivity=gr_models.names, storage_material=mat.name, wall=wall,
         gas_curtain=GC.curtain_state(cfg, side_len, L), stick_fractions=fr,
     )

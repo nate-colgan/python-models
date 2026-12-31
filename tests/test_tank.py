@@ -156,6 +156,20 @@ def test_block_limited_round_columns_and_buckling():
     assert big.area_rule == 'w_max' and abs(big.N_col - free.N_col) < 1e-9
 
 
+def test_oxide_post_never_narrower_than_column_base():
+    """Oxide post = max(F / sigma_ox, graphite section at T1) (Nate 2026-12-31): a buckling-sized neck wider than
+    the oxide stress area stands on a post of its own size (no flare, no overhang); a stress-sized post wider than
+    the neck keeps F / sigma_ox and the flare."""
+    col = dict(T.merge_defaults({})['columns'], block_length=1.0, block_width=0.5)
+    cd = T.design_columns(915.0, 84e3, 2478.0, 110.0, 2.18, col)
+    assert cd.neck_rule == 'buckling' and cd.A_neck > cd.F / col['sigma_ox']
+    assert abs(cd.A_ox - cd.A_neck) < 1e-12 and abs(cd.A_joint - cd.A_ox) < 1e-12 and cd.L_flare == 0.0
+    weak = T.design_columns(915.0, 84e3, 2478.0, 110.0, 2.18, dict(col, sigma_ox=0.5e6))
+    assert abs(weak.A_ox - weak.F / 0.5e6) < 1e-12 and weak.A_ox > weak.A_neck and weak.L_flare > 0
+    for c in (cd, weak):
+        assert c.A_ox >= c.A_joint - 1e-12
+
+
 def test_round_and_mixed_flare():
     """Round flare = a cone (diameter grows 2 tan per m); a round neck under a rectangular post flares round to the
     thickness-square area, then as a rectangle; shape integral and volume match a numeric integral."""

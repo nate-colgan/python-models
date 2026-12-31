@@ -432,35 +432,68 @@ def _sec_deposition(doc, ctx, cfg, opt, cy):
         doc.p(f"Example discharge: {float(r['dep_total_nm']) * 1e3:.3f} pm per cycle "
               f"(carbon {float(r['dep_C_nm']) * 1e3:.3f} pm, metal {float(r['dep_metal_nm']) * 1e3:.3f} pm).")
     doc.h3('Degradation state')
+    from . import deposit_optics as DO
+    dpo = dict(opt.get('deposition') or {})
+    mdl = str(dpo.get('model', 'film'))
+    d_rep_ex = float(dpo.get('cell_replace_nm', 1.0))
+    d_cln_ex = float(dpo.get('bare_clean_nm', 0.1))
     doc.p("The deposit acts on a run through a degradation state, set in the config as "
-          f"cfg['degradation'] = {{'cell': D_c, 'bare': D_b, 'emis_end': e_end}} ({_ref('build.py', 'deg = cfg.get(')}); "
-          "{'frac': D} sets both D_c and D_b. D = 0 is a clean stick and D = 1 fully coated. As D rises, the "
-          "emissivity of the bare and inactive areas moves linearly from its clean value toward e_end, the "
-          "emissivity of a fully coated surface. The cell efficiency drops in proportion to D_c. The active-cell "
-          "emissivity is left alone. In every emissivity band (wavelength range, eps_active, eps_bare, "
-          "eps_inactive):")
-    doc.eq(r"\varepsilon_{bare}' = \varepsilon_{bare} + D_b\,(e_{end} - \varepsilon_{bare}),\qquad "
-           r"\varepsilon_{inact}' = \varepsilon_{inact} + D_c\,(e_{end} - \varepsilon_{inact}),\qquad "
-           r"\varepsilon_{active}' = \varepsilon_{active},\qquad \eta' = (1 - D_c)\,\eta",
-           where=f"D_b, D_c: bare-area and cell degradation (0 to 1); e_end: emissivity of a fully coated surface, "
-                 f"default {0.7} (carbon near room temperature, constant); eta: cell efficiency, multiplied by sim.cell_eff_factor = 1 - D_c in every "
-                 f"radiation step ({_ref('build.py', 'sim.cell_eff_factor = 1.0 - D_deg')}, "
-                 f"{_ref('cells.py', "eff = eff * getattr(sim, 'cell_eff_factor'")}).")
-    em = cfg['emissivity_tables'][0]['value']
-    ex_D = float(opt.get('deposition', {}).get('cell_replace_D', 0.1))
-    e_end = float(opt.get('deposition', {}).get('emis_end', 0.7))
-    trows = []
-    for (b, a, eb, ei) in em:
-        trows.append([f"{b[0]}-{b[1]} um", f"{a}", f"{eb} -> {eb + ex_D * (e_end - eb):.3f}",
-                      f"{ei} -> {ei + ex_D * (e_end - ei):.3f}"])
-    doc.p(f"The input-file emissivity table, clean and at D_c = D_b = {ex_D} (the point where the cells are replaced), "
-          f"with e_end = {e_end}:")
-    doc.table(['band', 'eps_active (unchanged)', 'eps_bare', 'eps_inactive'], trows, widths=[1.4, 1.7, 2.0, 2.0])
-    doc.p("The block is always sized with the clean table, so a degraded model has exactly the same geometry as a "
-          "clean one. The deposit thickness maps to D in a straight line: D = deposit / d_dead, where d_dead = "
-          f"{opt.get('deposition', {}).get('d_dead_nm')} nm is the thickness taken as fully degraded. How this is "
-          "averaged over the plant life is in section 9.4: D rises and resets with each replacement and cleaning "
-          "(a saw-tooth), and it is represented by one run at 2x the mean D.")
+          f"cfg['degradation'] = {{'cell_nm': d_c, 'bare_nm': d_b}} ({_ref('build.py', 'deg = cfg.get(')}): the "
+          "deposit on the cell-covered area and on the bare area, in nm of a uniform carbon film of density "
+          "2.0 g/cm3 (1 nm = 200 ng/cm2). The rate model counts carbon at the graphite density (1.86 g/cm3), so its "
+          f"thickness is multiplied by {DO.MODEL_RHO_C / DO.FILM_RHO:.3f} first "
+          f"({_ref('deposit_optics.py', 'def film_nm')}). Since 2026-12-30 the deposit's effect comes from "
+          "thin-film optics (transfer-matrix calculations averaged over angle and polarization, weighted by a "
+          "blackbody at the emitter temperature; docs/carbon_deposit_optical_model.md). The deposit is a weak "
+          "absorber: about 2 % of the light at 1 nm and about 19 % at 10 nm. It acts in three ways "
+          f"({_ref('deposit_optics.py', 'def degrade_table')}):")
+    doc.bl([
+        "It lowers the cells' sub-bandgap reflectance, so light that the back reflector should return to the "
+        "liner is absorbed as heat instead. This is most of the efficiency loss.",
+        "It absorbs part of the above-gap light before the semiconductor can use it. That light is also heat.",
+        "It raises the emissivity of the gold surfaces: the inactive cell area (deposit d_c) and the bare stick "
+        "area (deposit d_b; with the gas director on, the bare area is the gas directors, which get the full "
+        "rate model deposit).",
+    ])
+    doc.eq(r"a_{below}' = \min\left(1,\ a_{below} + A_s\,(1 - e^{-d_c/d_s})\right),\qquad "
+           r"P_{el}' = \eta_{inband}\,Q_{above}\,\left(1 - k_t A_i\,(1 - e^{-d_c/d_i})\right),\qquad "
+           r"\varepsilon_{gold}' = \varepsilon_{gold} + a\,d + b\,d^2",
+           where="a_below: the active cells' absorptance in the below-gap band(s) (1 - R_sub); the above-gap "
+                 "absorptance is unchanged; A_s, d_s, A_i, d_i: fit constants by emitter temperature (1600, 2000, "
+                 "2400 C, linear between, held at the ends) and cell front (anti-reflection coated, the default, or "
+                 "uncoated), scaled for the bin edge (x1.18 / 1.00 / 0.85 on A_s and x1.09 / 1.00 / 0.86 on A_i at "
+                 "1.0 / 1.3 / 1.6 um); k_t: 1.1 for 2- and 3-junction cells (the series current follows the junction "
+                 "that loses most), else 1; a, b: gold fit by emitter temperature, valid to 30 nm (held there), "
+                 "added to the input-file emissivity in every band (d = d_c on the inactive area, d_b on the bare "
+                 "area). The curtain gap never changes.")
+    doc.p("Everything the deposit absorbs ends up in the cells as heat, so it goes to the stick cooling water and the "
+          "heat rejection with the rest of the waste heat. The fit constants are taken at the liner inner-face "
+          "temperature of the target flux (the design emitter temperature for the optimized cell cases). For the "
+          "fitted and flat cell efficiencies, which are per heat absorbed by clean cells, the efficiency applies to "
+          "the clean-equivalent absorbed heat, so the extra below-gap heat makes no electricity "
+          f"({_ref('cells.py', 'dep_below_ratio')}). deposition.optical_factor multiplies the deposit in the optics: "
+          "1 for amorphous carbon (the fits), about 4 bounds graphite-like carbon. deposition.rate_factor multiplies "
+          "the rate model's deposit.")
+    T_ex = 2000.0
+    lam_ex = float(cfg['emissivity_tables'][0]['value'][0][0][1])
+    pex = DO.cell_params(T_ex, dpo.get('cell_front', 'coated'), lam_ex)
+    trows = [[f"{d:g}", f"{float(DO.dA_below(d, pex)):.4f}", f"{float(DO.f_dep(d, pex)) * 100:.2f}%",
+              f"{float(DO.d_eps_gold(d, T_ex)):.4f}"] for d in sorted({0.1, d_cln_ex, d_rep_ex, 2 * d_rep_ex, 10.0})]
+    doc.p(f"The effects at a {T_ex:.0f} C emitter and the input-file bin edge ({lam_ex:g} um), "
+          f"{dpo.get('cell_front', 'coated')} cells, single junction. The cells are replaced at {d_rep_ex:g} nm and "
+          f"the bare area cleaned at {d_cln_ex:g} nm (deposition.cell_replace_nm, bare_clean_nm):")
+    doc.table(['deposit (nm)', 'below-gap absorptance rise', 'above-gap light lost', 'gold emissivity rise'],
+              trows, widths=[1.2, 1.9, 1.7, 1.7])
+    doc.p("On a 2J_SS cell at R_sub 0.98 this costs about 0.6-0.7 points of cell efficiency per 0.1 nm, and about "
+          "5-6 points at 1 nm. The block is always sized with the clean table, so a degraded model has exactly the "
+          "same geometry as a clean one. How the deposit is averaged over the plant life is in section 9.4: it rises "
+          "and resets with each replacement and cleaning (a saw-tooth), and it is represented by one run at 2x the "
+          "mean deposit.")
+    doc.p(("The linear model before 2026-12-30. ", {'bold': True}),
+          "deposition.model 'linear' keeps the old rule: cfg['degradation'] = {'cell': D_c, 'bare': D_b, 'emis_end'}, "
+          "D = deposit / d_dead with d_dead 10 nm, the cell efficiency x (1 - D_c), the bare and inactive emissivities "
+          "moving linearly to e_end = 0.7, and the thresholds cell_replace_D and bare_clean_D. "
+          f"This build: '{mdl}'.")
     doc.p(("Switching deposition off. ", {'bold': True}),
           "The optimizer input deposition.surfaces (batch case key deposition) sets where the deposit lands: 'all' "
           "(the default), 'bare' (the cells stay clean: D_c = 0, no efficiency loss, no darkening of the inactive "
@@ -504,16 +537,18 @@ def _sec_deposition(doc, ctx, cfg, opt, cy):
     doc.review("Only the liner inner face is a vapor source. The vanes and the cavity wall of the block are hotter "
                "and larger, and sit in the same argon, but are not considered. The liner gap is assumed to be the "
                "only path to the stick. The deposit is spread evenly over the stick, so cells and bare area get "
-               "the same thickness. The links from thickness to D and from D to emissivity and efficiency are "
-               f"straight lines (d_dead {opt.get('deposition', {}).get('d_dead_nm')} nm, e_end {e_end}) with no "
-               "cited basis, and the active-cell emissivity doesn't change with deposit.")
+               "the same thickness. The optics treat the deposit as a uniform amorphous-carbon film: below about "
+               "0.3 nm it is really scattered clusters that absorb up to about 2x less per unit mass, so the fits "
+               "may overstate the loss at the thinnest deposits, and graphite-like carbon absorbs about 4x more per "
+               "nm. The real value is meant to come from the MTR deposition test.")
     rows = [
         ['deposition', 'deposition rate evaluation', 'once per step, start-of-step mean liner T',
          _ref('tinless.py', '_T_e = self._dep_T_emitter')],
         ['deposition', 'deposit integration', 'trapezoid over recorded times / 3.154e7 s/yr',
          _ref('tinless.py', 'dep_C_nm     = np.trapz')],
         ['deposition', 'gas diffusivity enhancement', 'x3.5 (C and metal)', _ref('deposition.py', 'conv_factor = 3.5')],
-        ['deposition', 'degradation e_end (default)', '0.7', _ref('build.py', "e_end = float(deg.get('emis_end', 0.7))")],
+        ['deposition', 'deposit optics fits', 'thin film, coated cells, k_t 1.1 for tandems',
+         _ref('deposit_optics.py', 'def degrade_table')],
     ]
     return rows
 

@@ -239,7 +239,8 @@ def sec_inputs_geometry(doc, ctx):
         ['bottom_cap.temperature', 'powerstick.cooling_temp + bare_temp_rise', ref('build.py', "T_cap = (cfg.get('bottom_cap'")],
         ['powerstick.bare_temp_rise', '25 K', ref('build.py', "T_bare = T_ps + float(p.get('bare_temp_rise'")],
         ['dt_short_duration', '3600 s', ref('build.py', "dt_short_duration=cfg.get('dt_short_duration'")],
-        ['degradation.emis_end', '0.7', ref('build.py', "e_end = float(deg.get('emis_end'")],
+        ['degradation.emis_end (linear model only)', '0.7', ref('build.py', "e_end = float(deg.get('emis_end'")],
+        ['degradation.tandem_factor', '1.1 (2J / 3J cells)', ref('build.py', "deg.get('tandem_factor', 1.1)")],
         ['powerstick.tungsten_foil_thickness', '25 um (deposition only)', ref('build.py', "tungsten_foil_thickness")],
         ['heater.max_power', 'max_power_per_m x H (KeyError if both missing)', ref('heater.py', 'def heater_max_power')],
     ]
@@ -954,15 +955,20 @@ def sec_stick(doc, ctx):
           "2J_SS cells (FOAK, NOAK) sit at their own 25 C sink + R_th x the heat they don't convert (section 4.5).")
     doc.h3('Degradation')
     doc.p(f"For lifetime studies, wear on the stick surfaces is set by cfg['degradation'] = "
-          "{cell: D_c, bare: D_b, emis_end} "
-          "(" + ref('build.py', "deg = cfg.get('degradation')") + "). It changes the emissivity table for the run:")
-    doc.eq(r'\varepsilon_{bare} \rightarrow \varepsilon_{bare} + D_b\,(\varepsilon_{end} - \varepsilon_{bare}),\qquad '
-           r'\varepsilon_{in} \rightarrow \varepsilon_{in} + D_c\,(\varepsilon_{end} - \varepsilon_{in}),\qquad '
-           r'\eta \rightarrow (1-D_c)\,\eta',
-           where='D_c, D_b: degradation of the cells and of the bare area (0 = clean; 1 = emissivity has reached '
-                 'eps_end); eps_end: emissivity of a fully degraded surface (default 0.7: carbon at the near-room temperature of the stick, a constant). The active-cell '
-                 'absorptance is unchanged. Sizing (f_Q, E_req) always uses the clean table, so the geometry is '
-                 'the same. How D is found from deposition: sections 4.7 and 9.4.')
+          "{cell_nm: d_c, bare_nm: d_b} "
+          "(" + ref('build.py', "deg = cfg.get('degradation')") + "): the carbon deposit in nm on the cell-covered "
+          "area and on the bare area. The thin-film fits (" + ref('deposit_optics.py', 'def degrade_table') + ") "
+          "raise the active cells' below-gap absorptance, take part of the above-gap light before the cells can "
+          "use it (sim.cell_eff_factor), and raise the gold emissivity of the inactive and bare areas:")
+    doc.eq(r'a_{below} \rightarrow a_{below} + \Delta A_{below}(d_c),\qquad '
+           r'\eta \rightarrow (1 - f_{dep}(d_c))\,\eta,\qquad '
+           r'\varepsilon_{in} \rightarrow \varepsilon_{in} + \Delta\varepsilon_{gold}(d_c),\qquad '
+           r'\varepsilon_{bare} \rightarrow \varepsilon_{bare} + \Delta\varepsilon_{gold}(d_b)',
+           where='the above-gap absorptance is unchanged; the fits and their constants are in section 4.7. Sizing '
+                 '(f_Q, E_req) always uses the clean table, so the geometry is the same. The linear model before '
+                 '2026-12-30 ({cell: D_c, bare: D_b, emis_end}: bare and inactive emissivity moving linearly to '
+                 'emis_end, efficiency x (1 - D_c)) is still accepted. How the deposit is found and averaged: '
+                 'sections 4.7 and 9.4.')
     rows += _sec_gas_director(doc, ctx, m) or []
     doc.h3('Legacy cell routines')
     doc.p(f"PowerStick.generate_electricity_step ({ref('components.py', 'def generate_electricity_step')}) belongs to "

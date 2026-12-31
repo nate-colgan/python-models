@@ -986,8 +986,9 @@ def sec_tank(doc, ctx):
           "(ceramic) post at the cooler bottom, with a steel bearing plate on the floor. The cross-section has a "
           "constant thickness t_c, or is round where it would be narrower than t_c. Its width follows the creep allowable at the local temperature: the column is "
           "only as wide as creep requires at each height, which keeps its cross-section, and so the heat it "
-          "conducts to the floor, small. Where the oxide post is wider than the graphite above it, the graphite "
-          "flares out to meet it (below). The columns are sized for the peak hot-face temperature T_max with the "
+          "conducts to the floor, small. The oxide post is never narrower than the graphite standing on it: its "
+          "section is the larger of the oxide's stress area and the graphite section at the joint temperature T1. "
+          "Where the post is wider than the graphite above it, the graphite flares out to meet it (below). The columns are sized for the peak hot-face temperature T_max with the "
           "design-day floor.")
     doc.p("Creep is slow, permanent deformation under a constant load at high temperature. The allowable stress "
           "for creep falls steeply as temperature rises, following an Arrhenius law (exponential in 1/T):")
@@ -1019,13 +1020,15 @@ def sec_tank(doc, ctx):
           "whole column height must be buckling_sf times the column load. Taking the neck's stiffness over the "
           "whole height is conservative, because the graded section above the neck is wider and stiffer.")
     doc.eq(r'A_g(T) = \max\left(F/\sigma_{allow}(T),\; A_{min}\right),\qquad '
-           r'\frac{\pi^2 E\,I(A_{min})}{(K L_{bot})^2} = s_b F,\qquad A_{ox} = F/\sigma_{ox}',
+           r'\frac{\pi^2 E\,I(A_{min})}{(K L_{bot})^2} = s_b F,\qquad A_{ox} = \max\left(F/\sigma_{ox},\; A_g(T_1)\right)',
            where="A_g(T): graphite cross-section at temperature T; A_min: the buckling section (or w_min's section if "
                  "that is larger and set); I(A): weakest-axis second moment of area, A^2 / (4 pi) for a round section "
                  f"and A t_c^2 / 12 for a rectangle at least t_c wide; E = {col.get('E_graphite', 10e9) / 1e9:g} GPa "
                  f"(columns.E_graphite); K = {col.get('buckling_K', 1.0):g} (buckling_K, 1 = pinned ends); s_b = "
-                 f"{col.get('buckling_sf', 3.0):g} (buckling_sf); A_ox: oxide post section at the oxide allowable "
-                 "sigma_ox (the same at every temperature up to T1). Before 2026-12-23 the column was a rectangle "
+                 f"{col.get('buckling_sf', 3.0):g} (buckling_sf); A_ox: oxide post section, the larger of the "
+                 "section at the oxide allowable sigma_ox (the same at every temperature up to T1) and the graphite "
+                 "section at T1, so the column base never overhangs the post (Nate 2026-12-31; before, a "
+                 "buckling-sized neck stood on a post about half its section). Before 2026-12-23 the column was a rectangle "
                  "t_c thick at every size, with a fixed 135 mm minimum width (w_min) and no buckling check.")
     doc.p("The bearing plate under each column is columns.plate_area, but never more than the area per column. Many "
           "small columns therefore have small plates, which concentrates the column heat at the floor (the column "

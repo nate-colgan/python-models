@@ -412,6 +412,12 @@ def electric_power(sim, liner, Q_cell, T_liner_in, T_liner_out, A_cell_cm2_seg):
     the above-gap part of Q_cell (liner.above_frac at the liner outer-face temperature)."""
     case = getattr(sim, 'cell_case', None)
     if case is None:
+        # deposit optics (deposit_optics.py): the fit / flat efficiency is per heat absorbed by clean cells, so it
+        # applies to the clean-equivalent heat (the extra below-gap heat the deposit adds makes no electricity)
+        k = getattr(sim, 'dep_below_ratio', 1.0)
+        if k != 1.0:
+            f = liner.above_frac(T_liner_out)
+            Q_cell = Q_cell * (f + (1.0 - f) * k)
         eff = cell_efficiency(liner.band_gap, T_liner_in, flux=Q_cell / A_cell_cm2_seg,
                               fixed=getattr(sim, 'cell_eff_fixed', None))
         eff = eff * getattr(sim, 'cell_eff_factor', 1.0)      # cell degradation (deposition)

@@ -113,8 +113,9 @@ def sec_cell_models(doc, ctx, m):
         ['4. Contractor tandem cells: 2J_SS_bear', ', '.join(who.get('2J_SS_bear', [])) or 'selectable (cells.case)',
          'same', 'same'],
     ], widths=[2.0, 0.9, 2.3, 1.9], size=8.5)
-    doc.p("In all four, wear from carbon deposition (section 4.7) multiplies the efficiency by (1 - D_c), where D_c "
-          "is the cell degradation (sim.cell_eff_factor = 1 - D_c). Everything the stick absorbs that doesn't come "
+    doc.p("In all four, the carbon deposit (section 4.7) multiplies the efficiency by 1 - f_dep, the share of the "
+          "above-gap light the deposit takes (sim.cell_eff_factor), and raises the cells' below-gap absorptance; for "
+          "the fit and flat efficiencies the extra below-gap heat makes no electricity. Everything the stick absorbs that doesn't come "
           "out as electricity is waste heat into the stick's cooling water:")
     doc.eq(r'Q_{waste,k} = Q_{ps,k} - P_{el,k}',
            where=f"cells.electric_power, {ref('cells.py', 'def electric_power')}, called once per ring and time step "

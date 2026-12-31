@@ -13,11 +13,13 @@ One design = one call of `evaluate(x, base_cfg, opt)`:
   3. tank            sized on the clean stick, AC basis: N_ps = the layout's feasible count >=
                      ceil(P_rated / P_stick_AC), N_h heaters of the layout (thermal/layout.py),
                      energy target enforced on clean performance
-  4. degradation     cells replaced at D_cell = cell_replace_D, bare areas cleaned (reset)
-                     at D_bare = bare_clean_D (and at replacements). Performance = average
-                     over every cycle of the life: the clean run averaged with a run at twice
-                     the lifetime-mean D's (exact for performance linear in D, incl. a
-                     partial last interval and designs never replaced). deposition.surfaces
+  4. degradation     cells replaced when their deposit reaches cell_replace_nm, bare areas cleaned
+                     (reset) at bare_clean_nm (and at replacements); thin-film deposit optics
+                     (thermal/deposit_optics.py). Performance = average over every cycle of the
+                     life: the clean run averaged with a run at twice the lifetime-mean deposits
+                     (exact for performance linear in the deposit, incl. a partial last interval
+                     and designs never replaced; the film fits bend slowly, a few % at 2 nm).
+                     deposition.model 'linear' = the model before 2026-12-30. deposition.surfaces
                      switches the deposit off on the cells ('bare') or on the whole stick ('none').
   5. metrics         capex = the installed cost (x (1 + soft costs)); opex = cell replacements +
                      bare-area cleanings (O&M, x (1 + soft costs)) + the electricity bought to cover
@@ -103,7 +105,11 @@ C2K = 273.15
 #   and need no revision; the hairpin heater option leaves tube results unchanged)
 #   2026-12-26: base RGF sheet under the storage zone (tank.base_rgf, 2 in by default: in series with the columns
 #               and the bottom Thermax, taller tank, its cost)
-MODEL_REV = '2026-12-26 base RGF sheet under the storage zone'
+#   2026-12-30: thin-film deposit optics (deposition.model 'film'): cells' below-gap absorptance and above-gap loss,
+#               gold emissivity of the inactive and bare areas (gas directors), thresholds in nm
+#   2026-12-31: oxide post section = max(F / sigma_ox, graphite section at T1), never narrower than the column
+#               base (tank.design_columns)
+MODEL_REV = '2026-12-31 oxide post matches the column base'
 INFEASIBLE = 1e4
 FAILED = 1e5
 OBJECTIVE_MODES = ('lifetime_cost', 'min_capex', 'max_rte')
@@ -220,7 +226,18 @@ OPT_DEFAULTS = {
         # no cell wear, no replacements; the bare area still darkens and is cleaned) | 'none' (no deposit on
         # the stick at all: no wear, replacements or cleanings)
         'surfaces': 'all',
-        'd_dead_nm': 10.0,        # linear: D = deposit / d_dead (cells dead at 10 nm)
+        # 'film' (thin-film optics fits, thermal/deposit_optics.py; Nate 2026-12-30) | 'linear' (before: cells dead at
+        # d_dead_nm, bare / inactive emissivity rising linearly to emis_end; with cell_replace_D / bare_clean_D)
+        'model': 'film',
+        # film: deposits in nm of a 2.0 g/cm3 carbon film (the rate model's graphite-density nm x 0.93)
+        'cell_replace_nm': 1.0,   # replace cells when their deposit reaches this
+        'bare_clean_nm': 0.1,     # clean the bare area (gold; the gas directors with the curtain on) at this
+        'cell_front': 'coated',   # 'coated' (anti-reflection coated cells) | 'uncoated'
+        'optical_factor': 1.0,    # multiplier on the deposit in the optics (amorphous carbon 1; graphite-like ~4)
+        'rate_factor': 1.0,       # multiplier on the rate model's deposit (sensitivity)
+        'tandem_factor': 1.1,     # f_dep x this for 2- and 3-junction cells (series current follows the worse junction)
+        # linear (deposition.model 'linear' only)
+        'd_dead_nm': 10.0,        # D = deposit / d_dead (cells dead at 10 nm)
         'emis_end': 0.7,          # bare / inactive emissivity at D = 1 (carbon near room T, constant)
         'cell_replace_D': 0.1,    # replace cells at this D
         'bare_clean_D': 0.01,     # clean bare areas (reset their emissivity) at this D
@@ -761,6 +778,46 @@ def deposition_surfaces(opt):
     return v
 
 
+def deposition_model(opt):
+    """'film' (thin-film deposit optics, thermal/deposit_optics.py) or 'linear' (the model before 2026-12-30)."""
+    v = str(((opt or {}).get('deposition') or {}).get('model') or 'film').lower()
+    if v not in ('film', 'linear'):
+        raise ValueError(f"deposition.model must be 'film' or 'linear', not {v!r}")
+    return v
+
+
+def deposition_plan(opt, r_f, surf):
+    """The per-cycle deposit and maintenance thresholds of a design -> dict(dep_nm per cycle on the bare area,
+    d_rep, d_cln [nm, the model's units], model, unit). film: 2.0 g/cm3 film nm (the rate model's carbon x 0.93,
+    x rate_factor); linear: the rate model's nm and the D thresholds x d_dead."""
+    dep = dict(OPT_DEFAULTS['deposition'], **(opt.get('deposition') or {}))   # older saved opts: new keys filled
+    mdl = deposition_model(opt)
+    if surf == 'none':
+        dep_nm = 0.0
+    elif mdl == 'film':
+        from .deposit_optics import film_nm
+        C = r_f.get('dep_C_nm')
+        dep_nm = (film_nm(C, r_f.get('dep_metal_nm', 0.0)) if C is not None
+                  else film_nm(r_f.get('dep_total_nm', 0.0))) * float(dep.get('rate_factor', 1.0))
+    else:
+        dep_nm = float(r_f.get('dep_total_nm', 0.0))
+    if mdl == 'film':
+        d_rep, d_cln = float(dep['cell_replace_nm']), float(dep['bare_clean_nm'])
+    else:
+        d_rep, d_cln = dep['cell_replace_D'] * dep['d_dead_nm'], dep['bare_clean_D'] * dep['d_dead_nm']
+    return dict(dep_nm=dep_nm, d_rep=d_rep if surf == 'all' else np.inf, d_cln=d_cln, model=mdl)
+
+
+def degradation_state(opt, d_cell, d_bare):
+    """cfg['degradation'] for the averaging run at deposits d_cell / d_bare [nm] (build.py)."""
+    dep = dict(OPT_DEFAULTS['deposition'], **(opt.get('deposition') or {}))
+    if deposition_model(opt) == 'film':
+        return dict(cell_nm=d_cell, bare_nm=d_bare, cell_front=dep.get('cell_front', 'coated'),
+                    optical_factor=float(dep.get('optical_factor', 1.0)),
+                    tandem_factor=float(dep.get('tandem_factor', 1.1)))
+    return dict(cell=d_cell / dep['d_dead_nm'], bare=d_bare / dep['d_dead_nm'], emis_end=dep['emis_end'])
+
+
 def deposition_schedule(dep_life, d_rep, d_cln, cell_factor=1.0):
     """Cell replacements, bare-area cleanings and the life-mean deposits of one stick slot.
     dep_life [nm]: bare-area deposit over the life with no resets (the rate model's); cells get cell_factor x it
@@ -1246,36 +1303,39 @@ def evaluate_design(d, base_cfg, opt):
     cfg0, st_f0 = cfg, st_f
     # deposition.surfaces: 'bare' = no deposit on the cells (never replaced), 'none' = no deposit on the stick
     surf = deposition_surfaces(opt)
-    dep_nm = float(r_f.get('dep_total_nm', 0.0)) if surf != 'none' else 0.0
+    plan = deposition_plan(opt, r_f, surf)
+    dep_nm = plan['dep_nm']                                    # nm per cycle on the bare area (no curtain factor)
     cyc_life = eco['cycles_per_year'] * eco['lifetime_yr']
     dep_life = dep_nm * cyc_life                               # nm on one stick slot over the life
     # gas director (thermal/gas_curtain.py): deposit on the cells = cell_deposition_factor x the rate model's,
-    # bare area unchanged. Everything below counts in bare-area deposit: the cells reach their replacement
-    # deposit d_rep after d_rep / factor of it
+    # bare area (incl. the gas directors) unchanged. Everything below counts in bare-area deposit: the cells reach
+    # their replacement deposit d_rep after d_rep / factor of it
     gcs = GC.curtain_state(cfg0, m.powerstick.width, m.L)
     f_dep_c = gcs['cell_deposition_factor'] if surf == 'all' else 1.0
-    d_rep = dep['cell_replace_D'] * dep['d_dead_nm'] if surf == 'all' else np.inf
-    d_cln = dep['bare_clean_D'] * dep['d_dead_nm']
+    d_rep, d_cln = plan['d_rep'], plan['d_cln']
     # Performance over the life = the average over every cycle. Deposition grows linearly with
-    # cycles; cell D saw-tooths (reset at replacements), bare D too (reset at cleanings and at
-    # replacements), with a partial last interval. Performance ~linear in D, so the clean run
-    # averaged with one run at TWICE the lifetime-mean D's gives the lifetime average exactly.
+    # cycles; the cell deposit saw-tooths (reset at replacements), the bare deposit too (reset at cleanings and
+    # at replacements), with a partial last interval. Performance ~linear in the deposit, so the clean run
+    # averaged with one run at TWICE the lifetime-mean deposits gives the lifetime average.
     sch = deposition_schedule(dep_life, d_rep, d_cln, f_dep_c)
     d_rep_b, n_rep, n_clean = sch['d_rep_b'], sch['n_rep'], sch['n_clean']
     Dc_mean, Db_mean = sch['Dc_mean'], sch['Db_mean']
     if surf != 'all':                                          # clean cells
         Dc_mean = 0.0
-    D_c = 2 * Dc_mean / dep['d_dead_nm']
-    D_b = 2 * Db_mean / dep['d_dead_nm']
+    d_c_end, d_b_end = 2 * Dc_mean, 2 * Db_mean               # nm, the averaging run's deposits
+    deg_state = degradation_state(opt, d_c_end, d_b_end)
+    d_dead = float(dep.get('d_dead_nm', 10.0))
+    D_c = d_c_end / d_dead if plan['model'] == 'linear' else d_c_end   # reported: D (linear) or nm
+    D_b = d_b_end / d_dead if plan['model'] == 'linear' else d_b_end
 
     deg_cache = {}
 
     def degraded():
         """Lifetime-average equivalent state (no new deposition in this run); once per design."""
         if 'v' not in deg_cache:
-            if max(D_c, D_b) > 1e-4:
-                _, r_d_, st_d_, md_ = _discharge(cfg0, opt, degradation=dict(cell=D_c, bare=D_b, emis_end=dep['emis_end']),
-                                                 deposition=False)
+            if max(d_c_end, d_b_end) > (1e-4 * d_dead if plan['model'] == 'linear' else 1e-3):
+                m_d_, r_d_, st_d_, md_ = _discharge(cfg0, opt, degradation=deg_state, deposition=False)
+                deg_cache['optics'] = getattr(m_d_, 'deposit_optics', None)
             else:
                 r_d_, st_d_, md_ = r_f, st_f0, mf
             deg_cache['v'] = (r_d_, st_d_, md_)
@@ -1526,6 +1586,8 @@ def evaluate_design(d, base_cfg, opt):
             capex_total=capex_total, capex0=capex0, capex_lines=lines,
             rep_cost=rep_cost, n_rep=n_rep, rep_interval_yr=per_yr(d_rep_b), n_clean=n_clean,
             clean_interval_yr=per_yr(d_cln), clean_cost=clean_cost, D_cell_end=D_c, D_bare_end=D_b,
+            deposition_model=plan['model'], d_cell_end_nm=d_c_end, d_bare_end_nm=d_b_end,
+            cell_replace_nm=d_rep, bare_clean_nm=d_cln, deposit_optics=deg_cache.get('optics'),
             RTE=RTE, RTE_gross=RTE_gross, eta_cell=eta_cell, RTE_frac_cell=RTE / eta_cell, RTE_hold=RTE_hold,
             P_standby_kW=P_standby / 1e3, E_standby_MWh_day=P_standby * 86400 / 3.6e9,
             standby_pct_day=P_standby * 86400 / E_net * 100 if E_net > 0 else np.nan,
@@ -2022,8 +2084,11 @@ def summary(res):
            + " MWh per cycle)" + (f"; cap {res['standing_max']:.2f} %/day" if res.get('standing_max') else '')]
           if 'standing_pct_day' in res else []),
         f"Per stick: {res['E_stick_fresh_kWh']:,.0f} kWh clean, {0.5*(res['E_stick_fresh_kWh']+res['E_stick_deg_kWh']):,.0f} kWh "
-        f"life average ({res['E_stick_deg_kWh']:,.0f} kWh at D_cell {res['D_cell_end']:.3f} / D_bare "
-        f"{res['D_bare_end']:.3f} = 2x life-mean wear); deposition {res['dep_nm_per_cycle']*1e3:.2f} pm/cycle"
+        f"life average ({res['E_stick_deg_kWh']:,.0f} kWh at "
+        + (f"deposit {res['d_cell_end_nm']:.3f} nm cells / {res['d_bare_end_nm']:.3f} nm bare"
+           if res.get('deposition_model', 'linear') == 'film' else
+           f"D_cell {res['D_cell_end']:.3f} / D_bare {res['D_bare_end']:.3f}")
+        + f" = 2x life-mean wear); deposition {res['dep_nm_per_cycle']*1e3:.2f} pm/cycle"
         + {'bare': ' (bare area only: cells clean)', 'none': ' (switched off)'}.get(res.get('deposition_surfaces'), ''),
         f"Maintenance: {res['n_rep']} cell replacements ({_every(res['rep_interval_yr'])}), "
         f"{res['n_clean']} bare-area cleanings besides ({_every(res['clean_interval_yr'])})",

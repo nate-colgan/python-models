@@ -168,13 +168,21 @@ PARAMS = [
          'D = 1e-5 (T/298)^1.75 x 3.5 m2/s',
          "vapor pressure: Brewer et al.; x3.5 convection factor: Nate's CFD (shape-dependent, probably conservative)",
          4, 2),
-        ('d_dead_nm', 'deposit at which the cells are dead (D = 1); D linear in deposit',
-         O_('deposition.d_dead_nm', 'nm'), 'Assumption, based on conversations with Colin', 4, 2),
-        ('cell_replace_D', 'cells replaced at this D', _D_('cell_replace_D', 'occlusion'), 'assumption', 4, 2),
-        ('bare_clean_D', 'bare area cleaned at this D', _D_('bare_clean_D', 'darkening'),
-         'Assumption, need to keep gold-coated areas very clean', 2, 1),
-        ('emis_end', 'bare / inactive emissivity at D = 1 (linear in D); constant, not temperature-dependent',
-         O_('deposition.emis_end'), 'Assumption, based on Carbon emissivity at low temp', 3, 3),
+        ('deposit optics', 'effect of the deposit on the cells (below-gap absorptance up, part of the above-gap '
+         'light absorbed) and on the gold inactive and bare areas (emissivity up); 1 nm = 200 ng/cm2 (2.0 g/cm3 film)',
+         lambda c: (f"thin-film fits, {_get(c['opt'], 'deposition.cell_front', 'coated')} cells; at 1 nm and 2000 C: "
+                    "below-gap absorptance +0.020, 2.2% of the above-gap light lost (x1.1 for tandems), gold "
+                    "emissivity +0.0019" if _get(c['opt'], 'deposition.model', 'film') == 'film'
+                    else f"linear: cells dead at {_get(c['opt'], 'deposition.d_dead_nm'):g} nm, emissivity to "
+                         f"{_get(c['opt'], 'deposition.emis_end'):g}"),
+         'transfer-matrix thin-film optics, amorphous carbon (Hagemann), evaporated gold (Olmon); '
+         'docs/carbon_deposit_optical_model.md (2026-12-30)', 4, 2),
+        ('cell_replace_nm', 'cells replaced when their deposit reaches this', O_('deposition.cell_replace_nm', 'nm'),
+         'assumption (1 nm = the old 10 % occlusion point)', 4, 2),
+        ('bare_clean_nm', 'bare area (gold; gas directors with the curtain on) cleaned at this deposit',
+         O_('deposition.bare_clean_nm', 'nm'), 'Assumption, need to keep gold-coated areas very clean', 2, 1),
+        ('optical_factor', 'multiplier on the deposit in the optics (amorphous carbon 1, graphite-like ~4)',
+         O_('deposition.optical_factor'), 'deposit optics note; the MTR deposition test is meant to set it', 3, 2),
         ('bare_clean_per_stick', 'cost per stick per bare-area cleaning', O_('costs.bare_clean_per_stick', '$'),
          'Assumption', 2, 1),
         ('no deposition while retracted', 'stick out and door closed during charge and hold',
@@ -313,7 +321,9 @@ PARAMS = [
                     f"{_get(c['base_cfg'], 'tank.columns.buckling_K', 1.0):g}, P_cr >= "
                     f"{_get(c['base_cfg'], 'tank.columns.buckling_sf', 3.0):g} F"),
          'check: Nate 2026-12-23; E (ISO-68 class), K and margin placeholders (Claude)', 3, 2),
-        ('oxide posts', 'oxide material, allowable and graphite-oxide joint T; graphite flare',
+        ('oxide posts', 'oxide material, allowable and graphite-oxide joint T; graphite flare; the post section is '
+                        'the larger of F / sigma_ox and the graphite section at T1 (never narrower than the column '
+                        'base, Nate 2026-12-31)',
          lambda c: (f"{_get(c['base_cfg'], 'tank.columns.oxide', 'dense_alumina')}, "
                     f"{_get(c['base_cfg'], 'tank.columns.sigma_ox') / 1e6:g} MPa, joint at "
                     f"{_get(c['base_cfg'], 'tank.columns.T1'):g} C; flare "

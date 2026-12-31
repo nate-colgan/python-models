@@ -737,7 +737,8 @@ def design_columns(A_hot, p_bear, T_hot, T_floor, L_bot, col, pitch=None):
     Area per column (column_area): the w_max creep capacity, or half a storage brick where that is smaller.
     The section is A_g(T) = max(F / sigma_allow(T), A_min) at every height, so the column is just large enough
     for its load; A_min = the larger of the buckling section (buckling_area: Euler at the neck over L_bot)
-    and the optional w_min. Sections narrower than the thickness are round (columns.round_below_thickness)."""
+    and the optional w_min. Sections narrower than the thickness are round (columns.round_below_thickness).
+    Oxide post section A_ox = max(F / sigma_ox, A_g(T1)): never narrower than the graphite standing on it."""
     if pitch is None:
         A_c, rule = column_area(p_bear, T_hot, col)
     else:
@@ -749,10 +750,13 @@ def design_columns(A_hot, p_bear, T_hot, T_floor, L_bot, col, pitch=None):
     ox = col.get('oxide', 'dense_alumina')
     A_bk, A_w = buckling_area(F, L_bot, col), min_section(col)
     A_min = max(A_bk, A_w)
-    A_ox = F / col['sigma_ox']
     w = []
     Tg = np.linspace(T_floor, T_hot, 4001)
     Ag = np.maximum(F / sigma_allow(Tg, col), A_min)
+    # oxide post: the larger of its stress area (F / sigma_ox) and the graphite section at T1, so the post is
+    # never narrower than the column base standing on it (Nate 2026-12-31; a buckling-sized neck used to be
+    # ~2x the stress area). A_g grows with T, so a joint at or below T1 never overhangs the post.
+    A_ox = max(F / col['sigma_ox'], max(F / float(sigma_allow(T1, col)), A_min))
     kA = k_graphite(Tg) * Ag
     # cumulative integrals measured from the hot end: I(Tj) = int_Tj^T_hot k A dT
     cI = np.concatenate([[0.0], np.cumsum(0.5 * (kA[1:] + kA[:-1]) * np.diff(Tg))])

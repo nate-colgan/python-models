@@ -362,6 +362,9 @@ class TinlessSimulation:
         if self.cell_case is not None:
             raise NotImplementedError("optimized cell cases (cells.py) need the axial radiation model "
                                       "(radiation.axial: true)")
+        if getattr(self, 'dep_below_ratio', 1.0) != 1.0:
+            raise NotImplementedError("deposit optics (deposition.model 'film') need the axial radiation model "
+                                      "(radiation.axial: true)")
         band_gap   = ps.emissivity_table[0][0][1]
         A_cell_cm2 = ps.A_step * ps.f_cov * ps.f_active * 1e4
         Q_rad       = np.zeros(n_ax)

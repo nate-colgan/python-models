@@ -24,9 +24,11 @@ bare and inactive areas: it lands in the heat rejection) and makes no electricit
 Blower (discharge only; the sticks are out during the hold), per stick:
     A_gap = f_gap x 4 s L,  A_flow = supply_fraction x A_gap,  V_dot = A_flow x velocity,
     P_blower = V_dot x dp / eta_blower;  implied supply slot width w_slot = A_flow / (4 L)
-An electric parasitic during the discharge, like the floor fans. Left out for now: the heat the curtain argon
-picks up from the liner and cavity, the blower's own heat in the argon, the extra deposition on the gas directors
-(CFD 1.2-1.4x at 5 m/s), and any curtain hardware cost.
+An electric parasitic during the discharge, like the floor fans. The gas directors are the bare area: gold, they get
+the un-reduced deposit (the rate model's, not x cell_deposition_factor; Nate 2026-12-30) and darken with the gold
+thin-film fit (deposit_optics.py), cleaned with the bare area. Left out for now: the heat the curtain argon picks up
+from the liner and cavity, the blower's own heat in the argon, the extra deposition on the gas directors above the
+un-reduced rate (CFD 1.2-1.4x at 5 m/s), and any curtain hardware cost.
 
 curtain_state() is the one interface for the blower and the deposition factors, so a later model (velocity and slot
 width as design variables, a CFD table for the cell factor, a bare factor above 1, argon heat pickup) drops in there.

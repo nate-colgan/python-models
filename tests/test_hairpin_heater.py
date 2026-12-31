@@ -6,7 +6,7 @@ evaluates as before (HAIRPIN_TUBE_F: the objective the old code gave), the hairp
 full-cycle check runs at the design's own heater voltage.
 
     pytest tests/test_hairpin_heater.py -q
-    HAIRPIN_RUN=opt_runs/20261222_151041_p25_noak_all HAIRPIN_TUBE_F=144.34463044599795 pytest tests/test_hairpin_heater.py -q
+    HAIRPIN_RUN=opt_runs/20261222_151041_p25_noak_all HAIRPIN_TUBE_F=144.40581857228125 pytest tests/test_hairpin_heater.py -q
 """
 import copy
 import json

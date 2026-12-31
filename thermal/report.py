@@ -126,10 +126,17 @@ DESC = {
                                  "the design's target flux"),
     'cells.dEg': ('eV', 1, '2J_SS bottom-gap offset below the efficiency optimum (more power per cm2), -0.40..0'),
     'cells.table': ('-', 1, '2J_SS lookup table file; None = data/ss_tandem_2J.npz'),
-    'deposition.d_dead_nm': ('nm', 1, 'deposit at which cells are dead (D = deposit / d_dead)'),
-    'deposition.emis_end': ('-', 1, 'bare / inactive area emissivity at D = 1'),
-    'deposition.cell_replace_D': ('-', 1, 'replace cells at this degradation'),
-    'deposition.bare_clean_D': ('-', 1, 'clean bare areas at this degradation'),
+    'deposition.model': ('-', 1, "deposit optics: 'film' (thin-film fits) or 'linear' (before 2026-12-30)"),
+    'deposition.cell_replace_nm': ('nm', 1, 'film: replace cells when their deposit reaches this'),
+    'deposition.bare_clean_nm': ('nm', 1, 'film: clean the bare area (gold; gas directors) at this deposit'),
+    'deposition.cell_front': ('-', 1, "film: 'coated' (anti-reflection) or 'uncoated' cells"),
+    'deposition.optical_factor': ('-', 1, 'film: multiplier on the deposit in the optics (graphite-like ~4)'),
+    'deposition.rate_factor': ('-', 1, "film: multiplier on the rate model's deposit"),
+    'deposition.tandem_factor': ('-', 1, 'film: f_dep multiplier for 2- and 3-junction cells'),
+    'deposition.d_dead_nm': ('nm', 1, 'linear: deposit at which cells are dead (D = deposit / d_dead)'),
+    'deposition.emis_end': ('-', 1, 'linear: bare / inactive area emissivity at D = 1'),
+    'deposition.cell_replace_D': ('-', 1, 'linear: replace cells at this degradation'),
+    'deposition.bare_clean_D': ('-', 1, 'linear: clean bare areas at this degradation'),
     'flux_band_tol': ('-', 1, '|flux / target - 1| within this counts as at target'),
     'sizing.tol_T': ('K', 1, 'shade-open sizing: shades open within this of T_min'),
     'sizing.tol_t': ('-', 1, 'shade-open sizing: and within this fraction of the duration'),
@@ -651,8 +658,7 @@ def _design(doc, b):
             'none': ' (deposition.surfaces: switched off on the stick)'}.get(b.get('deposition_surfaces'), '')),
         ('Cell replacements over the life', f"{b['n_rep']} ({_interval(b['rep_interval_yr'])})"),
         ('Bare-area cleanings over the life', f"{b['n_clean']} ({_interval(b['clean_interval_yr'])})"),
-        ('Wear state of the averaging run', f"D_cell {b['D_cell_end']:.4f}, D_bare {b['D_bare_end']:.4f} "
-                                            f"(2x the life-mean)"),
+        *_deposit_rows(b),
     ])
     gd = b.get('gas_director')
     if gd:                                       # gas director on the stick (thermal/gas_curtain.py)
@@ -886,6 +892,29 @@ def _interval(yr):
     except (TypeError, ValueError):
         yr = None
     return f"interval {yr:.1f} yr" if yr is not None and np.isfinite(yr) else 'no deposit there'
+
+
+def _deposit_rows(b):
+    """Report rows on the deposit thresholds and the averaging run's optics (film model), or the linear D's."""
+    if b.get('deposition_model', 'linear') != 'film':
+        return [('Wear state of the averaging run', f"D_cell {b['D_cell_end']:.4f}, D_bare {b['D_bare_end']:.4f} "
+                                                    f"(2x the life-mean)")]
+    rep = b.get('cell_replace_nm')
+    rows = [('Thresholds', (f"cells replaced at {float(rep):g} nm" if rep is not None and np.isfinite(float(rep))
+                            else 'cells never replaced')
+             + f", bare area (gold; gas directors) cleaned at {float(b.get('bare_clean_nm', 0)):g} nm "
+               "(2.0 g/cm3 film nm)"),
+            ('Deposit in the averaging run', f"{b['d_cell_end_nm']:.4f} nm on the cells, {b['d_bare_end_nm']:.4f} nm "
+                                             f"on the bare area (2x the life-mean)")]
+    o = b.get('deposit_optics')
+    if o:
+        rows.append(('Deposit optics there',
+                     f"cells: below-gap absorptance +{o['dA_below']:.4f}, above-gap light lost to the deposit "
+                     f"{o['f_dep'] * 100:.2f}%" + (f" (x {o['tandem_factor']:g} tandem)" if o['tandem_factor'] != 1 else '')
+                     + f"; gold emissivity +{o['d_eps_inactive']:.4f} inactive, +{o['d_eps_bare']:.4f} bare "
+                     f"({o['front']} cells, fits at {o['T_emitter_C']:.0f} C, bin edge {o['lam_g_um']:.2f} um"
+                     + (f", optical factor {o['optical_factor']:g}" if o.get('optical_factor', 1) != 1 else '') + ')'))
+    return rows
 
 
 def _capex(b):

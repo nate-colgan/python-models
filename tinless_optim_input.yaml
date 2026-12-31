@@ -23,15 +23,15 @@ graphite_emissivity:
                            #   heater when heater.emissivity is null): IG210_gray (Planck mean of IG210) | linear
 
 # -- Stick: cell emissivities per band [[wl_min, wl_max] um, active, bare, inactive] --
-# The cell model is the cost scenario's (opt_inputs cells: Pilot = the fit on this table; FOAK and NOAK 2J_SS, the
-# contractor's 2-junction model, replaces the 1.24 um edge and the active-cell absorptances with its own: thermal/cells.py)
+# The cell model is the cost scenario's (opt_inputs cells: Pilot = the fit on this table; FOAK 2J_SS, NOAK 2J_SS_bear,
+# the contractor's 2-junction models, replace the 1.24 um edge and the active-cell absorptances with its own: thermal/cells.py)
 emissivity_tables:
   - value:
       - [[0.1, 1.24], 0.9, 0.02, 0.02]    # below bandgap (1.24 um)
       - [[1.24, 20.0], 0.015, 0.02, 0.02] # above bandgap
 
 powerstick:
-  cooling_temp: 313.15     # K  stick coolant (25 C); the cells sit at it
+  cooling_temp: 313.15     # K  stick coolant (40 C; the NOAK scenario sets 40 C itself); not in the cell efficiency
   bare_temp_rise: 25       # K  bare stick areas + bottom cap run this much above the coolant
   f_bare: 0.05             # bare fraction of the stick face
   f_active: 0.9            # active fraction of the cell-covered face
@@ -91,6 +91,9 @@ tank:
     rho_cellular_glass: 120.0
     hung_kg_per_pair: 1500.0 # kg per stick + heater pair hung from the deck (PLACEHOLDER)
   thermax: {rho: 640.0, cp: 2000.0}     # kg/m3, J/kgK (cp: whole-plant 2-D only); k(T) in properties.thermax_tcx
+  base_rgf:                 # rigid graphite felt (RGF) sheet under the whole storage zone: between the block
+    thickness: 0.0508       # m  and the column tops + bottom Thermax, on top of L_bot (2 in, Nate 2026-12-26);
+                            #    0 -> none. Density, bearing allowable and price: tank.py TANK_DEFAULTS
   columns:
     thickness: 0.23         # m  graphite column thickness
     w_max: 0.513            # m  width at the hot face (capacity area = sigma_allow(T_max) w_max thickness / load)
