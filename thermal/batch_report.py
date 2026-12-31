@@ -393,6 +393,23 @@ def _om(b):
     return v if v is not None else float(b.get('capex_total') or 0.0) - float(b.get('capex0') or 0.0)
 
 
+def _deposit_rows(b, opt):
+    """Deposit rows of one optimum (thin-film deposit optics records, deposition.model 'film'; none for older or
+    linear-model records): replacement / cleaning thresholds, the cells' deposit over the life with no replacement
+    (per-cycle deposit x cycles over the life, x the gas-director factor) and the replacement interval."""
+    if b.get('deposition_model') != 'film' or b.get('cell_replace_nm') is None:
+        return []
+    eco = (opt or {}).get('economics') or {}
+    gd = b.get('gas_director') or {}
+    n_life = float(eco.get('cycles_per_year') or np.nan) * float(eco.get('lifetime_yr') or np.nan)
+    d_life = float(b.get('dep_nm_per_cycle') or 0.0) * float(gd.get('cell_factor_applied') or 1.0) * n_life
+    yr = b.get('rep_interval_yr')
+    return [('Cell replacement / bare cleaning threshold [nm]',
+             f"{_f(b['cell_replace_nm'], 'g')} / {_f(b.get('bare_clean_nm'), 'g')}"),
+            ('Cell deposit over the life, no replacement [nm]', _f(d_life, '.3f')),
+            ('Cell replacement interval [yr]', _f(yr, ',.0f') if yr is not None and yr < 1e4 else 'never')]
+
+
 def _design_rows(c):
     """(label, text) rows of one optimum for the side-by-side table; None label = group heading."""
     from . import optimize as O
@@ -417,6 +434,7 @@ def _design_rows(c):
         ('O&M opex over the life [$M]', _f(_om(b) / 1e6, ',.1f')),
         ('Electricity opex over the life [$M]', '-' if O.capex_modes(opt) else _f(b.get('loss_cost', np.nan) / 1e6, ',.1f')),
         ('Cell replacements / bare cleanings', f"{b.get('n_rep', '-')} / {b.get('n_clean', '-')}"),
+    ] + _deposit_rows(b, opt) + [
         ('Energy lost over the life [GWh]', _f(b.get('E_lost_life_MWh', np.nan) / 1e3, ',.0f')),
     ] + ([('Breakeven electricity price vs the next lower-RTE design [$/MWh]', _be_text(c['breakeven_prev'])),
           ('Breakeven electricity price vs the cheapest design [$/MWh]', _be_text(c['breakeven_cheap']))]
@@ -575,12 +593,15 @@ def _capex_rows(c):
 
 
 def _opex_rows(c):
-    """Opex items over the life [$]: O&M (cell replacements, bare cleanings) and, at an electricity price, the
-    electricity (the energy lost)."""
+    """Opex items over the life [$], present value like the objective: O&M (cell replacements, bare cleanings;
+    their nominal costs scaled to the O&M present value opex_om, so the two share one discount ratio) and, at an
+    electricity price, the electricity (the energy lost). Older records without opex_om_nominal: nominal."""
     from . import optimize as O
     b = c['b']
-    out = [('cell replacements', b.get('n_rep', 0) * b.get('rep_cost', 0.0)),
-           ('bare cleanings', b.get('n_clean', 0) * b.get('clean_cost', 0.0))]
+    rep, cln = b.get('n_rep', 0) * b.get('rep_cost', 0.0), b.get('n_clean', 0) * b.get('clean_cost', 0.0)
+    nom = b.get('opex_om_nominal')
+    pv = (float(b['opex_om']) / float(nom)) if nom and b.get('opex_om') is not None else 1.0
+    out = [('cell replacements', rep * pv), ('bare cleanings', cln * pv)]
     if not O.capex_modes(c['opt']):
         out.append(('electricity (energy lost)', b.get('loss_cost', 0.0)))
     return out
